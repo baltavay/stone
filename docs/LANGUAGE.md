@@ -37,7 +37,7 @@ in the final Roadmap section and are **not** accepted by the v0 compiler.
 Requirements: a C11 compiler, `make`, and Boehm GC (`libgc` / `gc.h`).
 
 ```sh
-make                     # builds build/tashc and build/runtime.o
+make                     # builds tashc, chips, tash-lsp and runtime.o
 ./build/tashc examples/hello.tash -o hello
 ./hello
 ```
@@ -49,8 +49,12 @@ Compiler modes:
 | `tashc input.tash -o out` | tinygen native object + `runtime.o` | default; fast compile |
 | `tashc --release input.tash -o out` | tinygen C99 → `cc -O2` + `runtime.c` | optimized release |
 | `tashc --emit-c input.tash -o out.c` | tinygen C99 only | writes generated C, does not link |
+| `tashc --check input.tash` | type-check only | parses, resolves `require`s, type-checks, emits diagnostics, links nothing |
+| `tashc --check --json-diagnostics input.tash` | type-check only | same as `--check` but diagnostics are one JSON object per line |
 
-`make test` builds everything and runs `tests/run_tests.sh`.
+Rich diagnostics report `file:line:column`, the offending source line, and a caret span;
+see §15. `make test` builds everything and runs `tests/run_tests.sh`,
+`tests/run_chips_tests.sh`, and `tests/run_tooling_tests.sh`.
 
 The compiler itself is written in C11 (`compiler/`), vendored tinygen
 (`vendor/tinygen/`), runtime in C (`runtime/`). No Python or Crystal is required.
@@ -876,7 +880,16 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   (Result and Option), and fatal `panic`/runtime unwrap panics.
 - String literals, escapes, interpolation, `+`, `==`, `!=`; `puts` for String/int/float/bool.
 - Boehm GC runtime with zeroed allocation, strings, union boxes, process exit from `main`.
-- Default tinygen native object builds, `--release` C99 `-O2` builds, `--emit-c`.
+- Default tinygen native object builds, `--release` C99 `-O2` builds, `--emit-c`, and
+  no-link type checking via `--check`.
+- Rust-style rich diagnostics: `error: message`, `--> file:line:column`, source line with
+  line-number gutter and caret span; multi-file `require` diagnostics map global lines back
+  to the originating file; parser/lexer and quoted semantic names get precise columns.
+- `--json-diagnostics` machine-readable diagnostics (`severity`, `message`, `file`, `line`,
+  `column`, `length`, `lineText`).
+- `build/tash-lsp`: stdio JSON-RPC language server with full-text sync, diagnostics pushed
+  on open/change, hover, go-to-definition, document symbols, and keyword/builtin completion.
+- Tree-sitter grammar plus highlight queries under `editors/tree-sitter-tash/`.
 - Positive tests for hello, polymorphism (native + release), control flow, required files,
   primitives/features (Int32, Float, Bool, fields, compound assignment, interpolation,
   comparisons), all Ruby-style loops (native + release), conditionals/ternary/expression
@@ -906,10 +919,69 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   types, optional arguments/keyword args, `print`/format, `to_s` protocol, exceptions
   (`raise`/`rescue`/`ensure`), threading/fibers, async/event loop runtime.
 - **Tooling:** richer package resolution/semver constraints, multi-file module
-  namespacing/binary builds, debug info source mapping for Tash, compiler optimization
-  passes beyond tinygen C release, profiler.
+  namespacing/binary builds, DWARF/line-table debug info for generated binaries, compiler
+  optimization passes beyond tinygen C release, profiler, incremental/LSP type checking with
+  AST-accurate spans for every semantic error.
 
 The design constraint remains: C-level capabilities are added without classes/inheritance;
 the single `module` construct can later gain a `packed`/value modifier for inline C-layout
 records, and explicit interface/vtable values can be added for open-world polymorphism
 without reintroducing subclassing.
+
+---
+
+## 15. Diagnostics, LSP, and editor tooling
+
+### Compiler diagnostics
+
+`tashc` prints human-readable diagnostics to stderr:
+
+```text
+error: unknown variable 'unknown_var'
+ --> /tmp/diag_probe.tash:3:8
+  |
+3 |   puts unknown_var
+  |        ^^^^^^^^^^^
+```
+
+- File and line come from a source map that tracks every compiled file independently, so
+  errors inside `require`d files point at that file and its local line number.
+- Parser/lexer errors and semantic errors whose message quotes an identifier/field/type use
+  the token's exact column and length where available.
+- `--json-diagnostics` instead writes one JSON object per line:
+
+```json
+{"severity":"error","message":"unknown variable 'unknown_var'","file":"/tmp/diag_probe.tash","line":3,"column":8,"length":11,"lineText":"  puts unknown_var"}
+```
+
+`--check` performs parsing, `require` resolution, and type checking without emitting C or
+linking, which makes it suitable for editors and CI.
+
+### `tash-lsp`
+
+`build/tash-lsp` speaks LSP over stdio using `Content-Length` framing. It runs
+`tashc --check --json-diagnostics` on a temporary copy of the document (in the document's
+directory so relative `require`s resolve) and publishes diagnostics on `didOpen` and
+`didChange`. Supported capabilities:
+
+- `textDocumentSync` (full change, open/close)
+- `textDocument/publishDiagnostics`
+- `textDocument/hover` (keyword/builtin/declaration help)
+- `textDocument/definition` (module, def, alias, local assignments)
+- `textDocument/documentSymbol` (modules/functions/aliases)
+- `textDocument/completion` (keywords and builtins)
+
+It locates the compiler via `TASH_LSP_TASHC` or a `tashc` binary next to itself.
+
+### Tree-sitter
+
+`editors/tree-sitter-tash/` contains `grammar.js`, generated parser sources, and
+`queries/highlights.scm`. It highlights comments, strings, numbers, types, functions,
+parameters, properties, keywords, and operators for `.tash` files.
+
+```sh
+cd editors/tree-sitter-tash
+tree-sitter generate
+tree-sitter parse ../../tests/cases/namespaces.tash
+tree-sitter highlight --html -p . ../../examples/hello.tash > /tmp/tash.html
+```

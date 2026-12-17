@@ -63,15 +63,22 @@ const char *token_kind_name(TokenKind k) {
     return "?";
 }
 
-TokenList *lex_source(const char *src) {
+static int lexer_col_at(const char *src, size_t pos) {
+    size_t p = pos;
+    while (p > 0 && src[p - 1] != '\n') p--;
+    return (int)(pos - p) + 1;
+}
+
+TokenList *lex_source(const char *src, int base_line) {
     TokenList *tl = xcalloc(1, sizeof(TokenList));
     size_t n = strlen(src);
     size_t i = 0;
-    int line = 1;
+    int line = base_line;
     TokenKind last_kind = TK_NEWLINE;
 
 #define EMIT(k, txt) do { \
         Token _t; _t.kind = (k); _t.text = (txt); _t.line = line; \
+        _t.col = lexer_col_at(src, i); \
         _t.parts = NULL; _t.part_count = 0; \
         tl_push(tl, _t); last_kind = (k); \
     } while (0)
@@ -95,6 +102,7 @@ TokenList *lex_source(const char *src) {
             while (i < n && src[i] != '\n') i++;
         } else if (c == '"') {
             int start_line = line;
+            int start_col = lexer_col_at(src, i);
             i++;
             StrBuf buf;
             sb_init(&buf);
@@ -171,24 +179,28 @@ TokenList *lex_source(const char *src) {
             t.kind = TK_STRING;
             t.text = xstrdup("\"...\"");
             t.line = start_line;
+            t.col = start_col;
             t.parts = parts;
             t.part_count = part_count;
             tl_push(tl, t);
             last_kind = TK_STRING;
         } else if (isalpha(c) || c == '_') {
             size_t start = i;
+            int start_col = lexer_col_at(src, i);
             while (i < n && (isalnum((unsigned char)src[i]) || src[i] == '_')) i++;
             if (i < n && src[i] == '?') i++;
             Token t;
             t.kind = TK_IDENT;
             t.text = xstrndup(src + start, i - start);
             t.line = line;
+            t.col = start_col;
             t.parts = NULL;
             t.part_count = 0;
             tl_push(tl, t);
             last_kind = TK_IDENT;
         } else if (isdigit(c)) {
             size_t start = i;
+            int start_col = lexer_col_at(src, i);
             bool is_float = false;
             while (i < n) {
                 char ch = src[i];
@@ -211,6 +223,7 @@ TokenList *lex_source(const char *src) {
             t.kind = is_float ? TK_FLOAT : TK_INT;
             t.text = num;
             t.line = line;
+            t.col = start_col;
             t.parts = NULL;
             t.part_count = 0;
             tl_push(tl, t);
@@ -278,6 +291,7 @@ TokenList *lex_source(const char *src) {
     eof.kind = TK_EOF;
     eof.text = xstrdup("");
     eof.line = line;
+    eof.col = lexer_col_at(src, i);
     eof.parts = NULL;
     eof.part_count = 0;
     tl_push(tl, eof);

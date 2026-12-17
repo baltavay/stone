@@ -100,13 +100,160 @@ char *sb_take(StrBuf *sb) {
     return p;
 }
 
+typedef struct DiagSource {
+    int start_line;
+    int line_count;
+    char *path;
+    char **lines;
+} DiagSource;
+
+static DiagSource *g_diag_sources = NULL;
+static int g_diag_source_count = 0;
+static int g_diag_source_cap = 0;
+static int g_diag_next_line = 1;
+static bool g_diag_json = false;
+
+void diagnostic_set_json(bool enabled) {
+    g_diag_json = enabled;
+}
+
+int diagnostic_register_source(const char *path, const char *source) {
+    if (g_diag_source_count == g_diag_source_cap) {
+        g_diag_source_cap = g_diag_source_cap ? g_diag_source_cap * 2 : 8;
+        g_diag_sources = xrealloc(g_diag_sources, sizeof(DiagSource) * (size_t)g_diag_source_cap);
+    }
+    int count = 1;
+    for (const char *p = source; *p; p++) if (*p == '\n') count++;
+    char **lines = xcalloc((size_t)count, sizeof(char *));
+    const char *start = source;
+    int idx = 0;
+    for (const char *p = source;; p++) {
+        if (*p == '\n' || *p == '\0') {
+            size_t len = (size_t)(p - start);
+            if (len > 0 && start[len - 1] == '\r') len--;
+            lines[idx++] = xstrndup(start, len);
+            if (*p == '\0') break;
+            start = p + 1;
+        }
+    }
+    int start_line = g_diag_next_line;
+    DiagSource *ds = &g_diag_sources[g_diag_source_count++];
+    ds->start_line = start_line;
+    ds->line_count = count;
+    ds->path = xstrdup(path ? path : "<input>");
+    ds->lines = lines;
+    g_diag_next_line = start_line + count + 1;
+    return start_line;
+}
+
+static DiagSource *diag_find_source(int global_line, int *local_line) {
+    for (int i = 0; i < g_diag_source_count; i++) {
+        DiagSource *ds = &g_diag_sources[i];
+        if (global_line >= ds->start_line && global_line < ds->start_line + ds->line_count) {
+            *local_line = global_line - ds->start_line + 1;
+            return ds;
+        }
+    }
+    *local_line = global_line;
+    return NULL;
+}
+
+static void diag_json_string(FILE *f, const char *s) {
+    fputc('"', f);
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        switch (*p) {
+            case '"': fputs("\\\"", f); break;
+            case '\\': fputs("\\\\", f); break;
+            case '\n': fputs("\\n", f); break;
+            case '\r': fputs("\\r", f); break;
+            case '\t': fputs("\\t", f); break;
+            default:
+                if (*p < 0x20) fprintf(f, "\\u%04x", *p);
+                else fputc(*p, f);
+        }
+    }
+    fputc('"', f);
+}
+
+_Noreturn static void diag_finish(int line, int col, int len, const char *message) {
+    int local_line = line;
+    DiagSource *ds = diag_find_source(line, &local_line);
+    const char *path = ds ? ds->path : NULL;
+    const char *source_line = NULL;
+    if (ds && local_line >= 1 && local_line <= ds->line_count) source_line = ds->lines[local_line - 1];
+    if (col <= 0) col = 1;
+    if (len <= 0) len = 1;
+    if (source_line != NULL && col == 1 && len == 1) {
+        const char *q = message;
+        while ((q = strchr(q, '\'')) != NULL) {
+            const char *e = strchr(q + 1, '\'');
+            if (!e) break;
+            size_t n = (size_t)(e - (q + 1));
+            if (n > 0 && n < 256) {
+                char token[256];
+                memcpy(token, q + 1, n);
+                token[n] = '\0';
+                const char *at = strstr(source_line, token);
+                if (at != NULL) {
+                    col = (int)(at - source_line) + 1;
+                    len = (int)n;
+                    break;
+                }
+            }
+            q = e + 1;
+        }
+    }
+
+    if (g_diag_json) {
+        fputs("{\"severity\":\"error\",\"message\":", stderr);
+        diag_json_string(stderr, message);
+        fputs(",\"file\":", stderr);
+        diag_json_string(stderr, path ? path : "");
+        fprintf(stderr, ",\"line\":%d,\"column\":%d,\"length\":%d,\"lineText\":", local_line, col, len);
+        diag_json_string(stderr, source_line ? source_line : "");
+        fputs("}\n", stderr);
+        exit(1);
+    }
+
+    fprintf(stderr, "error: %s\n", message);
+    if (ds != NULL) {
+        fprintf(stderr, " --> %s:%d:%d\n", path, local_line, col);
+        char num[32];
+        snprintf(num, sizeof(num), "%d", local_line);
+        int width = (int)strlen(num);
+        fprintf(stderr, "%*s |\n", width, "");
+        fprintf(stderr, "%*d | %s\n", width, local_line, source_line ? source_line : "");
+        fprintf(stderr, "%*s | ", width, "");
+        if (col > 1) fprintf(stderr, "%*s", col - 1, "");
+        int caret = len > 0 ? len : 1;
+        for (int i = 0; i < caret; i++) fputc('^', stderr);
+        fputc('\n', stderr);
+    }
+    exit(1);
+}
+
 _Noreturn void fatal(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(g_fatal_msg, sizeof(g_fatal_msg), fmt, ap);
     va_end(ap);
-    fprintf(stderr, "tashc: error: %s\n", g_fatal_msg);
+    if (g_diag_json) {
+        fputs("{\"severity\":\"error\",\"message\":", stderr);
+        diag_json_string(stderr, g_fatal_msg);
+        fputs(",\"file\":\"\",\"line\":0,\"column\":1,\"length\":1,\"lineText\":\"\"}\n", stderr);
+        exit(1);
+    }
+    fprintf(stderr, "error: %s\n", g_fatal_msg);
     exit(1);
+}
+
+_Noreturn void fatal_at_line(int line, int col, int len, const char *fmt, ...) {
+    char buf[1600];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    diag_finish(line, col, len, buf);
 }
 
 _Noreturn void fatal_line(int line, const char *fmt, ...) {
@@ -115,8 +262,7 @@ _Noreturn void fatal_line(int line, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    fprintf(stderr, "tashc: error:%d: %s\n", line, buf);
-    exit(1);
+    diag_finish(line, 1, 1, buf);
 }
 
 void program_add_module(Program *p, ModuleDecl *m) {

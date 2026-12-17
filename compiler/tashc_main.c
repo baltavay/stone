@@ -205,7 +205,7 @@ static int run_command(char *const argv[]) {
 }
 
 static void usage(void) {
-    fprintf(stderr, "usage: tashc [build] [--release] [--emit-c] [-o output] input.tash\n");
+    fprintf(stderr, "usage: tashc [build] [--check] [--json-diagnostics] [--release] [--emit-c] [-o output] input.tash\n");
 }
 
 int main(int argc, char **argv) {
@@ -215,6 +215,8 @@ int main(int argc, char **argv) {
     const char *output = NULL;
     bool release = false;
     bool emit_c = false;
+    bool check_only = false;
+    bool json_diag = false;
 
     while (argi < argc) {
         const char *a = argv[argi++];
@@ -225,6 +227,10 @@ int main(int argc, char **argv) {
             release = true;
         } else if (strcmp(a, "--emit-c") == 0) {
             emit_c = true;
+        } else if (strcmp(a, "--check") == 0) {
+            check_only = true;
+        } else if (strcmp(a, "--json-diagnostics") == 0) {
+            json_diag = true;
         } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             usage();
             return 0;
@@ -248,12 +254,21 @@ int main(int argc, char **argv) {
         output = emit_c ? (release ? "a.c" : "a.c") : "a.out";
     }
 
+    diagnostic_set_json(json_diag);
     Program prog;
     memset(&prog, 0, sizeof(prog));
     g_project_root = find_project_root_for(input);
     load_file(&prog, input);
     free(g_project_root);
     g_project_root = NULL;
+
+    if (check_only) {
+        char tmp_obj[PATH_MAX];
+        snprintf(tmp_obj, sizeof(tmp_obj), "/tmp/tashc_check_%ld.o", (long)getpid());
+        compile_program(&prog, tmp_obj, false);
+        unlink(tmp_obj);
+        return 0;
+    }
 
     char *root = find_repo_root();
     if (emit_c) {

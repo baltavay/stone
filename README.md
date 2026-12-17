@@ -81,17 +81,27 @@ puts s.area
 Requires C11 compiler, `make`, and Boehm GC (`libgc`).
 
 ```sh
-make                     # build/tashc, build/chips, build/runtime.o
+make                     # build/tashc, build/chips, build/tash-lsp, build/runtime.o
 ./build/tashc examples/hello.tash -o hello
 ./hello
 ./build/tashc --release examples/polymorphism.tash -o poly   # tinygen C99 + cc -O2
 ./build/tashc --emit-c examples/hello.tash -o hello.c        # C only
+./build/tashc --check examples/hello.tash                    # type-check only, no link
+./build/tashc --check --json-diagnostics bad.tash            # machine-readable diagnostics
 make test
 ```
 
 Top-level statements are the script entry point (exit 0), like Crystal/Ruby. If a program
 has no top-level statements, an explicit `def main : Int` is used and its return value is
 the process exit status.
+
+## Diagnostics and editor tooling
+
+Compiler errors include file/line/column, the source line, and a caret span, including
+errors in `require`d files; `--json-diagnostics` emits the same information as JSON.
+`build/tash-lsp` is a stdio LSP server (diagnostics, hover, definition, document symbols,
+completion), and `editors/tree-sitter-tash/` provides the Tree-sitter grammar and
+highlight queries for `.tash`.
 
 ## Branches and releases
 
@@ -102,7 +112,9 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 
 - `compiler/` — C11 compiler: lexer, parser, AST, type checker + tinygen codegen
 - `runtime/` — C runtime with Boehm GC, strings, union boxes, `puts` helpers
+- `tools/` — `chips` package manager and `tash-lsp` language server
+- `editors/tree-sitter-tash/` — Tree-sitter grammar, generated parser, and highlight queries
 - `vendor/tinygen/` — vendored tinygen AOT backend (zlib license)
 - `docs/LANGUAGE.md` — full language reference, grammar, semantics, implementation status,
-  and C-parity roadmap
+  tooling, and C-parity roadmap
 - `examples/`, `tests/` — runnable examples and test suite

@@ -40,7 +40,8 @@ _Noreturn static void perr(Parser *p, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    fatal_line(cur(p)->line, "%s", buf);
+    int len = (cur(p)->text && cur(p)->text[0]) ? (int)strlen(cur(p)->text) : 1;
+    fatal_at_line(cur(p)->line, cur(p)->col > 0 ? cur(p)->col : 1, len, "%s", buf);
 }
 
 static bool is_kw(Parser *p, const char *word, int off) {
@@ -285,7 +286,7 @@ static Expr *parse_string_token(Parser *p, Token *t) {
     for (int i = 0; i < t->part_count; i++) {
         RawStringPart *rp = &t->parts[i];
         if (rp->is_expr) {
-            TokenList *sub = lex_source(rp->expr_src);
+            TokenList *sub = lex_source(rp->expr_src, t->line);
             Parser sp;
             sp.tokens = sub->items;
             sp.count = sub->count;
@@ -1131,7 +1132,8 @@ static AliasDecl *parse_alias(Parser *p) {
 }
 
 ParsedUnit *parse_source(const char *source, const char *file) {
-    TokenList *tl = lex_source(source);
+    int base_line = diagnostic_register_source(file, source);
+    TokenList *tl = lex_source(source, base_line);
     Parser p;
     p.tokens = tl->items;
     p.count = tl->count;

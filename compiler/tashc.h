@@ -30,6 +30,9 @@ char *sb_take(StrBuf *sb);
 extern char g_fatal_msg[2048];
 _Noreturn void fatal(const char *fmt, ...);
 _Noreturn void fatal_line(int line, const char *fmt, ...);
+_Noreturn void fatal_at_line(int line, int col, int len, const char *fmt, ...);
+int diagnostic_register_source(const char *path, const char *source);
+void diagnostic_set_json(bool enabled);
 
 /* ------------------------------------------------------------------ */
 /* Lexer                                                              */
@@ -85,6 +88,7 @@ typedef struct Token {
     TokenKind kind;
     char *text;
     int line;
+    int col;
     RawStringPart *parts;
     int part_count;
 } Token;
@@ -95,7 +99,7 @@ typedef struct TokenList {
     int cap;
 } TokenList;
 
-TokenList *lex_source(const char *source);
+TokenList *lex_source(const char *source, int base_line);
 const char *token_kind_name(TokenKind k);
 
 /* ------------------------------------------------------------------ */
