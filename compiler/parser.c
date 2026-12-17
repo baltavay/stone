@@ -69,13 +69,27 @@ static Token *expect(Parser *p, TokenKind kind, const char *what) {
     return advance(p);
 }
 
-static char *expect_type_name(Parser *p) {
-    Token *t = expect(p, TK_IDENT, "type name");
-    if (cur(p)->kind != TK_LPAREN) return t->text;
-    advance(p); /* '(' */
+static char *expect_qualified_name(Parser *p, const char *what) {
+    Token *t = expect(p, TK_IDENT, what);
+    if (cur(p)->kind != TK_COLONCOLON) return t->text;
     StrBuf sb;
     sb_init(&sb);
     sb_puts(&sb, t->text);
+    while (cur(p)->kind == TK_COLONCOLON) {
+        advance(p);
+        sb_puts(&sb, "::");
+        sb_puts(&sb, expect(p, TK_IDENT, "name after '::'")->text);
+    }
+    return sb_take(&sb);
+}
+
+static char *expect_type_name(Parser *p) {
+    char *base = expect_qualified_name(p, "type name");
+    if (cur(p)->kind != TK_LPAREN) return base;
+    advance(p); /* '(' */
+    StrBuf sb;
+    sb_init(&sb);
+    sb_puts(&sb, base);
     sb_putc(&sb, '(');
     for (;;) {
         skip_newlines(p);
@@ -178,7 +192,7 @@ static Stmt *parse_stmt(Parser *p);
 static Expr *parse_if_expr(Parser *p, bool is_unless);
 static Expr *parse_case_expr(Parser *p);
 static DefDecl *parse_def(Parser *p, bool inside_module);
-static ModuleDecl *parse_module(Parser *p);
+static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit);
 static StmtList parse_block(Parser *p, const char **stops, int stop_count);
 
 static Expr *make_not(Expr *inner) {
@@ -358,7 +372,15 @@ static Expr *parse_primary(Parser *p) {
 
 static Expr *parse_postfix(Parser *p) {
     Expr *e = parse_primary(p);
-    while (cur(p)->kind == TK_DOT) {
+    for (;;) {
+        if (cur(p)->kind == TK_COLONCOLON) {
+            advance(p);
+            Token *name = expect(p, TK_IDENT, "name after '::'");
+            if (e->kind != EX_IDENT) perr(p, "'::' namespace access requires an identifier");
+            e->u.ident.name = xasprintf("%s::%s", e->u.ident.name, name->text);
+            continue;
+        }
+        if (cur(p)->kind != TK_DOT) break;
         int line = cur(p)->line;
         advance(p);
         Token *name = expect(p, TK_IDENT, "member name after '.'");
@@ -1001,7 +1023,7 @@ static DefDecl *parse_def(Parser *p, bool inside_module) {
             for (;;) {
                 char *tv = expect(p, TK_IDENT, "type variable in where")->text;
                 expect_kw(p, "includes");
-                char *mixin = expect(p, TK_IDENT, "module name in constraint")->text;
+                char *mixin = expect_qualified_name(p, "module name in constraint");
                 if (d->constraint_count == ccap) {
                     ccap = ccap ? ccap * 2 : 2;
                     d->constraints = xrealloc(d->constraints, sizeof(Constraint) * (size_t)ccap);
@@ -1023,33 +1045,40 @@ static DefDecl *parse_def(Parser *p, bool inside_module) {
     return d;
 }
 
-static ModuleDecl *parse_module(Parser *p) {
+static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit) {
     int line = cur(p)->line;
     expect_kw(p, "module");
-    char *name = expect(p, TK_IDENT, "module name")->text;
+    char *rel_name = expect_qualified_name(p, "module name");
+    char *name = (prefix != NULL && prefix[0] != '\0')
+                 ? xasprintf("%s::%s", prefix, rel_name)
+                 : rel_name;
     ModuleDecl *m = xcalloc(1, sizeof(ModuleDecl));
     m->name = name;
     m->line = line;
+    unit_add_module(unit, m);
     skip_newlines(p);
     while (!is_kw(p, "end", 0) && !at_eof(p)) {
-        if (is_kw(p, "include", 0)) {
+        if (is_kw(p, "module", 0)) {
+            (void)parse_module(p, name, unit);
+            skip_newlines(p);
+        } else if (is_kw(p, "include", 0)) {
             advance(p);
             module_add_string(&m->includes, &m->include_count, &m->include_cap,
-                              expect(p, TK_IDENT, "module name")->text);
+                              expect_qualified_name(p, "module name"));
             while (cur(p)->kind == TK_COMMA) {
                 advance(p);
                 module_add_string(&m->includes, &m->include_count, &m->include_cap,
-                                  expect(p, TK_IDENT, "module name")->text);
+                                  expect_qualified_name(p, "module name"));
             }
             skip_newlines(p);
         } else if (is_kw(p, "extend", 0)) {
             advance(p);
             module_add_string(&m->extends, &m->extend_count, &m->extend_cap,
-                              expect(p, TK_IDENT, "module name")->text);
+                              expect_qualified_name(p, "module name"));
             while (cur(p)->kind == TK_COMMA) {
                 advance(p);
                 module_add_string(&m->extends, &m->extend_count, &m->extend_cap,
-                                  expect(p, TK_IDENT, "module name")->text);
+                                  expect_qualified_name(p, "module name"));
             }
             skip_newlines(p);
         } else if (is_kw(p, "def", 0)) {
@@ -1079,7 +1108,7 @@ static ModuleDecl *parse_module(Parser *p) {
 static AliasDecl *parse_alias(Parser *p) {
     int line = cur(p)->line;
     expect_kw(p, "alias");
-    char *name = expect(p, TK_IDENT, "alias name")->text;
+    char *name = expect_qualified_name(p, "alias name");
     expect(p, TK_EQUALS, "'=' in alias");
     AliasDecl *a = xcalloc(1, sizeof(AliasDecl));
     a->name = name;
@@ -1120,7 +1149,7 @@ ParsedUnit *parse_source(const char *source, const char *file) {
             unit_add_require(unit, xstrdup(st->parts[0].text ? st->parts[0].text : ""));
             skip_newlines(&p);
         } else if (is_kw(&p, "module", 0)) {
-            unit_add_module(unit, parse_module(&p));
+            (void)parse_module(&p, NULL, unit);
             skip_newlines(&p);
         } else if (is_kw(&p, "alias", 0)) {
             unit_add_alias(unit, parse_alias(&p));

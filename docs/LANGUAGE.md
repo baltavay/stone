@@ -140,6 +140,12 @@ end
 
 - `require` is compile-time and idempotent: each resolved file is parsed once and its
   declarations added to the program. There is no runtime require/load.
+- Relative requires (`require "./lib/greeter"`) resolve from the requiring file. A bare
+  `require "name"` first tries a file relative to the requiring source, then resolves an
+  installed chip: `chips/<name>/src/<name>.tash` (with fallbacks `src/lib.tash`,
+  `<name>.tash`, `lib.tash`, `main.tash`); `require "name/sub"` resolves
+  `chips/name/src/sub.tash` (or `chips/name/src/name/sub.tash`).
+- Chips are fetched into `<project>/chips/` by `chips install`; see §5.3.
 - Duplicate module, top-level function, or alias names are compile errors.
 - **Top-level statements are allowed** alongside declarations, like Crystal/Ruby:
   ```tash
@@ -198,6 +204,55 @@ end
 
 ---
 
+### 5.3 Chips and package requires
+
+Tash's package manager is `chips` (built as `build/chips` by `make`), modeled after
+Crystal's shards. A project has a `chips.yml`, a generated `chips.lock`, and dependencies
+installed into `chips/<name>/`.
+
+```yaml
+# chips.yml
+name: myapp
+version: 0.1.0
+dependencies:
+  greeter:
+    github: someuser/greeter
+    version: 0.1.0
+  localhelper:
+    git: ../helper-repo
+    branch: main
+```
+
+```sh
+make
+./build/chips install      # fetch dependencies into chips/ and write chips.lock
+./build/chips update       # ignore locked commits and re-resolve all dependencies
+./build/chips list         # show locked chips, commits and sources
+./build/chips init         # create a chips.yml skeleton
+./build/chips version
+
+# app source:
+require "greeter"          # loads chips/greeter/src/greeter.tash
+puts Greeter.message
+```
+
+- Supported dependency sources: `github: owner/repo` (cloned from
+  `https://github.com/owner/repo.git`, or a full URL if given), and `git: <url-or-path>`
+  (useful for local repositories/tests). One exact ref selector: `version:` (tag; falls back
+  to `v<version>`), `branch:`, `commit:`/`ref:`. Default is the repository's default branch.
+- `chips install` reads `chips.yml`, recursively reads each installed chip's `chips.yml` for
+  transitive dependencies, clones into temporary directories, checks out the selected ref,
+  records resolved commit SHAs in `chips.lock`, and moves repositories to `chips/<name>`.
+  Existing locked commits are reused on a repeat install; `chips update` ignores them.
+- A chip repository provides its Tash entry at `src/<chip-name>.tash` (alternate fallback
+  paths are listed above), and may `require` other chips by name. Relative requires inside a
+  chip resolve relative to the chip file, then fallback to chip resolution.
+- Duplicate dependency names from different sources are an error; cycles are broken by the
+  visited set. Missing locks are created; `chips/` is typically git-ignored while
+  `chips.lock` is committed for apps.
+
+---
+
 ## 6. Modules: types, objects, namespaces, mixins
 
 There is no `class` or `struct`. `module` is the sole user declaration that can hold state
@@ -232,6 +287,55 @@ module Point
   end
 end
 ```
+
+### Nested modules and namespaces
+
+Modules can be nested or declared with a qualified path. The runtime/type name is the full
+`::` path; nested names are namespaces for types, type methods, instance methods, and mixins.
+
+```tash
+module Outer
+  module Mixin
+    def label : String
+      "outer-#{@name}"
+    end
+  end
+
+  module Thing
+    include Mixin          # resolves Outer::Mixin first, then outer scopes
+    name : String
+    def initialize(@name : String)
+    end
+    def self.kind : String
+      "Thing"
+    end
+  end
+end
+
+module Outer::Other        # equivalent qualified declaration
+  def self.message : String
+    "other"
+  end
+end
+
+t = Outer::Thing.new("x")
+puts t.label
+puts Outer::Thing.kind
+puts Outer::Other.message
+x : Outer::Thing = t
+```
+
+- Qualified access uses `::` for module/type paths (`Outer::Thing.new`,
+  `Outer::Thing.kind`, `Result(Outer::Thing, String)`), while `.` remains value/member
+  access (fields, instance methods, type method calls on a module path).
+- Names inside a module are resolved lexically: `Outer::Mid::Thing` tries `Inner` as
+  `Outer::Mid::Inner`, then `Outer::Inner`, then top-level `Inner`. Fully qualified
+  `::` names and top-level names also resolve. Aliases remain top-level declarations (their
+  names may be qualified, e.g. `alias Outer::Shape = ...`; nested alias declaration items
+  are not yet parsed inside module bodies).
+- Nested modules are flattened into the program as full module types; there are no runtime
+  namespace objects/parent pointers. Nested `include`/`extend` resolve with the same lexical
+  lookup, and duplicate full module names are errors.
 
 ### Fields and instances
 
@@ -682,18 +786,20 @@ end
 ```
 program      := { top_level }
 top_level    := require_decl | module_decl | alias_decl | function_def | statement
-type_name    := IDENT ["(" type_name { "," type_name } ")"]
+qname        := IDENT { "::" IDENT }
+type_name    := qname ["(" type_name { "," type_name } ")"]
 require_decl := "require" STRING NEWLINE
-alias_decl   := "alias" IDENT "=" type_name { "|" type_name } NEWLINE
+alias_decl   := "alias" qname "=" type_name { "|" type_name } NEWLINE
 function_def := "def" IDENT ["(" params? ")"] [":" type_name] generic_clause? body "end"
 generic_clause := "forall" IDENT { "," IDENT }
                   [ "where" constraint { "," constraint } ]
 constraint   := IDENT "includes" IDENT
 params       := param { "," param }
 param        := ["@"] IDENT ":" type_name
-module_decl  := "module" IDENT NEWLINE { module_item } "end"
-module_item  := "include" IDENT { "," IDENT }
-              | "extend" IDENT { "," IDENT }
+module_decl  := "module" qname NEWLINE { module_item } "end"
+module_item  := "include" qname { "," qname }
+              | "extend" qname { "," qname }
+              | module_decl
               | IDENT ":" type_name
               | "def" ["self" "."] IDENT ["(" params? ")"] [":" type_name] body "end"
 body         := { statement }
@@ -718,7 +824,7 @@ assign_op    := "=" | "+=" | "-=" | "*=" | "/=" | "%="
 expr         := expr "?" expr ":" expr | binary expression over unary / postfix / primary
 primary      := INT | FLOAT | STRING
               | "true" | "false" | "self"
-              | IDENT | IDENT "(" args? ")"
+              | qname | IDENT "(" args? ")"
               | "@" IDENT
               | "(" expr ")"
               | "if" expr body { "elsif" expr body } [ "else" body ] "end"
@@ -726,7 +832,7 @@ primary      := INT | FLOAT | STRING
               | "case" [ expr ] { "when" expr { "," expr } body } [ "else" body ] "end"
               | "try" unary
               | "Ok" "(" expr ")" | "Err" "(" expr ")" | "Some" "(" expr ")" | "None"
-postfix      := primary { "." IDENT "(" args? ")" | "." IDENT }
+postfix      := primary { "::" IDENT | "." IDENT "(" args? ")" | "." IDENT }
 ```
 
 Keywords are contextual identifiers; newlines are significant outside parentheses.
@@ -740,7 +846,13 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - C11 compiler (`compiler/`) + C runtime (`runtime/`) + vendored tinygen backend.
 - Ruby/Crystal-style top-level script entry point (no `main` or `return 0` required);
   explicit `def main : Int` fallback when the program has no top-level statements.
-- Top-level compile-time `require` with file deduplication and duplicate-declaration errors.
+- Top-level compile-time `require` with file deduplication and duplicate-declaration errors;
+  bare `require "name"` resolves installed chips (`chips/<name>/src/<name>.tash`).
+- Nested modules / `::` namespaces with qualified access, lexical name lookup, qualified
+  types/includes/extends/constraints, and nested module declarations.
+- `chips` package manager (`build/chips`): `chips.yml` manifest, `chips.lock` commit lock,
+  `init`/`install`/`update`/`list`/`version`, GitHub or git dependencies, transitive
+  dependency installation into `chips/`, semver-ish tag preference `v<version>`.
 - `module` as GC reference object, namespace, and stateless mixin; `include`/`extend`.
 - Fields, `initialize` with `@param` shorthand, `.new`, instance methods, `@field`, `self`,
   type methods, `.field` access/write.
@@ -769,11 +881,13 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   primitives/features (Int32, Float, Bool, fields, compound assignment, interpolation,
   comparisons), all Ruby-style loops (native + release), conditionals/ternary/expression
   if/case/switches (native + release), union switches (native + release), error handling
-  (native + release), panic/unwrap runtime failures, and explicit-main exit status; negative
-  tests for constraint violation, missing mixin field, conflicting mixin methods, bad union
-  member, `break`/`redo` outside a loop, non-integer `for` range, non-integer `.times`
-  receiver, missing expression-else, zero step, `unless elsif`, unsupported module
-  value-case subject, missing constructor context, and invalid `try` usage.
+  (native + release), namespace/qualified-name tests (native + release), panic/unwrap
+  runtime failures, and explicit-main exit status; `tests/run_chips_tests.sh` covers
+  install/transitive/lock/update/list/init via local git repos; negative tests for
+  constraint violation, missing mixin field, conflicting mixin methods, bad union member,
+  `break`/`redo` outside a loop, non-integer `for` range, non-integer `.times` receiver,
+  missing expression-else, zero step, `unless elsif`, unsupported module value-case subject,
+  missing constructor context, and invalid `try` usage.
 
 ### Not in v0 (roadmap toward full C parity / fuller Ruby-like language)
 
@@ -791,8 +905,9 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - **Expressions/runtime:** general blocks/closures/procs, `.each` iteration and collection
   types, optional arguments/keyword args, `print`/format, `to_s` protocol, exceptions
   (`raise`/`rescue`/`ensure`), threading/fibers, async/event loop runtime.
-- **Tooling:** package manager, multi-file module namespacing/binary builds, debug info
-  source mapping for Tash, compiler optimization passes beyond tinygen C release, profiler.
+- **Tooling:** richer package resolution/semver constraints, multi-file module
+  namespacing/binary builds, debug info source mapping for Tash, compiler optimization
+  passes beyond tinygen C release, profiler.
 
 The design constraint remains: C-level capabilities are added without classes/inheritance;
 the single `module` construct can later gain a `packed`/value modifier for inline C-layout

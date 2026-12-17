@@ -89,6 +89,9 @@ compile_and_check case-union-release "$ROOT/tests/cases/case_union_full.tash" "$
 ERROR_OUT=$'true\n42\ntrue\nempty\nempty\nerror branch\ntrue:2.5\ntrue:false\n7\nbad-int\n17\ntrue:empty\ntrue:failed:5\ntrue\nfalse\n7\nfalse\ntrue\nnone branch\n8\ntrue'
 compile_and_check error-native "$ROOT/tests/cases/error_handling_full.tash" "$ERROR_OUT" native
 compile_and_check error-release "$ROOT/tests/cases/error_handling_full.tash" "$ERROR_OUT" release
+NS_OUT=$'outer-x\nThing\nouter-from-factory\nother\nnested\nnested\nouter-typed'
+compile_and_check namespaces-native "$ROOT/tests/cases/namespaces.tash" "$NS_OUT" native
+compile_and_check namespaces-release "$ROOT/tests/cases/namespaces.tash" "$NS_OUT" release
 
 compile_and_expect_error bad-constraint "$ROOT/tests/cases/bad_constraint.tash" \
     "constraint violation: Int64 does not include Named"

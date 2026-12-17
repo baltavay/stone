@@ -1,0 +1,53 @@
+module Outer
+  module Mixin
+    def label : String
+      "outer-#{@name}"
+    end
+  end
+
+  module Factory
+    def self.make : Outer::Thing
+      Outer::Thing.new("from-factory")
+    end
+  end
+
+  module Thing
+    include Mixin
+    extend Factory
+    name : String
+    def initialize(@name : String)
+    end
+    def self.kind : String
+      "Thing"
+    end
+  end
+end
+
+module Outer::Other
+  def self.message : String
+    "other"
+  end
+end
+
+module ScopeTest
+  module Inner
+    def self.hello : String
+      "nested"
+    end
+  end
+
+  def self.call_inner : String
+    Inner.hello
+  end
+end
+
+t = Outer::Thing.new("x")
+puts t.label
+puts Outer::Thing.kind
+puts Outer::Thing.make.label
+puts Outer::Other.message
+puts ScopeTest::Inner.hello
+puts ScopeTest.call_inner
+
+x : Outer::Thing = Outer::Thing.new("typed")
+puts x.label

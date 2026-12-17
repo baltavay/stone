@@ -1,6 +1,7 @@
 #include "tashc.h"
 #include "tinygen.h"
 
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,6 +196,7 @@ typedef struct RuntimeFn {
 
 typedef struct Compiler {
     Program *prog;
+    const char *scope; /* current module namespace for relative name lookup */
     tyg_module *m;
     const tyg_type *scalar[9];
     const tyg_type *void_type;
@@ -239,13 +241,59 @@ static void tinygen_die(Compiler *c, const char *what) {
 
 static bool module_includes(Compiler *c, ModuleDecl *m, const char *mixin, int depth);
 
+static ModuleDecl *find_module_scoped(const Program *prog, const char *scope, const char *name) {
+    if (scope != NULL && scope[0] != '\0') {
+        char *cur = xstrdup(scope);
+        for (;;) {
+            char *cand = xasprintf("%s::%s", cur, name);
+            ModuleDecl *m = program_find_module(prog, cand);
+            free(cand);
+            if (m != NULL) {
+                free(cur);
+                return m;
+            }
+            char *last = strrchr(cur, ':');
+            if (last == NULL) break;
+            if (last > cur && last[-1] == ':') last[-1] = '\0';
+            else *last = '\0';
+        }
+        free(cur);
+    }
+    return program_find_module(prog, name);
+}
+
+static AliasDecl *find_alias_scoped(const Program *prog, const char *scope, const char *name) {
+    if (scope != NULL && scope[0] != '\0') {
+        char *cur = xstrdup(scope);
+        for (;;) {
+            char *cand = xasprintf("%s::%s", cur, name);
+            AliasDecl *a = program_find_alias(prog, cand);
+            free(cand);
+            if (a != NULL) {
+                free(cur);
+                return a;
+            }
+            char *last = strrchr(cur, ':');
+            if (last == NULL) break;
+            if (last > cur && last[-1] == ':') last[-1] = '\0';
+            else *last = '\0';
+        }
+        free(cur);
+    }
+    return program_find_alias(prog, name);
+}
+
 static Type resolve_type(Compiler *c, const char *name, const Subst *subst, int line);
 static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst, int line, int depth);
 
 static Type resolve_alias(Compiler *c, AliasDecl *a, int depth, int line) {
     if (depth > 32) fatal_line(line, "alias cycle involving '%s'", a->name);
+    const char *saved_scope = c->scope;
+    c->scope = NULL; /* aliases are declared at top level in v0 */
     if (a->type_count == 1) {
-        return resolve_type_depth(c, a->types[0], NULL, line, depth + 1);
+        Type t = resolve_type_depth(c, a->types[0], NULL, line, depth + 1);
+        c->scope = saved_scope;
+        return t;
     }
     for (int i = 0; i < a->type_count; i++) {
         Type mt = resolve_type_depth(c, a->types[i], NULL, line, depth + 1);
@@ -253,6 +301,7 @@ static Type resolve_alias(Compiler *c, AliasDecl *a, int depth, int line) {
             fatal_line(line, "union member '%s' in alias '%s' must be a module", a->types[i], a->name);
         }
     }
+    c->scope = saved_scope;
     return ty_union(a->name);
 }
 
@@ -311,9 +360,9 @@ static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst
     if (strcmp(name, "Bool") == 0) return ty_bool();
     if (strcmp(name, "String") == 0) return ty_string();
     if (strcmp(name, "Void") == 0 || strcmp(name, "Unit") == 0) return ty_void();
-    AliasDecl *a = program_find_alias(c->prog, name);
+    AliasDecl *a = find_alias_scoped(c->prog, c->scope, name);
     if (a != NULL) return resolve_alias(c, a, depth, line);
-    ModuleDecl *m = program_find_module(c->prog, name);
+    ModuleDecl *m = find_module_scoped(c->prog, c->scope, name);
     if (m != NULL) return ty_module(m->name);
     fatal_line(line, "unknown type '%s'", name);
 }
@@ -326,7 +375,7 @@ static bool module_includes(Compiler *c, ModuleDecl *m, const char *mixin, int d
     if (depth > 64) fatal("include cycle involving '%s'", m->name);
     if (strcmp(m->name, mixin) == 0) return true;
     for (int i = 0; i < m->include_count; i++) {
-        ModuleDecl *inc = program_find_module(c->prog, m->includes[i]);
+        ModuleDecl *inc = find_module_scoped(c->prog, m->name, m->includes[i]);
         if (!inc) continue;
         if (strcmp(inc->name, mixin) == 0) return true;
         if (module_includes(c, inc, mixin, depth + 1)) return true;
@@ -501,9 +550,11 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     if (m->resolve_state == 3) return;
     if (m->resolve_state == 2) fatal_line(m->line, "module include/extend cycle involving '%s'", m->name);
     m->resolve_state = 2;
+    const char *saved_scope = c->scope;
+    c->scope = m->name;
 
     for (int i = 0; i < m->include_count; i++) {
-        ModuleDecl *inc = program_find_module(c->prog, m->includes[i]);
+        ModuleDecl *inc = find_module_scoped(c->prog, m->name, m->includes[i]);
         if (!inc) fatal_line(m->line, "module '%s' includes unknown module '%s'", m->name, m->includes[i]);
         resolve_module(c, inc);
         if (inc->field_count > 0) {
@@ -511,10 +562,11 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         }
     }
     for (int i = 0; i < m->extend_count; i++) {
-        ModuleDecl *ext = program_find_module(c->prog, m->extends[i]);
+        ModuleDecl *ext = find_module_scoped(c->prog, m->name, m->extends[i]);
         if (!ext) fatal_line(m->line, "module '%s' extends unknown module '%s'", m->name, m->extends[i]);
         resolve_module(c, ext);
     }
+    c->scope = m->name;
 
     int cap = 0;
     for (int i = 0; i < m->method_count; i++) {
@@ -525,7 +577,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         resolved_add(m, &m->resolved_methods, &m->resolved_method_count, &cap, (MethodEntry){ d->name, d });
     }
     for (int i = 0; i < m->include_count; i++) {
-        ModuleDecl *inc = program_find_module(c->prog, m->includes[i]);
+        ModuleDecl *inc = find_module_scoped(c->prog, m->name, m->includes[i]);
         for (int j = 0; j < inc->resolved_method_count; j++) {
             MethodEntry *e = &inc->resolved_methods[j];
             MethodEntry *existing = resolved_find(m->resolved_methods, m->resolved_method_count, e->name);
@@ -549,7 +601,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
                      (MethodEntry){ d->name, d });
     }
     for (int i = 0; i < m->extend_count; i++) {
-        ModuleDecl *ext = program_find_module(c->prog, m->extends[i]);
+        ModuleDecl *ext = find_module_scoped(c->prog, m->name, m->extends[i]);
         for (int j = 0; j < ext->resolved_type_method_count; j++) {
             MethodEntry *e = &ext->resolved_type_methods[j];
             MethodEntry *existing = resolved_find(m->resolved_type_methods, m->resolved_type_method_count, e->name);
@@ -581,6 +633,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     for (int i = 0; i < m->resolved_type_method_count; i++) {
         ivar_walk_stmt_list(m, &m->resolved_type_methods[i].decl->body, false);
     }
+    c->scope = saved_scope;
     m->resolve_state = 3;
 }
 
@@ -1478,7 +1531,8 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     int argc = e->u.member.argc;
 
     if (obj->kind == EX_IDENT && ctx_find_var(ctx, obj->u.ident.name) == NULL) {
-        ModuleDecl *m = program_find_module(ctx->c->prog, obj->u.ident.name);
+        const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;
+        ModuleDecl *m = find_module_scoped(ctx->c->prog, scope, obj->u.ident.name);
         if (m != NULL) {
             resolve_module(ctx->c, m);
             if (strcmp(name, "new") == 0) return compile_new(ctx, m, args, argc, e->line);
@@ -2473,7 +2527,13 @@ static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDec
     }
     spec->is_main = is_main;
 
-    tyg_sym sym = tyg_symbol(c->m, key, TYG_SYM_FUNC | TYG_SYM_GLOBAL);
+    char *safe_key = xasprintf("%s", key);
+    for (char *p = safe_key; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (!(isalnum(ch) || ch == '_')) *p = '_';
+    }
+    tyg_sym sym = tyg_symbol(c->m, safe_key, TYG_SYM_FUNC | TYG_SYM_GLOBAL);
+    free(safe_key);
     if (sym == TYG_NO_SYM) tinygen_die(c, "function symbol");
     spec->sym = sym;
 
@@ -2529,6 +2589,8 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
         free(key);
         return existing;
     }
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = NULL;
     Type ret = f->return_type ? resolve_type(ctx->c, f->return_type, subst, f->line) : ty_void();
     bool is_main = strcmp(f->name, "main") == 0 && !generic;
     if (is_main) {
@@ -2542,6 +2604,7 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
         if (params[i].kind == TY_VOID) fatal_line(f->line, "parameter '%s' cannot be Void", f->params[i].name);
     }
     FuncSpec *spec = new_spec(ctx->c, key, f, NULL, FK_FUNCTION, subst, ret, params, pc, is_main);
+    ctx->c->scope = saved_scope;
     free(params);
     free(key);
     return spec;
@@ -2555,6 +2618,8 @@ static FuncSpec *ensure_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me) {
         free(key);
         return existing;
     }
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = m->name;
     Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
     FuncKind kind = strcmp(d->name, "initialize") == 0 ? FK_INIT : FK_METHOD;
     if (kind == FK_INIT && d->return_type != NULL) {
@@ -2576,6 +2641,7 @@ static FuncSpec *ensure_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me) {
         }
     }
     FuncSpec *spec = new_spec(ctx->c, key, d, m, kind, NULL, ret, params, pc, false);
+    ctx->c->scope = saved_scope;
     free(params);
     free(key);
     return spec;
@@ -2589,6 +2655,8 @@ static FuncSpec *ensure_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *t
         free(key);
         return existing;
     }
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = m->name;
     Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
     int pc = d->param_count;
     Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
@@ -2597,6 +2665,7 @@ static FuncSpec *ensure_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *t
         if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
     }
     FuncSpec *spec = new_spec(ctx->c, key, d, m, FK_TYPE_METHOD, NULL, ret, params, pc, false);
+    ctx->c->scope = saved_scope;
     free(params);
     free(key);
     return spec;
@@ -2607,6 +2676,8 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
     spec->state = 2;
     DefDecl *d = spec->decl;
     ModuleDecl *m = spec->module;
+    const char *saved_scope = c->scope;
+    c->scope = m ? m->name : NULL;
     tyg_proc *p = tyg_proc_begin(c->m, spec->sym, spec->sig);
     if (!p) tinygen_die(c, "proc begin");
 
@@ -2699,6 +2770,7 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
     }
 
     if (tyg_proc_end(p) != 0) tinygen_die(c, "proc end");
+    c->scope = saved_scope;
     spec->state = 3;
 }
 

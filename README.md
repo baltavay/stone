@@ -20,6 +20,30 @@ Full Ruby-style control flow:
 Error handling: `Result(T, E)`/`Option(T)` with `Ok`/`Err`/`Some`/`None`, predicates and
 unwrapping methods, `try` propagation, and fatal `panic`.
 
+Namespaces: nested modules (`module Outer; module Inner ... end; end` or
+`module Outer::Inner`) with `Outer::Inner.member` access and lexical name resolution.
+
+Packages are managed by **chips** (`build/chips`, modeled on Crystal shards):
+
+```yaml
+# chips.yml
+name: myapp
+version: 0.1.0
+dependencies:
+  greeter:
+    github: owner/greeter
+    version: 0.1.0
+```
+
+```sh
+./build/chips install    # clones into chips/<name>/, writes chips.lock
+```
+
+```tash
+require "greeter"        # loads chips/greeter/src/greeter.tash
+puts Greeter.message
+```
+
 Polymorphism is static generics/protocols plus tagged unions:
 
 ```tash
@@ -57,7 +81,7 @@ puts s.area
 Requires C11 compiler, `make`, and Boehm GC (`libgc`).
 
 ```sh
-make                     # build/tashc + build/runtime.o
+make                     # build/tashc, build/chips, build/runtime.o
 ./build/tashc examples/hello.tash -o hello
 ./hello
 ./build/tashc --release examples/polymorphism.tash -o poly   # tinygen C99 + cc -O2

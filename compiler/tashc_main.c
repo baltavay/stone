@@ -54,6 +54,83 @@ static bool program_is_loaded(Program *p, const char *path) {
     return false;
 }
 
+static char *g_project_root = NULL;
+
+static char *try_tash_path(const char *base) {
+    struct stat st;
+    if (stat(base, &st) == 0 && S_ISREG(st.st_mode)) return xstrdup(base);
+    if (!ends_with(base, ".tash")) {
+        char *p = xasprintf("%s.tash", base);
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) return p;
+        free(p);
+    }
+    return NULL;
+}
+
+static bool dir_has_chips(const char *dir) {
+    char *m = xasprintf("%s/chips.yml", dir);
+    bool ok = access(m, F_OK) == 0;
+    free(m);
+    if (!ok) {
+        char *d = xasprintf("%s/chips", dir);
+        ok = access(d, F_OK) == 0;
+        free(d);
+    }
+    return ok;
+}
+
+static char *find_project_root_for(const char *input) {
+    char resolved[PATH_MAX];
+    const char *path = realpath(input, resolved) ? resolved : input;
+    char *dir = path_dirname(path);
+    char *cur = dir;
+    for (;;) {
+        if (dir_has_chips(cur)) {
+            char *found = xstrdup(cur);
+            free(dir);
+            return found;
+        }
+        char *slash = strrchr(cur, '/');
+        if (!slash || slash == cur) break;
+        *slash = '\0';
+    }
+    free(dir);
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd))) return xstrdup(cwd);
+    return xstrdup(".");
+}
+
+static char *resolve_chip_require(const char *req) {
+    if (!g_project_root) return NULL;
+    const char *slash = strchr(req, '/');
+    if (slash != NULL) {
+        char *chip = xstrndup(req, (size_t)(slash - req));
+        const char *sub = slash + 1;
+        char *bases[4];
+        int nb = 0;
+        bases[nb++] = xasprintf("%s/chips/%s/src/%s", g_project_root, chip, sub);
+        bases[nb++] = xasprintf("%s/chips/%s/src/%s/%s", g_project_root, chip, chip, sub);
+        bases[nb++] = xasprintf("%s/chips/%s/%s", g_project_root, chip, sub);
+        char *found = NULL;
+        for (int i = 0; i < nb && !found; i++) found = try_tash_path(bases[i]);
+        for (int i = 0; i < nb; i++) free(bases[i]);
+        free(chip);
+        return found;
+    }
+    char *bases[6];
+    int nb = 0;
+    bases[nb++] = xasprintf("%s/chips/%s/src/%s", g_project_root, req, req);
+    bases[nb++] = xasprintf("%s/chips/%s/src/lib", g_project_root, req);
+    bases[nb++] = xasprintf("%s/chips/%s/%s", g_project_root, req, req);
+    bases[nb++] = xasprintf("%s/chips/%s/lib", g_project_root, req);
+    bases[nb++] = xasprintf("%s/chips/%s/src/main", g_project_root, req);
+    bases[nb++] = xasprintf("%s/chips/%s/main", g_project_root, req);
+    char *found = NULL;
+    for (int i = 0; i < nb && !found; i++) found = try_tash_path(bases[i]);
+    for (int i = 0; i < nb; i++) free(bases[i]);
+    return found;
+}
+
 static void load_file(Program *prog, const char *path) {
     char resolved[PATH_MAX];
     if (!realpath(path, resolved)) fatal("cannot find file '%s': %s", path, strerror(errno));
@@ -71,19 +148,19 @@ static void load_file(Program *prog, const char *path) {
     char *dir = path_dirname(resolved);
     for (int i = 0; i < unit->require_count; i++) {
         const char *req = unit->requires[i];
-        char *candidate;
+        char *full = NULL;
         if (req[0] == '/') {
-            candidate = xstrdup(req);
+            full = try_tash_path(req);
+            if (!full) full = xstrdup(req);
         } else {
-            candidate = xasprintf("%s/%s", dir, req);
-        }
-        char *full = candidate;
-        if (!ends_with(candidate, ".tash") && access(candidate, F_OK) != 0) {
-            full = xasprintf("%s.tash", candidate);
+            char *candidate = xasprintf("%s/%s", dir, req);
+            full = try_tash_path(candidate);
+            free(candidate);
+            if (!full && req[0] != '.') full = resolve_chip_require(req);
+            if (!full) fatal("cannot find required file or chip '%s' (required from '%s')", req, resolved);
         }
         load_file(prog, full);
-        if (full != candidate) free(full);
-        free(candidate);
+        free(full);
     }
     for (int i = 0; i < unit->top_stmts.count; i++) {
         stmt_list_push(&prog->script, unit->top_stmts.items[i]);
@@ -173,7 +250,10 @@ int main(int argc, char **argv) {
 
     Program prog;
     memset(&prog, 0, sizeof(prog));
+    g_project_root = find_project_root_for(input);
     load_file(&prog, input);
+    free(g_project_root);
+    g_project_root = NULL;
 
     char *root = find_repo_root();
     if (emit_c) {

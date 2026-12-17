@@ -46,6 +46,7 @@ typedef enum TokenKind {
     TK_RPAREN,
     TK_COMMA,
     TK_COLON,
+    TK_COLONCOLON,
     TK_QUESTION,
     TK_DOT,
     TK_RANGE_INCL,

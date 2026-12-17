@@ -32,6 +32,7 @@ const char *token_kind_name(TokenKind k) {
         case TK_RPAREN: return ")";
         case TK_COMMA: return ",";
         case TK_COLON: return ":";
+        case TK_COLONCOLON: return "::";
         case TK_QUESTION: return "?";
         case TK_DOT: return ".";
         case TK_RANGE_INCL: return "..";
@@ -218,7 +219,10 @@ TokenList *lex_source(const char *src) {
         else if (c == '(') { EMIT(TK_LPAREN, "("); i++; }
         else if (c == ')') { EMIT(TK_RPAREN, ")"); i++; }
         else if (c == ',') { EMIT(TK_COMMA, ","); i++; }
-        else if (c == ':') { EMIT(TK_COLON, ":"); i++; }
+        else if (c == ':') {
+            if (i + 1 < n && src[i + 1] == ':') { EMIT(TK_COLONCOLON, "::"); i += 2; }
+            else { EMIT(TK_COLON, ":"); i++; }
+        }
         else if (c == '?') { EMIT(TK_QUESTION, "?"); i++; }
         else if (c == '.') {
             if (i + 2 < n && src[i + 1] == '.' && src[i + 2] == '.') {
