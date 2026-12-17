@@ -1,0 +1,101 @@
+x = 5
+
+unless false
+  puts "unless-true"
+else
+  puts "bad"
+end
+unless true
+  puts "bad"
+else
+  puts "unless-else"
+end
+
+puts "post-if" if x == 5
+puts "post-unless" unless x != 5
+y = 0
+y += 1 while y < 2
+y += 1 until y == 4
+puts y
+
+puts true ? "t" : "f"
+puts false ? "t" : "f"
+
+label = if x > 10
+  "huge"
+elsif x > 3
+  "big"
+else
+  "small"
+end
+puts label
+
+other = unless x > 10
+  7
+else
+  8
+end
+puts other
+
+assigned = if true
+  z = 9
+else
+  z = 0
+end
+puts assigned
+
+def classify(n : Int) : String
+  if n < 0
+    "negative"
+  elsif n == 0
+    "zero"
+  else
+    "positive"
+  end
+end
+puts classify(-1)
+puts classify(0)
+puts classify(2)
+
+def describe(n : Int) : String
+  case n
+  when 1, 2
+    "low"
+  when 3
+    "three"
+  else
+    "other"
+  end
+end
+puts describe(1)
+puts describe(2)
+puts describe(3)
+puts describe(9)
+
+s = "abc"
+res = case s
+when "abc", "def"
+  "letters"
+else
+  "unknown"
+end
+puts res
+
+cond = case
+when x == 5
+  100
+else
+  200
+end
+puts cond
+
+v : Int32 = 2
+iv = case v
+when 1
+  "one"
+when 2, 3
+  "two-three"
+else
+  "other"
+end
+puts iv

@@ -1,0 +1,283 @@
+#include "tashc.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+static void tl_push(TokenList *tl, Token t) {
+    if (tl->count == tl->cap) {
+        tl->cap = tl->cap ? tl->cap * 2 : 64;
+        tl->items = xrealloc(tl->items, sizeof(Token) * (size_t)tl->cap);
+    }
+    tl->items[tl->count++] = t;
+}
+
+static void parts_push(RawStringPart **parts, int *count, int *cap, RawStringPart p) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *parts = xrealloc(*parts, sizeof(RawStringPart) * (size_t)*cap);
+    }
+    (*parts)[(*count)++] = p;
+}
+
+const char *token_kind_name(TokenKind k) {
+    switch (k) {
+        case TK_EOF: return "EOF";
+        case TK_NEWLINE: return "newline";
+        case TK_IDENT: return "identifier";
+        case TK_INT: return "integer";
+        case TK_FLOAT: return "float";
+        case TK_STRING: return "string";
+        case TK_LPAREN: return "(";
+        case TK_RPAREN: return ")";
+        case TK_COMMA: return ",";
+        case TK_COLON: return ":";
+        case TK_QUESTION: return "?";
+        case TK_DOT: return ".";
+        case TK_RANGE_INCL: return "..";
+        case TK_RANGE_EXCL: return "...";
+        case TK_AT: return "@";
+        case TK_EQUALS: return "=";
+        case TK_PIPE: return "|";
+        case TK_PLUS: return "+";
+        case TK_MINUS: return "-";
+        case TK_STAR: return "*";
+        case TK_SLASH: return "/";
+        case TK_PERCENT: return "%";
+        case TK_EQEQ: return "==";
+        case TK_NE: return "!=";
+        case TK_LT: return "<";
+        case TK_LE: return "<=";
+        case TK_GT: return ">";
+        case TK_GE: return ">=";
+        case TK_ANDAND: return "&&";
+        case TK_OROR: return "||";
+        case TK_BANG: return "!";
+        case TK_PLUSEQ: return "+=";
+        case TK_MINUSEQ: return "-=";
+        case TK_STAREQ: return "*=";
+        case TK_SLASHEQ: return "/=";
+        case TK_PERCENTEQ: return "%=";
+    }
+    return "?";
+}
+
+TokenList *lex_source(const char *src) {
+    TokenList *tl = xcalloc(1, sizeof(TokenList));
+    size_t n = strlen(src);
+    size_t i = 0;
+    int line = 1;
+    TokenKind last_kind = TK_NEWLINE;
+
+#define EMIT(k, txt) do { \
+        Token _t; _t.kind = (k); _t.text = (txt); _t.line = line; \
+        _t.parts = NULL; _t.part_count = 0; \
+        tl_push(tl, _t); last_kind = (k); \
+    } while (0)
+
+#define EMIT_NL() do { \
+        if (last_kind != TK_NEWLINE && tl->count > 0) { EMIT(TK_NEWLINE, "\n"); } \
+    } while (0)
+
+    while (i < n) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == ' ' || c == '\t' || c == '\r') {
+            i++;
+        } else if (c == '\n') {
+            EMIT_NL();
+            line++;
+            i++;
+        } else if (c == ';') {
+            EMIT_NL();
+            i++;
+        } else if (c == '#') {
+            while (i < n && src[i] != '\n') i++;
+        } else if (c == '"') {
+            int start_line = line;
+            i++;
+            StrBuf buf;
+            sb_init(&buf);
+            RawStringPart *parts = NULL;
+            int part_count = 0, part_cap = 0;
+            bool closed = false;
+            while (i < n) {
+                char ch = src[i];
+                if (ch == '"') {
+                    i++;
+                    parts_push(&parts, &part_count, &part_cap,
+                               (RawStringPart){ sb_take(&buf), NULL, false });
+                    closed = true;
+                    break;
+                } else if (ch == '\\') {
+                    i++;
+                    if (i >= n) fatal_line(line, "unterminated escape in string");
+                    char e = src[i++];
+                    switch (e) {
+                        case 'n': sb_putc(&buf, '\n'); break;
+                        case 't': sb_putc(&buf, '\t'); break;
+                        case 'r': sb_putc(&buf, '\r'); break;
+                        case '"': sb_putc(&buf, '"'); break;
+                        case '\\': sb_putc(&buf, '\\'); break;
+                        case '#': sb_putc(&buf, '#'); break;
+                        default: sb_putc(&buf, e); break;
+                    }
+                } else if (ch == '#' && i + 1 < n && src[i + 1] == '{') {
+                    if (buf.len > 0) {
+                        parts_push(&parts, &part_count, &part_cap,
+                                   (RawStringPart){ sb_take(&buf), NULL, false });
+                    }
+                    i += 2;
+                    size_t start = i;
+                    int depth = 1;
+                    bool in_quote = false;
+                    while (i < n && depth > 0) {
+                        char q = src[i];
+                        if (in_quote) {
+                            if (q == '\\') {
+                                i += 2;
+                                continue;
+                            } else if (q == '"') {
+                                in_quote = false;
+                            }
+                        } else {
+                            if (q == '"') {
+                                in_quote = true;
+                            } else if (q == '{') {
+                                depth++;
+                            } else if (q == '}') {
+                                depth--;
+                                if (depth == 0) break;
+                            }
+                        }
+                        if (q == '\n') line++;
+                        i++;
+                    }
+                    if (depth != 0) fatal_line(start_line, "unterminated interpolation");
+                    char *expr_src = xstrndup(src + start, i - start);
+                    parts_push(&parts, &part_count, &part_cap,
+                               (RawStringPart){ NULL, expr_src, true });
+                    i++; /* closing } */
+                } else {
+                    if (ch == '\n') line++;
+                    sb_putc(&buf, ch);
+                    i++;
+                }
+            }
+            if (!closed) {
+                fatal_line(start_line, "unterminated string literal");
+            }
+            Token t;
+            t.kind = TK_STRING;
+            t.text = xstrdup("\"...\"");
+            t.line = start_line;
+            t.parts = parts;
+            t.part_count = part_count;
+            tl_push(tl, t);
+            last_kind = TK_STRING;
+        } else if (isalpha(c) || c == '_') {
+            size_t start = i;
+            while (i < n && (isalnum((unsigned char)src[i]) || src[i] == '_')) i++;
+            if (i < n && src[i] == '?') i++;
+            Token t;
+            t.kind = TK_IDENT;
+            t.text = xstrndup(src + start, i - start);
+            t.line = line;
+            t.parts = NULL;
+            t.part_count = 0;
+            tl_push(tl, t);
+            last_kind = TK_IDENT;
+        } else if (isdigit(c)) {
+            size_t start = i;
+            bool is_float = false;
+            while (i < n) {
+                char ch = src[i];
+                if (isdigit((unsigned char)ch) || ch == '_') {
+                    i++;
+                } else if (ch == '.' && i + 1 < n && isdigit((unsigned char)src[i + 1])) {
+                    is_float = true;
+                    i++;
+                } else {
+                    break;
+                }
+            }
+            StrBuf b;
+            sb_init(&b);
+            for (size_t k = start; k < i; k++) {
+                if (src[k] != '_') sb_putc(&b, src[k]);
+            }
+            char *num = sb_take(&b);
+            Token t;
+            t.kind = is_float ? TK_FLOAT : TK_INT;
+            t.text = num;
+            t.line = line;
+            t.parts = NULL;
+            t.part_count = 0;
+            tl_push(tl, t);
+            last_kind = t.kind;
+        } else if (c == '@') { EMIT(TK_AT, "@"); i++; }
+        else if (c == '(') { EMIT(TK_LPAREN, "("); i++; }
+        else if (c == ')') { EMIT(TK_RPAREN, ")"); i++; }
+        else if (c == ',') { EMIT(TK_COMMA, ","); i++; }
+        else if (c == ':') { EMIT(TK_COLON, ":"); i++; }
+        else if (c == '?') { EMIT(TK_QUESTION, "?"); i++; }
+        else if (c == '.') {
+            if (i + 2 < n && src[i + 1] == '.' && src[i + 2] == '.') {
+                EMIT(TK_RANGE_EXCL, "...");
+                i += 3;
+            } else if (i + 1 < n && src[i + 1] == '.') {
+                EMIT(TK_RANGE_INCL, "..");
+                i += 2;
+            } else {
+                EMIT(TK_DOT, ".");
+                i++;
+            }
+        }
+        else if (c == '+') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_PLUSEQ, "+="); i += 2; }
+            else { EMIT(TK_PLUS, "+"); i++; }
+        } else if (c == '-') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_MINUSEQ, "-="); i += 2; }
+            else { EMIT(TK_MINUS, "-"); i++; }
+        } else if (c == '*') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_STAREQ, "*="); i += 2; }
+            else { EMIT(TK_STAR, "*"); i++; }
+        } else if (c == '/') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_SLASHEQ, "/="); i += 2; }
+            else { EMIT(TK_SLASH, "/"); i++; }
+        } else if (c == '%') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_PERCENTEQ, "%="); i += 2; }
+            else { EMIT(TK_PERCENT, "%"); i++; }
+        } else if (c == '=') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_EQEQ, "=="); i += 2; }
+            else { EMIT(TK_EQUALS, "="); i++; }
+        } else if (c == '!') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_NE, "!="); i += 2; }
+            else { EMIT(TK_BANG, "!"); i++; }
+        } else if (c == '<') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_LE, "<="); i += 2; }
+            else { EMIT(TK_LT, "<"); i++; }
+        } else if (c == '>') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_GE, ">="); i += 2; }
+            else { EMIT(TK_GT, ">"); i++; }
+        } else if (c == '&') {
+            if (i + 1 < n && src[i + 1] == '&') { EMIT(TK_ANDAND, "&&"); i += 2; }
+            else fatal_line(line, "unexpected '&' (use '&&' for logical and)");
+        } else if (c == '|') {
+            if (i + 1 < n && src[i + 1] == '|') { EMIT(TK_OROR, "||"); i += 2; }
+            else { EMIT(TK_PIPE, "|"); i++; }
+        } else {
+            fatal_line(line, "unexpected character '%c'", (char)c);
+        }
+    }
+    EMIT_NL();
+    Token eof;
+    eof.kind = TK_EOF;
+    eof.text = xstrdup("");
+    eof.line = line;
+    eof.parts = NULL;
+    eof.part_count = 0;
+    tl_push(tl, eof);
+#undef EMIT
+#undef EMIT_NL
+    return tl;
+}

@@ -1,0 +1,16 @@
+module Named
+  def label : String
+    @name
+  end
+end
+
+module Bad
+  include Named
+  x : Int
+  def initialize(@x : Int)
+  end
+end
+
+def main : Int
+  0
+end

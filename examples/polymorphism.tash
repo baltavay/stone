@@ -1,0 +1,89 @@
+module Named
+  def label : String
+    "name=#{@name}"
+  end
+end
+
+module Factory
+  def self.origin : Point
+    Point.new("origin", 0, 0)
+  end
+end
+
+module Point
+  include Named
+  extend Factory
+
+  name : String
+  x : Int
+  y : Int
+
+  def initialize(@name : String, @x : Int, @y : Int)
+  end
+
+  def norm : Int
+    @x * @x + @y * @y
+  end
+end
+
+module Circle
+  include Named
+  name : String
+  radius : Float
+
+  def initialize(@name : String, @radius : Float)
+  end
+
+  def area : Float
+    3.14159 * @radius * @radius
+  end
+end
+
+module Rect
+  include Named
+  name : String
+  width : Float
+  height : Float
+
+  def initialize(@name : String, @width : Float, @height : Float)
+  end
+
+  def area : Float
+    @width * @height
+  end
+end
+
+alias Shape = Circle | Rect
+
+# Generic static polymorphism constrained by a mixin (compile-time protocol).
+def describe_one(x : T) : String forall T where T includes Named
+  x.label
+end
+
+def identity(x : T) : T forall T
+  x
+end
+
+# Dynamic heterogeneity through a tagged union, still no inheritance/vtables.
+def area_of(s : Shape) : Float
+  case s
+  when Circle
+    return s.area
+  when Rect
+    return s.area
+  end
+  return 0.0
+end
+
+c = Circle.new("disk", 2.0)
+r = Rect.new("box", 3.0, 4.0)
+
+shape1 : Shape = c
+shape2 : Shape = r
+
+puts c.label
+puts describe_one(c)
+puts identity(42)
+puts Point.origin().norm
+puts area_of(shape1)
+puts area_of(shape2)

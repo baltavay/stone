@@ -1,0 +1,77 @@
+i = 0
+begin
+  i += 1
+  puts "dw#{i}"
+  next if i == 1
+  puts "after#{i}"
+end while i < 3
+
+j = 0
+begin
+  j += 1
+  puts "du#{j}"
+end until j == 2
+
+k = 0
+begin
+  k += 1
+  if k == 2
+    next
+  end
+  puts "k#{k}"
+end while k < 3
+
+sum = 0
+1.upto(4) do |n|
+  if n == 2
+    next
+  end
+  sum += n
+end
+puts sum
+
+3.downto(1) do |d|
+  puts "d#{d}"
+end
+
+1.step(9, 2) do |s|
+  puts "s#{s}"
+end
+
+10.step(2, -3) do |s|
+  puts "neg#{s}"
+end
+
+zstep = 0
+1.step(5, zstep) do |s|
+  puts "never"
+end
+puts "done"
+
+3.times do |n|
+  next if n == 1
+  puts "t#{n}"
+end
+
+n32 : Int32 = 2
+1.upto(n32) do |m|
+  puts "i#{m}"
+end
+
+redo_once = false
+for n in 1..2
+  if n == 1 && !redo_once
+    redo_once = true
+    puts "redo"
+    redo
+  end
+  puts "n#{n}"
+end
+
+# postfix loop with break
+stop = false
+loop do
+  puts "loop-break"
+  break
+end
+puts stop

@@ -1,0 +1,119 @@
+module ErrInfo
+  msg : String
+  code : Int
+  def initialize(@msg : String, @code : Int)
+  end
+end
+
+def parse(x : String) : Result(Int, String)
+  if x == ""
+    Err("empty")
+  else
+    Ok(42)
+  end
+end
+
+def parse_int(x : String) : Result(Int32, String)
+  if x == "bad"
+    Err("bad-int")
+  else
+    Ok(7)
+  end
+end
+
+def to_float(ok : Bool) : Result(Float, String)
+  if ok
+    Ok(2.5)
+  else
+    Err("no-float")
+  end
+end
+
+def some_flag(b : Bool) : Result(Bool, String)
+  if b
+    Ok(true)
+  else
+    Err("false")
+  end
+end
+
+def wrapped(x : T) : Result(T, String) forall T
+  Ok(x)
+end
+
+def nested : Result(Int, String)
+  a = try parse("ok")
+  b = try parse("")
+  Ok(a + b)
+end
+
+def find(flag : Bool) : Option(Int)
+  if flag
+    Some(7)
+  else
+    None
+  end
+end
+
+def may_fail(flag : Bool) : Result(Int, ErrInfo)
+  if flag
+    Err(ErrInfo.new("failed", 5))
+  else
+    Ok(9)
+  end
+end
+
+r1 = parse("abc")
+puts r1.ok?
+puts r1.value
+
+r2 = parse("")
+puts r2.err?
+puts r2.error
+puts r2.unwrap_err
+if r2.ok?
+  puts "bad"
+else
+  puts "error branch"
+end
+
+rf = to_float(true)
+puts "#{rf.ok?}:#{rf.value}"
+rb = some_flag(false)
+puts "#{rb.err?}:#{rb.error}"
+ri = parse_int("ok")
+puts ri.value
+puts parse_int("bad").error
+
+rg = wrapped(17)
+puts rg.value
+
+nr = nested
+puts "#{nr.err?}:#{nr.error}"
+
+me = may_fail(true)
+puts "#{me.err?}:#{me.error.msg}:#{me.error.code}"
+
+o = find(true)
+puts o.some?
+puts o.none?
+puts o.unwrap
+
+n = find(false)
+puts n.some?
+puts n.none?
+if n.some?
+  puts "bad"
+else
+  puts "none branch"
+end
+
+def nested_opt(flag : Bool) : Option(Int)
+  a = try find(flag)
+  Some(a + 1)
+end
+
+pos = nested_opt(true)
+puts pos.value
+neg = nested_opt(false)
+puts neg.none?

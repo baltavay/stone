@@ -1,0 +1,5 @@
+unless false
+  puts 1
+elsif true
+  puts 2
+end

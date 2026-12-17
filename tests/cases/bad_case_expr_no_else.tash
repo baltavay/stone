@@ -1,0 +1,5 @@
+x = case 1
+when 1
+  2
+end
+puts x

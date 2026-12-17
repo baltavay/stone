@@ -1,0 +1,10 @@
+module M
+  x : Int
+  def initialize(@x : Int)
+  end
+end
+m = M.new(1)
+case m
+when 1
+  puts "x"
+end

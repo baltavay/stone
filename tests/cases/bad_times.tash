@@ -1,0 +1,3 @@
+"x".times do |i|
+  puts i
+end

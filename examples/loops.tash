@@ -1,0 +1,73 @@
+i = 0
+until i >= 3
+  puts i
+  i += 1
+end
+
+count = 0
+loop do
+  count += 1
+  if count == 2
+    continue
+  end
+  if count == 4
+    break
+  end
+  puts count
+end
+puts "after loop"
+
+sum = 0
+for n in 1..5
+  if n == 3
+    continue
+  end
+  sum += n
+end
+puts sum
+
+for m in (0...4)
+  if m == 2
+    continue
+  end
+  puts m
+end
+
+limit : Int32 = 2
+x : Int32 = 0
+for k in 0..limit
+  x += k
+end
+puts x
+
+outer = 0
+for a in 1..2
+  b = 0
+  while b < 2
+    b += 1
+    if a == 1 && b == 2
+      continue
+    end
+    outer += 1
+  end
+end
+puts outer
+
+for n in 1..2
+  if n == 2
+    continue
+  end
+  puts n
+end
+puts "last-continue"
+
+for z in 5..1
+  puts z
+end
+puts "empty"
+
+i = 0
+while i < 2 do
+  puts "do#{i}"
+  i += 1
+end

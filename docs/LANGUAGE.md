@@ -1,0 +1,800 @@
+# Tash Language Reference (v0)
+
+**Tash** (source extension `.tash`, compiler `tashc`) is a statically typed,
+ahead-of-time compiled language with Ruby-like surface syntax, Crystal-like garbage-collected
+references, modules as the single user-defined type/mixin construct, and compile-time
+polymorphism. The backend is tinygen; generated programs are native objects or C99 plus a
+small C runtime and Boehm GC.
+
+This document describes both the language design and the exact v0 implemented by `tashc`.
+Features that are part of the long-term C-parity target but not yet implemented are listed
+in the final Roadmap section and are **not** accepted by the v0 compiler.
+
+---
+
+## 1. Goals and principles
+
+- **Ruby-like syntax:** top-level executable script statements (no `main` required),
+  `module`, `def`, `include`, `extend`, `require`, `end`, `#` comments, `@field`,
+  `#{...}` interpolation, `puts`.
+- **Static and compiled:** every expression and call is resolved at compile time; no runtime
+  `eval`, reflection, monkey-patching, or method lookup.
+- **One user-defined declaration: `module`.** There is no `class` and no `struct`.
+  A module can be a namespace, a behavior mixin, and an instantiable reference object.
+- **No inheritance.** Code reuse is composition (`include`), namespaces (`extend`), and
+  generics. Polymorphism is static generics/protocols plus tagged unions.
+- **GC references like Crystal:** module instances and strings live on a conservative
+  non-moving Boehm GC heap. Builtin scalars are unboxed values.
+- **tinygen backend:** fast direct native objects for development; C99 output compiled by the
+  system C compiler for optimized release builds.
+- **C parity is the long-term target** (FFI, C layout, pointers, slices, arrays, atomics,
+  varargs and so on). v0 establishes the module/polymorphism/runtime core.
+
+---
+
+## 2. Building and running
+
+Requirements: a C11 compiler, `make`, and Boehm GC (`libgc` / `gc.h`).
+
+```sh
+make                     # builds build/tashc and build/runtime.o
+./build/tashc examples/hello.tash -o hello
+./hello
+```
+
+Compiler modes:
+
+| Command | Backend | Notes |
+|---|---|---|
+| `tashc input.tash -o out` | tinygen native object + `runtime.o` | default; fast compile |
+| `tashc --release input.tash -o out` | tinygen C99 → `cc -O2` + `runtime.c` | optimized release |
+| `tashc --emit-c input.tash -o out.c` | tinygen C99 only | writes generated C, does not link |
+
+`make test` builds everything and runs `tests/run_tests.sh`.
+
+The compiler itself is written in C11 (`compiler/`), vendored tinygen
+(`vendor/tinygen/`), runtime in C (`runtime/`). No Python or Crystal is required.
+
+---
+
+## 3. Lexical structure
+
+- Source is UTF-8; identifiers are ASCII letters/digits/underscore, starting with a letter or
+  underscore. Keywords are contextual identifiers.
+- Comments start with `#` and run to end of line.
+- Integer literals: decimal digits with optional `_` separators.
+- Float literals: digits with `.` and fractional digits.
+- String literals use `"..."`, escapes `\n`, `\t`, `\r`, `\"`, `\\`, `\#`, and interpolation
+  `#{expression}`. A string is a GC-managed `String`.
+- Boolean literals: `true`, `false`. `nil` is not supported.
+- Newline terminates a statement; `;` is equivalent to a newline. Multiple blank lines are
+  ignored. Parentheses/argument lists may span lines.
+- Operators: `+ - * / %`, `== != < <= > >=`, `&& || !`, unary `-`, `=`, `+= -= *= /= %=`,
+  ternary `cond ? a : b`.
+- `@name` is an instance field access; `self` is the receiver inside instance methods.
+- Keywords: `module`, `def`, `self`, `include`, `extend`, `require`, `alias`, `if`, `elsif`,
+  `unless`, `else`, `while`, `until`, `loop`, `for`, `in`, `begin`, `do`, `case`, `when`,
+  `return`, `break`, `continue`, `next`, `redo`, `try`, `forall`, `where`, `includes`,
+  `true`, `false`, `end`. Builtin names: `Ok`, `Err`, `Some`, `None`, `panic`.
+- Statement modifiers: any statement may be followed by `if cond`, `unless cond`,
+  `while cond`, or `until cond`.
+
+There are no general blocks, lambdas/closures, hashes, arrays, indexing, `nil`, `print`, or C
+casts in v0. Integer receiver iterator blocks (`.times`/`.upto`/`.downto`/`.step ... do |i|`)
+are special statement forms, not general block values. There are no `.each`, `{}` blocks, or
+Range values outside `for`.
+
+---
+
+## 4. Types
+
+Static types are checked before code generation. Current builtin types:
+
+| Type name | Kind / representation | Notes |
+|---|---|---|
+| `Int`, `Int64` | unboxed signed 64-bit | canonical type `Int64` |
+| `Int32` | unboxed signed 32-bit | literal adaptation supported |
+| `Float`, `Float64` | unboxed IEEE double | canonical `Float64` |
+| `Bool` | unboxed 8-bit boolean | `true`/`false` |
+| `String` | GC pointer to immutable UTF-8 string object | `+`, `==`, `!=`, interpolation |
+| `Void` (also `Unit`) | no value | function with omitted return type |
+| `Result(T, E)` | GC box `{tag, payload}` (`Ok`/`Err`) | error handling; generic builtin |
+| `Option(T)` | GC box `{tag, payload}` (`Some`/`None`) | optional values; generic builtin |
+| Module name | GC reference to a module instance | `module Point` → type `Point` |
+| Union alias | tagged GC box | `alias Shape = Circle \| Rect` |
+
+Rules:
+
+- Function/method parameters and fields require explicit type annotations.
+- Non-void function/method returns require `: Type`; omitted return type means `Void`.
+  `initialize` must have no return annotation and is `Void`.
+- Local variables are inferred from their first assignment, or declared explicitly:
+  `x = 1` (Int64), `x : Int32 = 1`.
+- No implicit numeric conversion between variables of different widths. Integer literals and
+  float literals adapt to the expected type in assignments, arguments, returns, and binary
+  expressions (`x : Int32 = 5; x + 7`).
+- Binary arithmetic/comparison operands must have the same type after literal adaptation.
+  `/` on integers truncates toward zero; `%` is integer-only. Signed arithmetic only in v0.
+- A module value can be converted implicitly to a union alias that contains that module.
+  The reverse requires `case` narrowing.
+
+---
+
+## 5. Top-level declarations
+
+A program consists of source files loaded via compile-time `require`.
+
+```tash
+require "./lib/greeter"     # path relative to this file; ".tash" may be omitted
+
+module Point
+  ...
+end
+
+alias Shape = Circle | Rect
+
+def main : Int
+  0
+end
+```
+
+- `require` is compile-time and idempotent: each resolved file is parsed once and its
+  declarations added to the program. There is no runtime require/load.
+- Duplicate module, top-level function, or alias names are compile errors.
+- **Top-level statements are allowed** alongside declarations, like Crystal/Ruby:
+  ```tash
+  puts "Hello, world!"
+  ```
+  If a program has any top-level executable statements, they form an implicit script entry
+  point: required files' top-level statements execute first (in load order), then the
+  requiring file's top-level statements; the process exits 0. No `main` function and no
+  `return 0` are needed.
+- If there are **no** top-level statements, an explicit `def main : Int` with no parameters
+  is used as the entry point; its `Int` return value becomes the process exit status. If
+  both top-level statements and `def main` exist, the top-level statements are the entry
+  point and `def main` is an ordinary function.
+- Top-level functions and declarations may appear in any order across loaded files.
+  Generic function bodies are checked/compiled at each monomorphized call site.
+- All concrete top-level functions, type methods, and methods of modules with fields are
+  compiled (so errors in uncalled reachable definitions are reported). Methods of stateless
+  mixin modules are validated only when mixed into a concrete receiver.
+
+### 5.1 Functions
+
+```tash
+def add(a : Int, b : Int) : Int
+  a + b
+end
+```
+
+- Parameter list parentheses may be omitted only when there are no parameters:
+  `def main : Int` and `def value : Int` are valid.
+- Calls use parentheses (`add(2, 3)`). Zero-argument calls may omit parentheses when the
+  identifier is not a local variable (`foo` calls `def foo` if it has no params; a local
+  shadows it).
+- `puts expr` and `puts(expr)` are builtin call forms.
+
+### 5.2 Generic functions
+
+```tash
+def identity(x : T) : T forall T
+  x
+end
+
+def describe_one(x : T) : String forall T where T includes Named
+  x.label
+end
+```
+
+- `forall T, U` introduces type variables usable in parameter and return annotations.
+- Type arguments are inferred from argument types; there is no explicit type-argument
+  syntax. Every `forall` variable must be inferable from the call's arguments.
+- Generic functions are monomorphized per concrete type substitution (mangled native
+  procedure per type combination).
+- `where T includes M` constrains `T` to a module type whose transitive `include` closure
+  contains module `M`. Violations are compile errors at the call site.
+- Generic functions are top-level only in v0; generic methods, generic modules, and explicit
+  `where` on non-module type variables are not implemented.
+
+---
+
+## 6. Modules: types, objects, namespaces, mixins
+
+There is no `class` or `struct`. `module` is the sole user declaration that can hold state
+and behavior.
+
+```tash
+module Named
+  def label : String
+    "name=#{@name}"
+  end
+end
+
+module Factory
+  def self.origin : Point
+    Point.new("origin", 0, 0)
+  end
+end
+
+module Point
+  include Named
+  extend Factory
+
+  name : String
+  x : Int
+  y : Int
+
+  def initialize(@name : String, @x : Int, @y : Int)
+  end
+
+  def norm : Int
+    @x * @x + @y * @y
+  end
+end
+```
+
+### Fields and instances
+
+- `field : Type` declares instance storage. Fields are zeroed when an object is allocated;
+  set non-zero fields in `initialize`. Field slots are 8-byte aligned in v0.
+- `Point.new(...)` allocates a GC object and calls `initialize` if present. Without
+  `initialize`, `.new()` takes no arguments.
+- In `initialize`, a parameter written `@x : T` automatically assigns field `x` as well as
+  creating the parameter binding `x`.
+- All module instances are GC-managed **reference** values: assignment copies the reference;
+  identity/aliasing/cycles are possible; fields can hold module references.
+- Fields are read with `obj.field` and written with `obj.field = value`; inside instance
+  methods use `@field`.
+- A module with no fields is still a valid empty instance if constructed with `.new()`, but
+  it usually serves as a mixin/namespace.
+
+### Instance methods
+
+- `def name(params) : Ret ... end` defines an instance method; receiver is `self`.
+- Inside instance methods, `@field` accesses storage and `self` is the receiver value.
+- Calling `obj.method(args)` is statically resolved to the receiver module's flattened
+  method list. Unqualified zero-arg names inside an instance method may refer to a method
+  of the same receiver if no local shadows it.
+- There is no dynamic dispatch/vtable/method table; calls are direct functions taking the
+  receiver pointer as an implicit first argument.
+
+### Type methods and `extend`
+
+- `def self.name(params) : Ret ... end` defines a module-level (type) function, called as
+  `Module.name(args)` (or `Module.name` when zero-arg).
+- `extend M` inside module `T` copies `M`'s resolved type methods into `T`'s namespace at
+  compile time. Conflicting extended type methods are errors.
+- Type methods have no `self` or `@field` access; they may call `Module.new`, other type
+  methods, and ordinary functions.
+
+### Mixins and `include`
+
+- `include M` adds `M`'s instance methods to the including module at compile time. A module
+  may include several mixins.
+- Modules used as mixins must be **stateless** (no fields); including a module with fields
+  is an error.
+- Methods are flattened into the receiver; inside them `@field` resolves against the
+  receiver's fields. Mixin validation checks every `@field` reference of an included method
+  against every module that includes it (when the receiver has storage).
+- An own method with a name takes precedence over an included method of the same name.
+  Conflicting methods from two different mixins are compile errors.
+- `include`/`extend` are compile-time only. There is no runtime inclusion, per-object
+  `extend`, monkey-patching, open classes, or inheritance.
+
+---
+
+## 7. Polymorphism
+
+Tash has no implementation inheritance and no virtual dispatch tables. Polymorphism has
+three forms:
+
+### 7.1 Parametric (generics)
+
+Generic functions (`forall T`) are monomorphized. Each call with inferred concrete types
+generates a specialized direct native function. There is no boxing of type parameters in v0
+(all types are scalars/pointers at codegen level).
+
+### 7.2 Structural protocols via mixin constraints
+
+`where T includes M` is a compile-time protocol requirement. It is checked against the
+concrete module type at each generic call, using the transitive `include` graph. Methods
+called on `x : T` are resolved after substitution against the concrete receiver, giving
+static structural-style behavior without virtual tables.
+
+### 7.3 Tagged unions and `case`
+
+```tash
+alias Shape = Circle | Rect
+
+def area_of(s : Shape) : Float
+  case s
+  when Circle
+    return s.area
+  when Rect
+    return s.area
+  end
+  return 0.0
+end
+```
+
+- `alias U = A | B | ...` declares a union alias of two or more module types. Nested/primitive
+  union members are not supported in v0.
+- Assigning or passing a module value where a union alias is expected wraps it in a GC
+  `{tag, object-pointer}` box (implicit conversion).
+- `case subject` with a union subject uses `when Type` patterns (multiple comma-separated
+  module names are allowed). Duplicate type patterns are errors. Inside a branch, if the
+  subject expression is a local identifier and the `when` has one pattern, that name is
+  narrowed to the branch's module type for the branch scope (so `s.area` resolves statically
+  against `Circle` in the Circle branch); multi-pattern union branches do not narrow.
+- General value `case`/`when` patterns (integers, floats, `Bool`, `String`, comma-separated
+  alternatives, subjectless `case when cond`) are described in §8.
+- `else` is optional for `case` statements. No exhaustiveness diagnostic is emitted for
+  statements; an unmatched value falls through (no branch executes). The control-flow
+  terminator recognizes a union `case` whose covered tags equal the alias member count (or
+  any `case` with `else`) when all branches return.
+- Tagged unions provide heterogeneous dynamic polymorphism (closed set of types) without
+  inheritance or vtables.
+
+There is no explicit open-world interface/vtable value in v0. If truly open dynamic dispatch
+is needed later, it should be added as an explicit opt-in construct, not via inheritance.
+
+---
+
+## 8. Statements and control flow
+
+### If / elsif / else, unless, ternary, modifiers
+
+```tash
+if x < 0
+  return "negative"
+elsif x == 0
+  return "zero"
+else
+  return "positive"
+end
+
+unless ok
+  puts "not ok"
+else
+  puts "ok"
+end
+
+label = x > 10 ? "big" : "small"
+value = if x > 3
+  "mid"
+elsif x > 1
+  "low"
+else
+  "tiny"
+end
+fallback = unless ready
+  10
+else
+  20
+end
+```
+
+- Conditions must have type `Bool`.
+- `if/elsif/else`, `unless/else`, `if`/`unless` **expressions**, and `cond ? a : b` are all
+  supported. `unless` cannot take `elsif`.
+- `if`/`unless` expressions require an `else`; every branch must end with a value
+  (expression, assignment, or nested expression-valued `if`/`case`). `x = if ... else ... end`
+  and `cond ? a : b` infer a common result type from branches / coercion to expected type;
+  branches may return/pass module values into an expected union.
+- If every branch (including `else`) returns/terminates, the compiler marks the following
+  path unreachable; otherwise a non-void function may need a final return or final value.
+- Statement modifiers: `stmt if cond`, `stmt unless cond`, `stmt while cond`,
+  `stmt until cond`. They may be chained; `while`/`until` modifiers are pre-test loops.
+
+### Loops
+
+```tash
+while i <= n do
+  total += i
+  i += 1
+end
+
+until i >= 3
+  puts i
+  i += 1
+end
+
+loop do
+  count += 1
+  if count == 5
+    break
+  end
+end
+
+begin
+  i += 1
+  next if i == 2
+  puts i
+end while i < 5
+
+begin
+  j += 1
+end until j == 2
+
+for n in 1..5          # inclusive: 1, 2, 3, 4, 5
+  puts n
+end
+
+for m in (0...4)       # exclusive: 0, 1, 2, 3
+  puts m
+end
+
+3.times do |i|         # 0, 1, 2
+  puts i
+end
+
+1.upto(4) do |n|       # 1, 2, 3, 4
+  puts n
+end
+
+4.downto(2) do |d|     # 4, 3, 2
+  puts d
+end
+
+1.step(9, 2) do |s|    # 1, 3, 5, 7, 9
+  puts s
+end
+```
+
+- `while cond [do] ... end` repeats while `cond` is `Bool` true.
+- `until cond [do] ... end` repeats while `cond` is `Bool` false.
+- `loop [do] ... end` is an infinite loop; exit it with `break` (nesting `if`/`case`).
+- `begin ... end while cond` / `begin ... end until cond` are post-test loops: the body runs
+  at least once, then the condition decides whether to repeat.
+- `for var in [ ( ] start..end [ ) ] [do] ... end` is a numeric inclusive range loop;
+  `start...end` is exclusive. Endpoints must be the same integer type (`Int`/`Int64` or
+  `Int32`; literals adapt). Endpoint expressions are evaluated once, the loop increments by 1,
+  and an empty range (`start > end`) runs zero times. The loop variable is scoped to `for`.
+- Integer receiver block loops (statement-only, optional single block parameter):
+  - `n.times do |i| ... end`: `i` runs `0...n` (exclusive).
+  - `start.upto(limit) do |i| ... end`: inclusive ascending; empty when `start > limit`.
+  - `start.downto(limit) do |i| ... end`: inclusive descending; empty when `start < limit`.
+  - `start.step(limit[, step]) do |i| ... end`: step defaults to `1`; nonzero literal step
+    is required semantically (runtime zero step runs zero iterations); positive/negative
+    steps check the matching bound and use overflow-checked addition. Receiver, limit, and
+    step use the same integer type with literal adaptation.
+  For all of these, the receiver/limit/step expressions are evaluated once, the block
+  variable (if present) is scoped to the loop, and `n <= 0`/empty directions run zero times.
+- `do` after loop headers is optional; newline (or `;`) separates header from body.
+- `break`, `continue`/`next` (synonyms), and `redo` target the innermost loop and are compile
+  errors outside loops. `break` exits; `continue`/`next` starts the next iteration (for
+  counted loops this still advances/checks the bound); `redo` repeats the current iteration
+  without re-evaluating a `while`/`until` condition or advancing a counted loop.
+- General `.each`/iterator blocks, `{}` blocks, Range values outside `for`, and closures are
+  not in v0.
+
+### Case / switch
+
+```tash
+case n
+when 1, 2
+  puts "low"
+when 3
+  puts "three"
+else
+  puts "other"
+end
+
+label = case s
+when "abc", "def"
+  "letters"
+else
+  "unknown"
+end
+
+kind = case
+when x < 0
+  "neg"
+when x == 0
+  "zero"
+else
+  "pos"
+end
+```
+
+- `case subject` supports value patterns for `Int`/`Int64`, `Int32`, `Float`/`Float64`,
+  `Bool`, and `String`; `when` accepts comma-separated alternative values and matches use
+  `==` semantics. The subject is evaluated once.
+- `case` without a subject (`case when cond ...`) tests `Bool` conditions.
+- With a union-typed subject, `when Type` patterns use the tagged union dispatch and
+  narrowing described in §7.3; multiple union types in one `when` do not narrow.
+- `case` is also an expression (`x = case ... when ... else ... end`); expression form
+  requires an `else` unless union type cases exhaust all members, and each branch must
+  produce a value. Statement form allows omitting `else` (unmatched does nothing).
+
+### Return and implicit return
+
+- `return expr` returns a value; `return` alone returns from a `Void` function.
+- A non-void function may end with an expression, assignment, `if`/`unless`, or `case`
+  statement as its final value; that value is returned.
+- `if`/`case` expressions require `else` and produce a value only from expression-valued
+  branches (a branch ending in `return` terminates rather than producing a value in v0).
+- If a non-void function can fall through without returning, compilation fails.
+- At script top level, `return` without a value ends the script (exit 0); returning a value
+  there is an error. Scripts normally never need `return`.
+
+### Assignments and locals
+
+- `x = expr` infers a new local if `x` is not in scope, otherwise assigns to it after
+  coercing to its existing type.
+- `x : Type = expr` declares/changes a local with an explicit type.
+- `+= -= *= /= %=` apply the matching binary operator to the current value; supported for
+  locals and `@fields` (not member fields) in v0.
+- Scopes are lexical for locals: locals declared in an `if`/`unless`/`while`/`until`/
+  `begin`/`loop`/`for`/iterator-`do`/`case` branch do not escape that branch; outer locals
+  remain assignable. Loop variables are scoped to their loop/block.
+
+---
+
+## 9. Expressions and builtins
+
+- Precedence from high to low: unary `- !`; `* / %`; `+ -`; `< <= > >=`; `== !=`; `&&`;
+  `||`. All binary operators are left-associative.
+- `&&` and `||` short-circuit and return `Bool`; their operands must be `Bool`.
+- `!` requires `Bool`; unary `-` requires numeric.
+- Numeric arithmetic follows the operand type (`Int64`, `Int32`, `Float64`); no mixed
+  numeric operations.
+- Comparisons require matching operand types; float comparisons use IEEE semantics;
+  strings support `+` (concatenation), `==`, and `!=` (runtime byte equality).
+- String interpolation `"text #{expr}"` supports `String`, `Int32`, `Int64`, `Float64`, and
+  `Bool` expressions (converted via runtime string helpers).
+- `puts expr` prints one value of type `String`, `Int32`, `Int64`, `Float64`, or `Bool`
+  followed by a newline; returns `Void`. Floats print with `%.15g`; booleans as
+  `true`/`false`.
+- `Module.new(args)` constructs a module object and invokes `initialize`.
+- `@field` is valid only inside instance methods/initializers (including mixin methods
+  compiled for a receiver). `self` is available there.
+
+---
+
+## 10. Error handling
+
+Tash uses explicit value-based errors plus a fatal `panic`; there are no exceptions,
+`raise`/`rescue`/`ensure`, or implicit unwinding in v0.
+
+```tash
+module ParseError
+  msg : String
+  def initialize(@msg : String)
+  end
+end
+
+def parse(x : String) : Result(Int, ParseError)
+  if x == ""
+    Err(ParseError.new("empty"))
+  else
+    Ok(42)
+  end
+end
+
+def run(x : String) : Result(Int, ParseError)
+  n = try parse(x)       # returns Err early from run
+  Ok(n + 1)
+end
+
+r = run("")
+if r.ok?
+  puts r.value
+else
+  puts r.error.msg
+end
+
+opt : Option(Int) = None
+if opt.some?
+  puts opt.unwrap
+end
+```
+
+### Builtin types and constructors
+
+- `Result(T, E)` and `Option(T)` are builtin generic types (can nest, e.g.
+  `Result(Option(Int), String)`). Payload types may be any non-`Void` value type:
+  scalars, `String`, modules/unions, `Result`, `Option`.
+- Constructors are `Ok(value)`, `Err(error)`, `Some(value)`, and `None`. They require an
+  expected type context (function return type, parameter type, annotated local/field,
+  assignment/branch target) so both generic arguments are inferred; e.g.
+  `r : Result(Int, String) = Ok(1)`. `r = Ok(1)` without a context is a compile error.
+- Payloads are stored bit-exactly in a GC box (integers sign/zero-extended, floats
+  bitcast, references stored as pointer bits); constructors/method accessors are
+  type-checked and restore the static payload type.
+
+### Methods
+
+- `Result(T, E)`: `ok? : Bool`, `err? : Bool`, `value : T` / `unwrap : T` (panics with
+  `unwrap on Err` if `Err`), `error : E` / `unwrap_err : E` (panics with
+  `unwrap_err on Ok` if `Ok`).
+- `Option(T)`: `some? : Bool`, `none? : Bool`, `value : T` / `unwrap : T` (panics with
+  `unwrap on None` if `None`).
+
+### `try` propagation
+
+- `try expr` evaluates `expr`, which must be `Result(T, E)` or `Option(T)`.
+- For `Result`, the enclosing function must return `Result(T2, E)` with the same error
+  type `E`; on `Err` the error box is returned immediately, on `Ok` the expression yields
+  `T`.
+- For `Option`, the enclosing function must return `Option(T2)`; on `None` it returns
+  immediately, on `Some` it yields `T`.
+- Violations (non-Result/Option operand, wrong enclosing return type, mismatched error
+  type) are compile errors.
+
+### `panic`
+
+- `panic(message : String)` prints `panic: <message>` to stderr and exits with status 1;
+  the compiler treats the following path as terminated (usable as a final function
+  expression or inside branches). Failed `unwrap`/`unwrap_err` use the same runtime panic.
+
+---
+
+## 11. Runtime and garbage collection
+
+- Runtime (`runtime/runtime.c` + `runtime/runtime.h`) is C linked into every executable.
+- GC is the Boehm conservative non-moving collector (`libgc`): allocations via
+  `GC_MALLOC`/`GC_MALLOC_ATOMIC`; `tash_alloc` returns zeroed memory; cycles are traced and
+  collected; there are no finalizers/destructors and no manual free.
+- Module instances, strings, string interpolation results, and union boxes are GC-managed.
+- Because Boehm is conservative and non-moving, raw pointers into managed memory remain
+  stable (useful for future C FFI).
+- Runtime helpers: allocation, string create/concat/equality, int/float/bool to string,
+  `puts` variants, union box creation; all symbols are declared in `runtime.h` and marked
+  extern/foreign in tinygen.
+- v0 has no threads, fibers, async runtime, or exceptions. Top-level script statements run
+  on the main thread and exit 0; an explicit fallback `def main : Int` returns its `Int`
+  result as exit status.
+
+---
+
+## 12. Compilation model
+
+```
+.tash files
+  → lexer (compiler/lexer.c)
+  → recursive-descent parser → AST (compiler/parser.c, compiler/tashc.h)
+  → module/alias resolution + mixin flattening + ivar validation
+  → integrated type checker + tinygen IR emitter (compiler/codegen.c)
+       - monomorphizes generic functions
+       - lazily discovers/queues concrete functions and methods
+  → tinygen module (vendored, C99 backend library)
+       → native object (ELF/Mach-O/COFF per host target)  [default]
+       → C99 source                                      [--release / --emit-c]
+  → link with C runtime + Boehm GC (cc ... -lgc)
+```
+
+- `tashc` (C11) links tinygen statically (`build/tinygen.o`); the runtime is prebuilt into
+  `build/runtime.o` for native-object links and compiled directly from source in
+  `--release` mode with `-O2`.
+- Top-level script statements become an implicit `tash_main` procedure (returning 0), or an
+  explicit `def main : Int` is used when there are no top-level statements.
+- Every source function/type method/module method becomes a direct tinygen procedure with
+  a static signature. No runtime symbol resolution, reflection, or interpreter is involved.
+- Native tinygen output uses the host target; release C99 output is ABI-sensitive to the C
+  compiler, as documented by tinygen. For exact C layout/FFI work, future front-end
+  features should use concrete native targets.
+
+---
+
+## 13. Complete v0 grammar summary
+
+```
+program      := { top_level }
+top_level    := require_decl | module_decl | alias_decl | function_def | statement
+type_name    := IDENT ["(" type_name { "," type_name } ")"]
+require_decl := "require" STRING NEWLINE
+alias_decl   := "alias" IDENT "=" type_name { "|" type_name } NEWLINE
+function_def := "def" IDENT ["(" params? ")"] [":" type_name] generic_clause? body "end"
+generic_clause := "forall" IDENT { "," IDENT }
+                  [ "where" constraint { "," constraint } ]
+constraint   := IDENT "includes" IDENT
+params       := param { "," param }
+param        := ["@"] IDENT ":" type_name
+module_decl  := "module" IDENT NEWLINE { module_item } "end"
+module_item  := "include" IDENT { "," IDENT }
+              | "extend" IDENT { "," IDENT }
+              | IDENT ":" type_name
+              | "def" ["self" "."] IDENT ["(" params? ")"] [":" type_name] body "end"
+body         := { statement }
+statement    := "if" expr body { "elsif" expr body } [ "else" body ] "end"
+              | "unless" expr body [ "else" body ] "end"
+              | "while" expr ["do"] body "end"
+              | "until" expr ["do"] body "end"
+              | "loop" ["do"] body "end"
+              | "begin" body "end" ("while" | "until") expr
+              | "for" IDENT "in" ["("] expr (".." | "...") expr [")"] ["do"] body "end"
+              | expr "." ("times" ["()"] | ("upto" | "downto") "(" expr ")"
+                         | "step" "(" expr ["," expr] ")")
+                "do" [ "|" IDENT "|" ] body "end"
+              | "case" [ expr ] { "when" expr { "," expr } body } [ "else" body ] "end"
+              | "return" [ expr ]
+              | "break" | "continue" | "next" | "redo"
+              | "puts" expr                       # no-paren builtin form
+              | IDENT ":" type_name "=" expr      # explicit local
+              | expr ( assign_op expr )?          # assignment or expression stmt
+              | statement ("if" | "unless" | "while" | "until") expr   # modifier
+assign_op    := "=" | "+=" | "-=" | "*=" | "/=" | "%="
+expr         := expr "?" expr ":" expr | binary expression over unary / postfix / primary
+primary      := INT | FLOAT | STRING
+              | "true" | "false" | "self"
+              | IDENT | IDENT "(" args? ")"
+              | "@" IDENT
+              | "(" expr ")"
+              | "if" expr body { "elsif" expr body } [ "else" body ] "end"
+              | "unless" expr body [ "else" body ] "end"
+              | "case" [ expr ] { "when" expr { "," expr } body } [ "else" body ] "end"
+              | "try" unary
+              | "Ok" "(" expr ")" | "Err" "(" expr ")" | "Some" "(" expr ")" | "None"
+postfix      := primary { "." IDENT "(" args? ")" | "." IDENT }
+```
+
+Keywords are contextual identifiers; newlines are significant outside parentheses.
+
+---
+
+## 14. Implementation status and roadmap
+
+### Implemented in v0 (verified by `make test`)
+
+- C11 compiler (`compiler/`) + C runtime (`runtime/`) + vendored tinygen backend.
+- Ruby/Crystal-style top-level script entry point (no `main` or `return 0` required);
+  explicit `def main : Int` fallback when the program has no top-level statements.
+- Top-level compile-time `require` with file deduplication and duplicate-declaration errors.
+- `module` as GC reference object, namespace, and stateless mixin; `include`/`extend`.
+- Fields, `initialize` with `@param` shorthand, `.new`, instance methods, `@field`, `self`,
+  type methods, `.field` access/write.
+- Builtin types `Int`/`Int64`, `Int32`, `Float`/`Float64`, `Bool`, `String`, `Void`,
+  `Result(T, E)`, `Option(T)`.
+- Generic functions `forall T`, inference, monomorphization, `where T includes M`
+  constraints and compile-time violation diagnostics.
+- Tagged union aliases and `case`/`when` narrowing with runtime tags.
+- Full conditionals: `if/elsif/else`, `unless/else`, expression-valued `if`/`unless`, ternary
+  `?:`, statement modifiers (`if`/`unless`/`while`/`until`) and implicit return of trailing
+  if/assignment expressions.
+- Full switch/case: value patterns (Int/Int32/Float/Bool/String, comma lists), subjectless
+  `case when cond`, union type patterns (single or comma lists), `case` expressions with
+  required else unless exhaustive, and `else`.
+- Full loop set: `while`, `until`, `loop`, numeric `for ..`/`...` ranges, post-test
+  `begin ... end while/until`, and integer iterator blocks `.times`/`.upto`/`.downto`/`.step`
+  (with `break`, `continue`/`next`, and exact `redo`).
+- `return`, implicit final value return, arity/type checking, branch/local scoping.
+- Value-based error handling: `Result(T, E)`/`Option(T)`, `Ok`/`Err`/`Some`/`None`,
+  `ok?`/`err?`/`some?`/`none?`, `value`/`unwrap`/`error`/`unwrap_err`, `try` propagation
+  (Result and Option), and fatal `panic`/runtime unwrap panics.
+- String literals, escapes, interpolation, `+`, `==`, `!=`; `puts` for String/int/float/bool.
+- Boehm GC runtime with zeroed allocation, strings, union boxes, process exit from `main`.
+- Default tinygen native object builds, `--release` C99 `-O2` builds, `--emit-c`.
+- Positive tests for hello, polymorphism (native + release), control flow, required files,
+  primitives/features (Int32, Float, Bool, fields, compound assignment, interpolation,
+  comparisons), all Ruby-style loops (native + release), conditionals/ternary/expression
+  if/case/switches (native + release), union switches (native + release), error handling
+  (native + release), panic/unwrap runtime failures, and explicit-main exit status; negative
+  tests for constraint violation, missing mixin field, conflicting mixin methods, bad union
+  member, `break`/`redo` outside a loop, non-integer `for` range, non-integer `.times`
+  receiver, missing expression-else, zero step, `unless elsif`, unsupported module
+  value-case subject, missing constructor context, and invalid `try` usage.
+
+### Not in v0 (roadmap toward full C parity / fuller Ruby-like language)
+
+- **Low-level/C features:** pointers, pointer arithmetic, `Slice(T)`, fixed arrays `[N]T`,
+  arrays/`Array(T)` and hashes, packed value modules/`struct`-like by-value records,
+  untagged C unions/bitfields, unsigned and other integer widths (`UInt8`...), `Float32`,
+  explicit casts, `nil`/optional types, raw memory allocation/free APIs, atomics/intrinsics.
+- **C interop:** `lib`/`extern` declarations, varargs, attributes/alignment, `@[Link]`,
+  header/ABI bindgen, calling arbitrary C functions/libraries, C callbacks.
+- **Generics/modules:** generic modules or methods, constrained module generics,
+  explicit type arguments, alias to generic instantiations, packing/generics layout.
+- **Object model:** field default initializers, module reopening/partial declarations,
+  visibility (`private`), abstract/protocol declarations checked at definition rather than
+  call, exhaustive union case checking diagnostics, explicit interface/vtable values.
+- **Expressions/runtime:** general blocks/closures/procs, `.each` iteration and collection
+  types, optional arguments/keyword args, `print`/format, `to_s` protocol, exceptions
+  (`raise`/`rescue`/`ensure`), threading/fibers, async/event loop runtime.
+- **Tooling:** package manager, multi-file module namespacing/binary builds, debug info
+  source mapping for Tash, compiler optimization passes beyond tinygen C release, profiler.
+
+The design constraint remains: C-level capabilities are added without classes/inheritance;
+the single `module` construct can later gain a `packed`/value modifier for inline C-layout
+records, and explicit interface/vtable values can be added for open-world polymorphism
+without reintroducing subclassing.

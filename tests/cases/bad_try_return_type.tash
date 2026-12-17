@@ -1,0 +1,6 @@
+def f : Int
+  r : Result(Int, String) = Ok(1)
+  x = try r
+  x
+end
+puts f

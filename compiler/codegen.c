@@ -1,0 +1,2791 @@
+#include "tashc.h"
+#include "tinygen.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ================================================================== */
+/* Types and substitutions                                            */
+/* ================================================================== */
+
+typedef enum TypeKind {
+    TY_VOID,
+    TY_INT64,
+    TY_INT32,
+    TY_FLOAT64,
+    TY_BOOL,
+    TY_STRING,
+    TY_MODULE,
+    TY_UNION,
+    TY_RESULT,
+    TY_OPTION
+} TypeKind;
+
+typedef struct Type {
+    TypeKind kind;
+    const char *name;
+    struct Type *args;
+    int arg_count;
+} Type;
+
+typedef struct SubstEntry {
+    char *var;
+    Type type;
+} SubstEntry;
+
+typedef struct Subst {
+    SubstEntry *items;
+    int count;
+    int cap;
+} Subst;
+
+static Type ty_void(void) { Type t = { TY_VOID, "Void" }; return t; }
+static Type ty_int64(void) { Type t = { TY_INT64, "Int64" }; return t; }
+static Type ty_int32(void) { Type t = { TY_INT32, "Int32" }; return t; }
+static Type ty_float64(void) { Type t = { TY_FLOAT64, "Float64" }; return t; }
+static Type ty_bool(void) { Type t = { TY_BOOL, "Bool" }; return t; }
+static Type ty_string(void) { Type t = { TY_STRING, "String" }; return t; }
+static Type ty_module(const char *name) { Type t = { TY_MODULE, name }; return t; }
+static Type ty_union(const char *name) { Type t = { TY_UNION, name }; return t; }
+static Type ty_result(Type ok, Type err) {
+    Type t;
+    memset(&t, 0, sizeof(t));
+    t.kind = TY_RESULT;
+    t.name = "Result";
+    t.arg_count = 2;
+    t.args = xcalloc(2, sizeof(Type));
+    t.args[0] = ok;
+    t.args[1] = err;
+    return t;
+}
+static Type ty_option(Type inner) {
+    Type t;
+    memset(&t, 0, sizeof(t));
+    t.kind = TY_OPTION;
+    t.name = "Option";
+    t.arg_count = 1;
+    t.args = xcalloc(1, sizeof(Type));
+    t.args[0] = inner;
+    return t;
+}
+
+static bool type_eq(Type a, Type b) {
+    if (a.kind != b.kind) return false;
+    if (a.kind == TY_VOID) return true;
+    if (a.kind == TY_RESULT || a.kind == TY_OPTION) {
+        if (a.arg_count != b.arg_count) return false;
+        for (int i = 0; i < a.arg_count; i++) {
+            if (!type_eq(a.args[i], b.args[i])) return false;
+        }
+        return true;
+    }
+    return strcmp(a.name, b.name) == 0;
+}
+
+static void type_render(Type t, StrBuf *sb) {
+    switch (t.kind) {
+        case TY_VOID: sb_puts(sb, "Void"); break;
+        case TY_INT64: sb_puts(sb, "Int64"); break;
+        case TY_INT32: sb_puts(sb, "Int32"); break;
+        case TY_FLOAT64: sb_puts(sb, "Float64"); break;
+        case TY_BOOL: sb_puts(sb, "Bool"); break;
+        case TY_STRING: sb_puts(sb, "String"); break;
+        case TY_MODULE: sb_puts(sb, t.name); break;
+        case TY_UNION: sb_puts(sb, t.name); break;
+        case TY_RESULT:
+            sb_puts(sb, "Result(");
+            type_render(t.args[0], sb);
+            sb_putc(sb, ',');
+            type_render(t.args[1], sb);
+            sb_putc(sb, ')');
+            break;
+        case TY_OPTION:
+            sb_puts(sb, "Option(");
+            type_render(t.args[0], sb);
+            sb_putc(sb, ')');
+            break;
+    }
+}
+
+static const char *type_str(Type t) {
+    static char bufs[16][512];
+    static int idx = 0;
+    StrBuf sb;
+    sb_init(&sb);
+    type_render(t, &sb);
+    char *s = sb_take(&sb);
+    char *out = bufs[idx++ % 16];
+    snprintf(out, 512, "%s", s);
+    free(s);
+    return out;
+}
+
+static Type subst_lookup(const Subst *s, const char *var, bool *found) {
+    *found = false;
+    Type z = { TY_VOID, "Void" };
+    if (s == NULL) return z;
+    for (int i = 0; i < s->count; i++) {
+        if (strcmp(s->items[i].var, var) == 0) {
+            *found = true;
+            return s->items[i].type;
+        }
+    }
+    return z;
+}
+
+static void subst_set(Subst *s, const char *var, Type t) {
+    for (int i = 0; i < s->count; i++) {
+        if (strcmp(s->items[i].var, var) == 0) {
+            s->items[i].type = t;
+            return;
+        }
+    }
+    if (s->count == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 4;
+        s->items = xrealloc(s->items, sizeof(SubstEntry) * (size_t)s->cap);
+    }
+    s->items[s->count].var = xstrdup(var);
+    s->items[s->count].type = t;
+    s->count++;
+}
+
+static Subst subst_copy(const Subst *src) {
+    Subst dst;
+    memset(&dst, 0, sizeof(dst));
+    if (src != NULL) {
+        for (int i = 0; i < src->count; i++) subst_set(&dst, src->items[i].var, src->items[i].type);
+    }
+    return dst;
+}
+
+/* ================================================================== */
+/* Compiler state                                                     */
+/* ================================================================== */
+
+typedef enum FuncKind {
+    FK_FUNCTION,
+    FK_METHOD,
+    FK_INIT,
+    FK_TYPE_METHOD,
+    FK_SCRIPT
+} FuncKind;
+
+typedef struct FuncSpec {
+    char *key;
+    tyg_sym sym;
+    tyg_sig *sig;
+    DefDecl *decl;
+    ModuleDecl *module;
+    FuncKind kind;
+    Subst subst;
+    Type ret_type;
+    Type *param_types;
+    int param_count;
+    bool is_main;
+    int state; /* 1 queued, 2 emitting, 3 done */
+} FuncSpec;
+
+typedef struct RuntimeFn {
+    const char *name;
+    tyg_sym sym;
+    tyg_sig *sig;
+} RuntimeFn;
+
+typedef struct Compiler {
+    Program *prog;
+    tyg_module *m;
+    const tyg_type *scalar[9];
+    const tyg_type *void_type;
+    FuncSpec **specs;
+    int spec_count;
+    int spec_cap;
+    RuntimeFn *runtimes;
+    int runtime_count;
+    int runtime_cap;
+} Compiler;
+
+static int scalar_for_type(Type t) {
+    switch (t.kind) {
+        case TY_VOID: return TYG_VOID;
+        case TY_INT64: return TYG_I64;
+        case TY_INT32: return TYG_I32;
+        case TY_FLOAT64: return TYG_F64;
+        case TY_BOOL: return TYG_I8;
+        case TY_STRING:
+        case TY_MODULE:
+        case TY_UNION:
+        case TY_RESULT:
+        case TY_OPTION:
+            return TYG_PTR;
+    }
+    return TYG_VOID;
+}
+
+static const tyg_type *tyg_scalar_type(Compiler *c, Type t) {
+    if (t.kind == TY_VOID) return c->void_type;
+    return c->scalar[scalar_for_type(t)];
+}
+
+static void tinygen_die(Compiler *c, const char *what) {
+    const char *err = tyg_error(c->m);
+    fatal("tinygen %s: %s", what, err ? err : "failed");
+}
+
+/* ================================================================== */
+/* Type resolution                                                    */
+/* ================================================================== */
+
+static bool module_includes(Compiler *c, ModuleDecl *m, const char *mixin, int depth);
+
+static Type resolve_type(Compiler *c, const char *name, const Subst *subst, int line);
+static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst, int line, int depth);
+
+static Type resolve_alias(Compiler *c, AliasDecl *a, int depth, int line) {
+    if (depth > 32) fatal_line(line, "alias cycle involving '%s'", a->name);
+    if (a->type_count == 1) {
+        return resolve_type_depth(c, a->types[0], NULL, line, depth + 1);
+    }
+    for (int i = 0; i < a->type_count; i++) {
+        Type mt = resolve_type_depth(c, a->types[i], NULL, line, depth + 1);
+        if (mt.kind != TY_MODULE) {
+            fatal_line(line, "union member '%s' in alias '%s' must be a module", a->types[i], a->name);
+        }
+    }
+    return ty_union(a->name);
+}
+
+static int split_type_args(const char *inside, char ***out_args) {
+    char **args = NULL;
+    int count = 0, cap = 0;
+    const char *start = inside;
+    int depth = 0;
+    size_t n = strlen(inside);
+    for (size_t i = 0; i <= n; i++) {
+        char ch = i < n ? inside[i] : '\0';
+        if (ch == '(') depth++;
+        else if (ch == ')') depth--;
+        if ((ch == ',' && depth == 0) || ch == '\0') {
+            if (i > (size_t)(start - inside)) {
+                if (count == cap) {
+                    cap = cap ? cap * 2 : 2;
+                    args = xrealloc(args, sizeof(char *) * (size_t)cap);
+                }
+                args[count++] = xstrndup(start, (size_t)(inside + i - start));
+            }
+            start = inside + i + 1;
+        }
+    }
+    *out_args = args;
+    return count;
+}
+
+static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst, int line, int depth) {
+    bool found = false;
+    Type st = subst_lookup(subst, name, &found);
+    if (found) return st;
+    size_t nlen = strlen(name);
+    if (nlen > 7 && strncmp(name, "Result(", 7) == 0 && name[nlen - 1] == ')') {
+        char *inner = xstrndup(name + 7, nlen - 8);
+        char **args = NULL;
+        int count = split_type_args(inner, &args);
+        free(inner);
+        if (count != 2) fatal_line(line, "Result expects 2 type arguments, got %d", count);
+        Type ok = resolve_type_depth(c, args[0], subst, line, depth + 1);
+        Type err = resolve_type_depth(c, args[1], subst, line, depth + 1);
+        return ty_result(ok, err);
+    }
+    if (nlen > 7 && strncmp(name, "Option(", 7) == 0 && name[nlen - 1] == ')') {
+        char *inner = xstrndup(name + 7, nlen - 8);
+        char **args = NULL;
+        int count = split_type_args(inner, &args);
+        free(inner);
+        if (count != 1) fatal_line(line, "Option expects 1 type argument, got %d", count);
+        Type inner_t = resolve_type_depth(c, args[0], subst, line, depth + 1);
+        return ty_option(inner_t);
+    }
+    if (strcmp(name, "Int") == 0 || strcmp(name, "Int64") == 0) return ty_int64();
+    if (strcmp(name, "Int32") == 0) return ty_int32();
+    if (strcmp(name, "Float") == 0 || strcmp(name, "Float64") == 0) return ty_float64();
+    if (strcmp(name, "Bool") == 0) return ty_bool();
+    if (strcmp(name, "String") == 0) return ty_string();
+    if (strcmp(name, "Void") == 0 || strcmp(name, "Unit") == 0) return ty_void();
+    AliasDecl *a = program_find_alias(c->prog, name);
+    if (a != NULL) return resolve_alias(c, a, depth, line);
+    ModuleDecl *m = program_find_module(c->prog, name);
+    if (m != NULL) return ty_module(m->name);
+    fatal_line(line, "unknown type '%s'", name);
+}
+
+static Type resolve_type(Compiler *c, const char *name, const Subst *subst, int line) {
+    return resolve_type_depth(c, name, subst, line, 0);
+}
+
+static bool module_includes(Compiler *c, ModuleDecl *m, const char *mixin, int depth) {
+    if (depth > 64) fatal("include cycle involving '%s'", m->name);
+    if (strcmp(m->name, mixin) == 0) return true;
+    for (int i = 0; i < m->include_count; i++) {
+        ModuleDecl *inc = program_find_module(c->prog, m->includes[i]);
+        if (!inc) continue;
+        if (strcmp(inc->name, mixin) == 0) return true;
+        if (module_includes(c, inc, mixin, depth + 1)) return true;
+    }
+    return false;
+}
+
+static int union_tag(Compiler *c, AliasDecl *a, const char *module_name, int line) {
+    for (int i = 0; i < a->type_count; i++) {
+        Type t = resolve_type(c, a->types[i], NULL, line);
+        if (t.kind == TY_MODULE && strcmp(t.name, module_name) == 0) return i;
+    }
+    fatal_line(line, "type '%s' is not a member of union '%s'", module_name, a->name);
+}
+
+/* ================================================================== */
+/* Module resolution                                                  */
+/* ================================================================== */
+
+static void ivar_walk_expr(ModuleDecl *m, Expr *e, bool allow_fields);
+
+static void ivar_walk_stmt_list(ModuleDecl *m, StmtList *list, bool allow_fields) {
+    for (int i = 0; i < list->count; i++) {
+        Stmt *s = list->items[i];
+        switch (s->kind) {
+            case ST_EXPR:
+                ivar_walk_expr(m, s->u.expr_stmt.expr, allow_fields);
+                break;
+            case ST_ASSIGN:
+                ivar_walk_expr(m, s->u.assign.target, allow_fields);
+                ivar_walk_expr(m, s->u.assign.value, allow_fields);
+                break;
+            case ST_RETURN:
+                if (s->u.ret.has_value) ivar_walk_expr(m, s->u.ret.value, allow_fields);
+                break;
+            case ST_IF:
+                for (int b = 0; b < s->u.if_stmt.branch_count; b++) {
+                    ivar_walk_expr(m, s->u.if_stmt.branches[b].cond, allow_fields);
+                    ivar_walk_stmt_list(m, &s->u.if_stmt.branches[b].body, allow_fields);
+                }
+                if (s->u.if_stmt.has_else) ivar_walk_stmt_list(m, &s->u.if_stmt.else_body, allow_fields);
+                break;
+            case ST_WHILE:
+                ivar_walk_expr(m, s->u.while_stmt.cond, allow_fields);
+                ivar_walk_stmt_list(m, &s->u.while_stmt.body, allow_fields);
+                break;
+            case ST_DO_WHILE:
+                ivar_walk_expr(m, s->u.do_while_stmt.cond, allow_fields);
+                ivar_walk_stmt_list(m, &s->u.do_while_stmt.body, allow_fields);
+                break;
+            case ST_LOOP:
+                ivar_walk_stmt_list(m, &s->u.loop_stmt.body, allow_fields);
+                break;
+            case ST_FOR_RANGE:
+                ivar_walk_expr(m, s->u.for_stmt.start, allow_fields);
+                ivar_walk_expr(m, s->u.for_stmt.end, allow_fields);
+                ivar_walk_stmt_list(m, &s->u.for_stmt.body, allow_fields);
+                break;
+            case ST_ITER:
+                ivar_walk_expr(m, s->u.iter_stmt.recv, allow_fields);
+                for (int a = 0; a < s->u.iter_stmt.argc; a++) {
+                    ivar_walk_expr(m, s->u.iter_stmt.args[a], allow_fields);
+                }
+                ivar_walk_stmt_list(m, &s->u.iter_stmt.body, allow_fields);
+                break;
+            case ST_CASE:
+                ivar_walk_expr(m, s->u.case_stmt.subject, allow_fields);
+                for (int w = 0; w < s->u.case_stmt.when_count; w++) {
+                    for (int pat = 0; pat < s->u.case_stmt.whens[w].pattern_count; pat++) {
+                        ivar_walk_expr(m, s->u.case_stmt.whens[w].patterns[pat].expr, allow_fields);
+                    }
+                    ivar_walk_stmt_list(m, &s->u.case_stmt.whens[w].body, allow_fields);
+                }
+                if (s->u.case_stmt.has_else) ivar_walk_stmt_list(m, &s->u.case_stmt.else_body, allow_fields);
+                break;
+            case ST_BREAK:
+            case ST_CONTINUE:
+            case ST_REDO:
+                break;
+        }
+    }
+}
+
+static void ivar_walk_expr(ModuleDecl *m, Expr *e, bool allow_fields) {
+    if (!e) return;
+    switch (e->kind) {
+        case EX_FIELD: {
+            if (!allow_fields) fatal_line(e->line, "'@%s' is not allowed here", e->u.field.name);
+            bool found = false;
+            for (int i = 0; i < m->field_count; i++) {
+                if (strcmp(m->fields[i].name, e->u.field.name) == 0) { found = true; break; }
+            }
+            if (!found) fatal_line(e->line, "module '%s' has no field '@%s'", m->name, e->u.field.name);
+            break;
+        }
+        case EX_STRING:
+            for (int i = 0; i < e->u.str_lit.count; i++) {
+                if (e->u.str_lit.parts[i].is_expr) ivar_walk_expr(m, e->u.str_lit.parts[i].expr, allow_fields);
+            }
+            break;
+        case EX_UNARY:
+            ivar_walk_expr(m, e->u.unary.expr, allow_fields);
+            break;
+        case EX_BINARY:
+            ivar_walk_expr(m, e->u.binary.left, allow_fields);
+            ivar_walk_expr(m, e->u.binary.right, allow_fields);
+            break;
+        case EX_CALL:
+            for (int i = 0; i < e->u.call.argc; i++) ivar_walk_expr(m, e->u.call.args[i], allow_fields);
+            break;
+        case EX_MEMBER:
+            ivar_walk_expr(m, e->u.member.obj, allow_fields);
+            for (int i = 0; i < e->u.member.argc; i++) ivar_walk_expr(m, e->u.member.args[i], allow_fields);
+            break;
+        case EX_TERNARY:
+            ivar_walk_expr(m, e->u.ternary.cond, allow_fields);
+            ivar_walk_expr(m, e->u.ternary.then_expr, allow_fields);
+            ivar_walk_expr(m, e->u.ternary.else_expr, allow_fields);
+            break;
+        case EX_IF:
+            for (int b = 0; b < e->u.if_expr.branch_count; b++) {
+                ivar_walk_expr(m, e->u.if_expr.branches[b].cond, allow_fields);
+                ivar_walk_stmt_list(m, &e->u.if_expr.branches[b].body, allow_fields);
+            }
+            if (e->u.if_expr.has_else) ivar_walk_stmt_list(m, &e->u.if_expr.else_body, allow_fields);
+            break;
+        case EX_CASE:
+            ivar_walk_expr(m, e->u.case_expr.subject, allow_fields);
+            for (int w = 0; w < e->u.case_expr.when_count; w++) {
+                for (int pat = 0; pat < e->u.case_expr.whens[w].pattern_count; pat++) {
+                    ivar_walk_expr(m, e->u.case_expr.whens[w].patterns[pat].expr, allow_fields);
+                }
+                ivar_walk_stmt_list(m, &e->u.case_expr.whens[w].body, allow_fields);
+            }
+            if (e->u.case_expr.has_else) ivar_walk_stmt_list(m, &e->u.case_expr.else_body, allow_fields);
+            break;
+        case EX_TRY:
+            ivar_walk_expr(m, e->u.try_expr.expr, allow_fields);
+            break;
+        case EX_IDENT:
+        case EX_INT:
+        case EX_FLOAT:
+        case EX_BOOL:
+        case EX_SELF:
+            break;
+    }
+}
+
+static DefDecl *module_own_method(ModuleDecl *m, const char *name) {
+    for (int i = 0; i < m->method_count; i++) {
+        if (strcmp(m->methods[i]->name, name) == 0) return m->methods[i];
+    }
+    return NULL;
+}
+
+static MethodEntry *resolved_find(MethodEntry *entries, int count, const char *name) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(entries[i].name, name) == 0) return &entries[i];
+    }
+    return NULL;
+}
+
+static void resolved_add(ModuleDecl *m, MethodEntry **entries, int *count, int *cap, MethodEntry e) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *entries = xrealloc(*entries, sizeof(MethodEntry) * (size_t)*cap);
+    }
+    (*entries)[(*count)++] = e;
+}
+
+static void resolve_module(Compiler *c, ModuleDecl *m) {
+    if (m->resolve_state == 3) return;
+    if (m->resolve_state == 2) fatal_line(m->line, "module include/extend cycle involving '%s'", m->name);
+    m->resolve_state = 2;
+
+    for (int i = 0; i < m->include_count; i++) {
+        ModuleDecl *inc = program_find_module(c->prog, m->includes[i]);
+        if (!inc) fatal_line(m->line, "module '%s' includes unknown module '%s'", m->name, m->includes[i]);
+        resolve_module(c, inc);
+        if (inc->field_count > 0) {
+            fatal_line(m->line, "module '%s' has fields and cannot be mixed into '%s'", inc->name, m->name);
+        }
+    }
+    for (int i = 0; i < m->extend_count; i++) {
+        ModuleDecl *ext = program_find_module(c->prog, m->extends[i]);
+        if (!ext) fatal_line(m->line, "module '%s' extends unknown module '%s'", m->name, m->extends[i]);
+        resolve_module(c, ext);
+    }
+
+    int cap = 0;
+    for (int i = 0; i < m->method_count; i++) {
+        DefDecl *d = m->methods[i];
+        if (resolved_find(m->resolved_methods, m->resolved_method_count, d->name)) {
+            fatal_line(d->line, "duplicate method '%s' in module '%s'", d->name, m->name);
+        }
+        resolved_add(m, &m->resolved_methods, &m->resolved_method_count, &cap, (MethodEntry){ d->name, d });
+    }
+    for (int i = 0; i < m->include_count; i++) {
+        ModuleDecl *inc = program_find_module(c->prog, m->includes[i]);
+        for (int j = 0; j < inc->resolved_method_count; j++) {
+            MethodEntry *e = &inc->resolved_methods[j];
+            MethodEntry *existing = resolved_find(m->resolved_methods, m->resolved_method_count, e->name);
+            if (existing != NULL) {
+                if (existing->decl == e->decl) continue;
+                if (module_own_method(m, e->name) != NULL) continue; /* own wins */
+                fatal_line(m->line, "conflicting mixin method '%s' in module '%s'", e->name, m->name);
+            }
+            resolved_add(m, &m->resolved_methods, &m->resolved_method_count, &cap,
+                         (MethodEntry){ e->name, e->decl });
+        }
+    }
+
+    cap = 0;
+    for (int i = 0; i < m->type_method_count; i++) {
+        DefDecl *d = m->type_methods[i];
+        if (resolved_find(m->resolved_type_methods, m->resolved_type_method_count, d->name)) {
+            fatal_line(d->line, "duplicate type method '%s' in module '%s'", d->name, m->name);
+        }
+        resolved_add(m, &m->resolved_type_methods, &m->resolved_type_method_count, &cap,
+                     (MethodEntry){ d->name, d });
+    }
+    for (int i = 0; i < m->extend_count; i++) {
+        ModuleDecl *ext = program_find_module(c->prog, m->extends[i]);
+        for (int j = 0; j < ext->resolved_type_method_count; j++) {
+            MethodEntry *e = &ext->resolved_type_methods[j];
+            MethodEntry *existing = resolved_find(m->resolved_type_methods, m->resolved_type_method_count, e->name);
+            if (existing != NULL) {
+                if (existing->decl == e->decl) continue;
+                fatal_line(m->line, "conflicting extended type method '%s' in module '%s'", e->name, m->name);
+            }
+            resolved_add(m, &m->resolved_type_methods, &m->resolved_type_method_count, &cap,
+                         (MethodEntry){ e->name, e->decl });
+        }
+    }
+
+    /* resolve own field types */
+    for (int i = 0; i < m->field_count; i++) {
+        Type ft = resolve_type(c, m->fields[i].type_name, NULL, m->fields[i].line);
+        if (ft.kind == TY_VOID) fatal_line(m->fields[i].line, "field '%s' cannot have type Void", m->fields[i].name);
+    }
+    m->struct_size = m->field_count > 0 ? m->field_count * 8 : 8;
+
+    /* Validate instance methods against the receiver. Stateless modules may be
+     * mixins whose @field references belong to the including module, so only
+     * validate here when this module actually has storage; including modules
+     * validate copied mixin methods against their own fields. */
+    if (m->field_count > 0) {
+        for (int i = 0; i < m->resolved_method_count; i++) {
+            ivar_walk_stmt_list(m, &m->resolved_methods[i].decl->body, true);
+        }
+    }
+    for (int i = 0; i < m->resolved_type_method_count; i++) {
+        ivar_walk_stmt_list(m, &m->resolved_type_methods[i].decl->body, false);
+    }
+    m->resolve_state = 3;
+}
+
+static MethodEntry *find_resolved_method(ModuleDecl *m, const char *name) {
+    return resolved_find(m->resolved_methods, m->resolved_method_count, name);
+}
+
+static MethodEntry *find_resolved_type_method(ModuleDecl *m, const char *name) {
+    return resolved_find(m->resolved_type_methods, m->resolved_type_method_count, name);
+}
+
+static int field_index(ModuleDecl *m, const char *name) {
+    for (int i = 0; i < m->field_count; i++) {
+        if (strcmp(m->fields[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+/* ================================================================== */
+/* Runtime function cache                                             */
+/* ================================================================== */
+
+typedef struct RuntimeDef {
+    const char *name;
+    int ret; /* TYG scalar or TYG_VOID */
+    int nparams;
+    int params[4];
+} RuntimeDef;
+
+static const RuntimeDef RUNTIME_DEFS[] = {
+    { "tash_alloc", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "tash_str_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "tash_str_concat", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "tash_str_eq", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "tash_int_to_str", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "tash_float_to_str", TYG_PTR, 1, { TYG_F64, 0, 0, 0 } },
+    { "tash_bool_to_str", TYG_PTR, 1, { TYG_I8, 0, 0, 0 } },
+    { "tash_puts_str", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_puts_i64", TYG_VOID, 1, { TYG_I64, 0, 0, 0 } },
+    { "tash_puts_f64", TYG_VOID, 1, { TYG_F64, 0, 0, 0 } },
+    { "tash_puts_bool", TYG_VOID, 1, { TYG_I8, 0, 0, 0 } },
+    { "tash_union_new", TYG_PTR, 2, { TYG_I32, TYG_PTR, 0, 0 } },
+    { "tash_result_new", TYG_PTR, 2, { TYG_I32, TYG_I64, 0, 0 } },
+    { "tash_result_tag", TYG_I32, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_result_payload", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_panic", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+};
+
+static RuntimeFn *get_runtime(Compiler *c, const char *name) {
+    for (int i = 0; i < c->runtime_count; i++) {
+        if (strcmp(c->runtimes[i].name, name) == 0) return &c->runtimes[i];
+    }
+    const RuntimeDef *def = NULL;
+    for (size_t i = 0; i < sizeof(RUNTIME_DEFS) / sizeof(RUNTIME_DEFS[0]); i++) {
+        if (strcmp(RUNTIME_DEFS[i].name, name) == 0) { def = &RUNTIME_DEFS[i]; break; }
+    }
+    if (!def) fatal("internal: unknown runtime function '%s'", name);
+    tyg_sym sym = tyg_symbol(c->m, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN | TYG_SYM_DECLARED);
+    if (sym == TYG_NO_SYM) tinygen_die(c, "runtime symbol");
+    const tyg_type *ret = def->ret == TYG_VOID ? c->void_type : c->scalar[def->ret];
+    const tyg_type *params[4];
+    for (int i = 0; i < def->nparams; i++) params[i] = c->scalar[def->params[i]];
+    tyg_sig *sig = tyg_sig_new(c->m, ret, params, def->nparams, 0);
+    if (!sig) tinygen_die(c, "runtime signature");
+    if (c->runtime_count == c->runtime_cap) {
+        c->runtime_cap = c->runtime_cap ? c->runtime_cap * 2 : 16;
+        c->runtimes = xrealloc(c->runtimes, sizeof(RuntimeFn) * (size_t)c->runtime_cap);
+    }
+    RuntimeFn *rf = &c->runtimes[c->runtime_count++];
+    rf->name = def->name;
+    rf->sym = sym;
+    rf->sig = sig;
+    return rf;
+}
+
+/* ================================================================== */
+/* Codegen context and variables                                      */
+/* ================================================================== */
+
+typedef struct Var {
+    char *name;
+    Type type;
+    bool has_local;
+    tyg_local local;
+    tyg_val direct;
+} Var;
+
+typedef enum LoopStepMode {
+    LSTEP_ASC_INCLUSIVE = 1,
+    LSTEP_ASC_EXCLUSIVE,
+    LSTEP_DESC_INCLUSIVE,
+    LSTEP_CUSTOM
+} LoopStepMode;
+
+typedef struct LoopFrame {
+    bool is_for;
+    bool is_do_while;
+    LoopStepMode mode;
+    tyg_local var_local;
+    tyg_local end_local;
+    tyg_local step_local;
+    int scalar;
+    Expr *do_cond;
+    bool do_until;
+} LoopFrame;
+
+typedef struct Ctx {
+    Compiler *c;
+    tyg_proc *p;
+    ModuleDecl *module; /* receiver module for instance methods; target for type methods */
+    bool has_self;
+    bool is_script;
+    tyg_local self_local;
+    Type return_type;
+    Subst subst;
+    Var *vars;
+    int var_count;
+    int var_cap;
+    LoopFrame *loop_stack;
+    int loop_count;
+    int loop_cap;
+} Ctx;
+
+typedef struct CVal {
+    tyg_val val;
+    Type type;
+} CVal;
+
+static int new_local(Ctx *ctx) {
+    int l = tyg_local_new(ctx->p, 8, 8);
+    if (l < 0) fatal("internal: cannot allocate local");
+    return l;
+}
+
+static tyg_val load_local(Ctx *ctx, tyg_local l, int scalar) {
+    return tyg_load(ctx->p, scalar, tyg_at_local(l, 0));
+}
+
+static void store_local(Ctx *ctx, tyg_local l, int scalar, tyg_val v) {
+    tyg_store(ctx->p, tyg_at_local(l, 0), v);
+}
+
+static void ctx_push_var(Ctx *ctx, Var v) {
+    if (ctx->var_count == ctx->var_cap) {
+        ctx->var_cap = ctx->var_cap ? ctx->var_cap * 2 : 16;
+        ctx->vars = xrealloc(ctx->vars, sizeof(Var) * (size_t)ctx->var_cap);
+    }
+    ctx->vars[ctx->var_count++] = v;
+}
+
+static Var *ctx_find_var(Ctx *ctx, const char *name) {
+    for (int i = ctx->var_count - 1; i >= 0; i--) {
+        if (strcmp(ctx->vars[i].name, name) == 0) return &ctx->vars[i];
+    }
+    return NULL;
+}
+
+static void loop_push(Ctx *ctx, LoopFrame frame) {
+    if (ctx->loop_count == ctx->loop_cap) {
+        ctx->loop_cap = ctx->loop_cap ? ctx->loop_cap * 2 : 8;
+        ctx->loop_stack = xrealloc(ctx->loop_stack, sizeof(LoopFrame) * (size_t)ctx->loop_cap);
+    }
+    ctx->loop_stack[ctx->loop_count++] = frame;
+}
+
+static void loop_pop(Ctx *ctx) {
+    if (ctx->loop_count > 0) ctx->loop_count--;
+}
+
+static void ctx_declare_local(Ctx *ctx, const char *name, Type type, tyg_val init) {
+    tyg_local l = new_local(ctx);
+    store_local(ctx, l, scalar_for_type(type), init);
+    Var v;
+    v.name = xstrdup(name);
+    v.type = type;
+    v.has_local = true;
+    v.local = l;
+    v.direct = 0;
+    ctx_push_var(ctx, v);
+}
+
+static CVal cval(tyg_val v, Type t) {
+    CVal r;
+    r.val = v;
+    r.type = t;
+    return r;
+}
+
+static tyg_val runtime_call(Ctx *ctx, const char *name, tyg_val *args, int argc) {
+    RuntimeFn *rf = get_runtime(ctx->c, name);
+    tyg_arg *targs = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_arg));
+    for (int i = 0; i < argc; i++) targs[i] = tyg_arg_val(args[i]);
+    tyg_val v = tyg_call(ctx->p, rf->sig, tyg_direct(rf->sym), targs, argc, NULL, NULL);
+    free(targs);
+    return v;
+}
+
+static tyg_val bin(Ctx *ctx, int op, tyg_val a, tyg_val b) {
+    return tyg_bin(ctx->p, op, a, b);
+}
+
+static tyg_val cmp(Ctx *ctx, int cond, tyg_val a, tyg_val b) {
+    return tyg_cmp(ctx->p, cond, a, b);
+}
+
+static tyg_val iconst(Ctx *ctx, int scalar, int64_t v) {
+    return tyg_iconst(ctx->p, scalar, v);
+}
+
+static tyg_val convert(Ctx *ctx, int op, int to, tyg_val v) {
+    return tyg_convert(ctx->p, op, to, v);
+}
+
+static bool is_int(Type t) { return t.kind == TY_INT64 || t.kind == TY_INT32; }
+static bool is_float(Type t) { return t.kind == TY_FLOAT64; }
+static bool is_numeric(Type t) { return is_int(t) || is_float(t); }
+
+static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected);
+static CVal compile_expr_raw(Ctx *ctx, Expr *e);
+static void compile_stmt(Ctx *ctx, Stmt *s);
+static void compile_stmt_list(Ctx *ctx, StmtList *list);
+static tyg_val encode_payload(Ctx *ctx, CVal v);
+static CVal decode_payload(Ctx *ctx, tyg_val bits, Type t);
+static CVal compile_constructor(Ctx *ctx, Expr *e, Type *expected);
+static CVal compile_none(Ctx *ctx, Expr *e, Type *expected);
+static CVal compile_try(Ctx *ctx, Expr *e, Type *expected);
+static CVal compile_ternary(Ctx *ctx, Expr *e, Type *expected);
+static CVal compile_if_value(Ctx *ctx, IfBranch *branches, int branch_count,
+                             StmtList *else_body, bool has_else, Type *expected, int line);
+static CVal compile_case_value(Ctx *ctx, Expr *subject, CaseWhen *whens, int when_count,
+                               StmtList *else_body, bool has_else, Type *expected, int line);
+static CVal compile_block_value(Ctx *ctx, StmtList *body, Type *expected, int line);
+
+static tyg_val encode_payload(Ctx *ctx, CVal v) {
+    switch (v.type.kind) {
+        case TY_INT64: return v.val;
+        case TY_INT32: return convert(ctx, TYG_SEXT, TYG_I64, v.val);
+        case TY_BOOL: return convert(ctx, TYG_ZEXT, TYG_I64, v.val);
+        case TY_FLOAT64: return convert(ctx, TYG_BITCAST, TYG_I64, v.val);
+        case TY_STRING:
+        case TY_MODULE:
+        case TY_UNION:
+        case TY_RESULT:
+        case TY_OPTION:
+            return convert(ctx, TYG_PTRTOINT, TYG_I64, v.val);
+        default:
+            fatal("cannot store value of type %s in Result/Option", type_str(v.type));
+    }
+}
+
+static CVal decode_payload(Ctx *ctx, tyg_val bits, Type t) {
+    switch (t.kind) {
+        case TY_INT64: return cval(bits, t);
+        case TY_INT32: return cval(convert(ctx, TYG_TRUNC, TYG_I32, bits), t);
+        case TY_BOOL: return cval(convert(ctx, TYG_TRUNC, TYG_I8, bits), t);
+        case TY_FLOAT64: return cval(convert(ctx, TYG_BITCAST, TYG_F64, bits), t);
+        case TY_STRING:
+        case TY_MODULE:
+        case TY_UNION:
+        case TY_RESULT:
+        case TY_OPTION:
+            return cval(convert(ctx, TYG_INTTOPTR, TYG_PTR, bits), t);
+        default:
+            fatal("cannot load value of type %s from Result/Option", type_str(t));
+    }
+}
+
+static CVal coerce_value(Ctx *ctx, CVal v, Type target, int line) {
+    if (type_eq(v.type, target)) return v;
+    if (v.type.kind == TY_MODULE && target.kind == TY_UNION) {
+        AliasDecl *a = program_find_alias(ctx->c->prog, target.name);
+        if (!a) fatal_line(line, "unknown union alias '%s'", target.name);
+        int tag = union_tag(ctx->c, a, v.type.name, line);
+        tyg_val args[2];
+        args[0] = iconst(ctx, TYG_I32, tag);
+        args[1] = v.val;
+        tyg_val ptr = runtime_call(ctx, "tash_union_new", args, 2);
+        return cval(ptr, target);
+    }
+    fatal_line(line, "type mismatch: expected %s, got %s", type_str(target), type_str(v.type));
+}
+
+static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected) {
+    if (e->kind == EX_TRY) return compile_try(ctx, e, expected);
+    if (e->kind == EX_CALL &&
+        (strcmp(e->u.call.name, "Ok") == 0 || strcmp(e->u.call.name, "Err") == 0 ||
+         strcmp(e->u.call.name, "Some") == 0)) {
+        return compile_constructor(ctx, e, expected);
+    }
+    if (e->kind == EX_IDENT && strcmp(e->u.ident.name, "None") == 0 &&
+        ctx_find_var(ctx, e->u.ident.name) == NULL) {
+        return compile_none(ctx, e, expected);
+    }
+    if (e->kind == EX_TERNARY) return compile_ternary(ctx, e, expected);
+    if (e->kind == EX_IF) {
+        return compile_if_value(ctx, e->u.if_expr.branches, e->u.if_expr.branch_count,
+                                &e->u.if_expr.else_body, e->u.if_expr.has_else, expected, e->line);
+    }
+    if (e->kind == EX_CASE) {
+        return compile_case_value(ctx, e->u.case_expr.subject, e->u.case_expr.whens,
+                                  e->u.case_expr.when_count, &e->u.case_expr.else_body,
+                                  e->u.case_expr.has_else, expected, e->line);
+    }
+    if (expected != NULL) {
+        if (e->kind == EX_INT && expected->kind == TY_INT32) {
+            if (e->u.int_lit.value < INT32_MIN || e->u.int_lit.value > INT32_MAX) {
+                fatal_line(e->line, "integer literal out of Int32 range");
+            }
+            return cval(iconst(ctx, TYG_I32, e->u.int_lit.value), ty_int32());
+        }
+        if (e->kind == EX_INT && expected->kind == TY_INT64) {
+            return cval(iconst(ctx, TYG_I64, e->u.int_lit.value), ty_int64());
+        }
+        if (e->kind == EX_FLOAT && expected->kind == TY_FLOAT64) {
+            return cval(tyg_fconst(ctx->p, TYG_F64, e->u.float_lit.value), ty_float64());
+        }
+        if (e->kind == EX_BOOL && expected->kind == TY_BOOL) {
+            return cval(iconst(ctx, TYG_I8, e->u.bool_lit.value ? 1 : 0), ty_bool());
+        }
+    }
+    CVal v = compile_expr_raw(ctx, e);
+    if (expected != NULL && !(v.type.kind == TY_VOID && tyg_block_terminated(ctx->p))) {
+        return coerce_value(ctx, v, *expected, e->line);
+    }
+    return v;
+}
+
+static CVal compile_constructor(Ctx *ctx, Expr *e, Type *expected) {
+    const char *name = e->u.call.name;
+    int argc = e->u.call.argc;
+    Expr **args = e->u.call.args;
+    if (strcmp(name, "Some") == 0) {
+        if (expected == NULL) {
+            fatal_line(e->line, "Some requires an expected Option(T) type context");
+        }
+        if (expected->kind != TY_OPTION) {
+            fatal_line(e->line, "Some requires Option(T), got %s", type_str(*expected));
+        }
+        if (argc != 1) fatal_line(e->line, "Some expects 1 argument");
+        Type inner = expected->args[0];
+        if (inner.kind == TY_VOID) fatal_line(e->line, "Option(Void) is not supported");
+        CVal v = compile_expr(ctx, args[0], &inner);
+        tyg_val bits = encode_payload(ctx, v);
+        tyg_val cargs[2] = { iconst(ctx, TYG_I32, 0), bits };
+        tyg_val box = runtime_call(ctx, "tash_result_new", cargs, 2);
+        return cval(box, *expected);
+    }
+    if (expected == NULL) {
+        fatal_line(e->line, "%s requires an expected Result(T, E) type context", name);
+    }
+    if (expected->kind != TY_RESULT) {
+        fatal_line(e->line, "%s requires Result(T, E), got %s", name, type_str(*expected));
+    }
+    if (argc != 1) fatal_line(e->line, "%s expects 1 argument", name);
+    int is_err = strcmp(name, "Err") == 0;
+    Type payload_type = expected->args[is_err ? 1 : 0];
+    if (payload_type.kind == TY_VOID) {
+        fatal_line(e->line, "Result/Option payload cannot be Void");
+    }
+    CVal v = compile_expr(ctx, args[0], &payload_type);
+    tyg_val bits = encode_payload(ctx, v);
+    tyg_val cargs[2] = { iconst(ctx, TYG_I32, is_err ? 1 : 0), bits };
+    tyg_val box = runtime_call(ctx, "tash_result_new", cargs, 2);
+    return cval(box, *expected);
+}
+
+static CVal compile_none(Ctx *ctx, Expr *e, Type *expected) {
+    if (expected == NULL) {
+        fatal_line(e->line, "None requires an expected Option(T) type context");
+    }
+    if (expected->kind != TY_OPTION) {
+        fatal_line(e->line, "None requires Option(T), got %s", type_str(*expected));
+    }
+    tyg_val cargs[2] = { iconst(ctx, TYG_I32, 1), iconst(ctx, TYG_I64, 0) };
+    tyg_val box = runtime_call(ctx, "tash_result_new", cargs, 2);
+    return cval(box, *expected);
+}
+
+static CVal compile_try(Ctx *ctx, Expr *e, Type *expected) {
+    CVal r = compile_expr_raw(ctx, e->u.try_expr.expr);
+    if (r.type.kind != TY_RESULT && r.type.kind != TY_OPTION) {
+        fatal_line(e->line, "try requires a Result(T, E) expression or an Option(T) expression, got %s",
+                   type_str(r.type));
+    }
+    if (r.type.kind == TY_RESULT) {
+        if (ctx->return_type.kind != TY_RESULT) {
+            fatal_line(e->line, "try requires the enclosing function to return Result(T, E), got %s",
+                       type_str(ctx->return_type));
+        }
+        if (!type_eq(ctx->return_type.args[1], r.type.args[1])) {
+            fatal_line(e->line, "try error type mismatch: expected %s, got %s",
+                       type_str(ctx->return_type.args[1]), type_str(r.type.args[1]));
+        }
+    } else {
+        if (ctx->return_type.kind != TY_OPTION) {
+            fatal_line(e->line, "try requires the enclosing function to return Result(T, E) or Option(T), got %s",
+                       type_str(ctx->return_type));
+        }
+    }
+    tyg_val tag_args[1] = { r.val };
+    tyg_val tag = runtime_call(ctx, "tash_result_tag", tag_args, 1);
+    tyg_val okcond = cmp(ctx, TYG_EQ, tag, iconst(ctx, TYG_I32, 0));
+    tyg_if_not(ctx->p, okcond);
+    tyg_ret(ctx->p, r.val);
+    tyg_endif(ctx->p);
+    tyg_val payload_args[1] = { r.val };
+    tyg_val bits = runtime_call(ctx, "tash_result_payload", payload_args, 1);
+    CVal out = decode_payload(ctx, bits, r.type.args[0]);
+    if (expected != NULL) out = coerce_value(ctx, out, *expected, e->line);
+    return out;
+}
+
+/* ------------------------------------------------------------------ */
+/* String helpers                                                     */
+/* ------------------------------------------------------------------ */
+
+static tyg_val emit_string_constant(Ctx *ctx, const char *text, size_t len) {
+    tyg_val data_val;
+    if (len == 0) {
+        data_val = tyg_null(ctx->p);
+    } else {
+        tyg_sym sym = tyg_symbol_local(ctx->c->m, "tash_str", 0);
+        if (sym == TYG_NO_SYM) tinygen_die(ctx->c, "string symbol");
+        if (tyg_data(ctx->c->m, sym, TYG_SECTION_RODATA, text, (int64_t)len, 1) != 0) {
+            tinygen_die(ctx->c, "string data");
+        }
+        data_val = tyg_addr_of(ctx->p, tyg_at_sym(sym, 0));
+    }
+    tyg_val args[2];
+    args[0] = data_val;
+    args[1] = iconst(ctx, TYG_I64, (int64_t)len);
+    return runtime_call(ctx, "tash_str_new", args, 2);
+}
+
+static tyg_val emit_to_string(Ctx *ctx, CVal v, int line) {
+    if (v.type.kind == TY_STRING) return v.val;
+    tyg_val args[1];
+    if (v.type.kind == TY_INT64) {
+        args[0] = v.val;
+        return runtime_call(ctx, "tash_int_to_str", args, 1);
+    }
+    if (v.type.kind == TY_INT32) {
+        args[0] = convert(ctx, TYG_SEXT, TYG_I64, v.val);
+        return runtime_call(ctx, "tash_int_to_str", args, 1);
+    }
+    if (v.type.kind == TY_FLOAT64) {
+        args[0] = v.val;
+        return runtime_call(ctx, "tash_float_to_str", args, 1);
+    }
+    if (v.type.kind == TY_BOOL) {
+        args[0] = v.val;
+        return runtime_call(ctx, "tash_bool_to_str", args, 1);
+    }
+    fatal_line(line, "cannot interpolate value of type %s", type_str(v.type));
+}
+
+static CVal compile_string_lit(Ctx *ctx, Expr *e) {
+    CVal acc = { 0, ty_string() };
+    bool have = false;
+    for (int i = 0; i < e->u.str_lit.count; i++) {
+        StrLitPart *p = &e->u.str_lit.parts[i];
+        tyg_val part;
+        if (p->is_expr) {
+            CVal v = compile_expr(ctx, p->expr, NULL);
+            part = emit_to_string(ctx, v, e->line);
+        } else {
+            part = emit_string_constant(ctx, p->text, strlen(p->text));
+        }
+        if (!have) {
+            acc.val = part;
+            have = true;
+        } else {
+            tyg_val args[2] = { acc.val, part };
+            acc.val = runtime_call(ctx, "tash_str_concat", args, 2);
+        }
+    }
+    if (!have) {
+        acc.val = emit_string_constant(ctx, "", 0);
+    }
+    return acc;
+}
+
+/* forward declarations for spec handling */
+static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst);
+static FuncSpec *ensure_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me);
+static FuncSpec *ensure_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *te);
+
+static CVal call_spec(Ctx *ctx, FuncSpec *spec, tyg_val *args, int argc) {
+    tyg_arg *targs = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_arg));
+    for (int i = 0; i < argc; i++) targs[i] = tyg_arg_val(args[i]);
+    tyg_val rv = tyg_call(ctx->p, spec->sig, tyg_direct(spec->sym), targs, argc, NULL, NULL);
+    free(targs);
+    CVal r;
+    r.type = spec->ret_type;
+    r.val = spec->ret_type.kind == TY_VOID ? 0 : rv;
+    return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Calls and generics                                                 */
+/* ------------------------------------------------------------------ */
+
+static int forall_index(DefDecl *f, const char *name) {
+    for (int i = 0; i < f->forall_count; i++) {
+        if (strcmp(f->forall[i], name) == 0) return i;
+    }
+    return -1;
+}
+
+static CVal call_generic_function(Ctx *ctx, DefDecl *f, Expr **args, int argc, int line) {
+    if (argc != f->param_count) {
+        fatal_line(line, "function '%s' expects %d argument(s), got %d", f->name, f->param_count, argc);
+    }
+    Subst subst;
+    memset(&subst, 0, sizeof(subst));
+    tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
+    Type *arg_types = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(Type));
+    for (int i = 0; i < argc; i++) {
+        Param *p = &f->params[i];
+        int fi = forall_index(f, p->type_name);
+        if (fi >= 0) {
+            bool found = false;
+            Type bound = subst_lookup(&subst, p->type_name, &found);
+            CVal v;
+            if (found) {
+                v = compile_expr(ctx, args[i], &bound);
+            } else {
+                v = compile_expr_raw(ctx, args[i]);
+                if (v.type.kind == TY_VOID) fatal_line(args[i]->line, "cannot infer type variable '%s' from Void", p->type_name);
+                subst_set(&subst, p->type_name, v.type);
+            }
+            vals[i] = v.val;
+            arg_types[i] = v.type;
+        } else {
+            Type pt = resolve_type(ctx->c, p->type_name, &subst, line);
+            CVal v = compile_expr(ctx, args[i], &pt);
+            vals[i] = v.val;
+            arg_types[i] = v.type;
+        }
+    }
+    for (int i = 0; i < f->forall_count; i++) {
+        bool found = false;
+        (void)subst_lookup(&subst, f->forall[i], &found);
+        if (!found) fatal_line(line, "cannot infer type variable '%s' in call to '%s'", f->forall[i], f->name);
+    }
+    for (int i = 0; i < f->constraint_count; i++) {
+        Constraint *con = &f->constraints[i];
+        bool found = false;
+        Type actual = subst_lookup(&subst, con->tvar, &found);
+        if (!found) fatal_line(line, "constraint refers to unbound type variable '%s'", con->tvar);
+        ModuleDecl *mixin = program_find_module(ctx->c->prog, con->mixin);
+        if (!mixin) fatal_line(line, "constraint refers to unknown module '%s'", con->mixin);
+        if (actual.kind != TY_MODULE) {
+            fatal_line(line, "constraint violation: %s does not include %s", type_str(actual), con->mixin);
+        }
+        ModuleDecl *actual_mod = program_find_module(ctx->c->prog, actual.name);
+        if (!actual_mod || !module_includes(ctx->c, actual_mod, con->mixin, 0)) {
+            fatal_line(line, "constraint violation: %s does not include %s", actual.name, con->mixin);
+        }
+    }
+    FuncSpec *spec = ensure_top_function(ctx, f, &subst);
+    CVal r = call_spec(ctx, spec, vals, argc);
+    free(vals);
+    free(arg_types);
+    return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Method / type method calls                                         */
+/* ------------------------------------------------------------------ */
+
+static CVal call_instance_method(Ctx *ctx, ModuleDecl *m, tyg_val self_val, const char *name,
+                                 Expr **args, int argc, int line) {
+    MethodEntry *me = find_resolved_method(m, name);
+    if (!me) fatal_line(line, "module '%s' has no method '%s'", m->name, name);
+    if (me->decl->forall_count > 0) fatal_line(line, "generic methods are not supported");
+    FuncSpec *spec = ensure_method_spec(ctx, m, me);
+    if (argc != spec->param_count) {
+        fatal_line(line, "method '%s.%s' expects %d argument(s), got %d", m->name, name, spec->param_count, argc);
+    }
+    tyg_val *vals = xcalloc((size_t)(argc + 1), sizeof(tyg_val));
+    vals[0] = self_val;
+    for (int i = 0; i < argc; i++) {
+        CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
+        vals[i + 1] = v.val;
+    }
+    CVal r = call_spec(ctx, spec, vals, argc + 1);
+    free(vals);
+    return r;
+}
+
+static CVal call_type_method(Ctx *ctx, ModuleDecl *m, const char *name, Expr **args, int argc, int line) {
+    MethodEntry *te = find_resolved_type_method(m, name);
+    if (!te) fatal_line(line, "module '%s' has no type method '%s'", m->name, name);
+    if (te->decl->forall_count > 0) fatal_line(line, "generic type methods are not supported");
+    FuncSpec *spec = ensure_type_method_spec(ctx, m, te);
+    if (argc != spec->param_count) {
+        fatal_line(line, "type method '%s.%s' expects %d argument(s), got %d", m->name, name, spec->param_count, argc);
+    }
+    tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
+    for (int i = 0; i < argc; i++) {
+        CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
+        vals[i] = v.val;
+    }
+    CVal r = call_spec(ctx, spec, vals, argc);
+    free(vals);
+    return r;
+}
+
+static CVal compile_new(Ctx *ctx, ModuleDecl *m, Expr **args, int argc, int line) {
+    if (!m) fatal_line(line, "unknown module");
+    tyg_val tmp = new_local(ctx);
+    tyg_val size_val = iconst(ctx, TYG_I64, m->struct_size);
+    tyg_val args_alloc[1] = { size_val };
+    tyg_val ptr = runtime_call(ctx, "tash_alloc", args_alloc, 1);
+    store_local(ctx, tmp, TYG_PTR, ptr);
+
+    MethodEntry *init = find_resolved_method(m, "initialize");
+    if (!init) {
+        if (argc != 0) fatal_line(line, "module '%s' has no initialize and takes no arguments", m->name);
+        return cval(load_local(ctx, tmp, TYG_PTR), ty_module(m->name));
+    }
+    if (init->decl->forall_count > 0) fatal_line(line, "generic initialize is not supported");
+    FuncSpec *spec = ensure_method_spec(ctx, m, init);
+    if (argc != spec->param_count) {
+        fatal_line(line, "initialize of '%s' expects %d argument(s), got %d", m->name, spec->param_count, argc);
+    }
+    tyg_val *vals = xcalloc((size_t)(argc + 1), sizeof(tyg_val));
+    vals[0] = load_local(ctx, tmp, TYG_PTR);
+    for (int i = 0; i < argc; i++) {
+        CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
+        vals[i + 1] = v.val;
+    }
+    (void)call_spec(ctx, spec, vals, argc + 1);
+    free(vals);
+    return cval(load_local(ctx, tmp, TYG_PTR), ty_module(m->name));
+}
+
+/* ------------------------------------------------------------------ */
+/* Expressions                                                        */
+/* ------------------------------------------------------------------ */
+
+static tyg_val load_field_from_ptr(Ctx *ctx, tyg_val ptr, ModuleDecl *m, int fi) {
+    Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, m->fields[fi].line);
+    return tyg_load(ctx->p, scalar_for_type(ft), tyg_at_val(ptr, (int64_t)fi * 8));
+}
+
+static void store_field_to_ptr(Ctx *ctx, tyg_val ptr, ModuleDecl *m, int fi, CVal v) {
+    Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, m->fields[fi].line);
+    CVal cv = coerce_value(ctx, v, ft, 0);
+    tyg_store(ctx->p, tyg_at_val(ptr, (int64_t)fi * 8), cv.val);
+}
+
+static tyg_val current_self_ptr(Ctx *ctx, int line) {
+    if (!ctx->has_self) fatal_line(line, "'self' and '@fields' are only available in instance methods");
+    return load_local(ctx, ctx->self_local, TYG_PTR);
+}
+
+static CVal compile_call(Ctx *ctx, Expr *e) {
+    const char *name = e->u.call.name;
+    Expr **args = e->u.call.args;
+    int argc = e->u.call.argc;
+    if (strcmp(name, "Ok") == 0 || strcmp(name, "Err") == 0 || strcmp(name, "Some") == 0) {
+        return compile_constructor(ctx, e, NULL);
+    }
+    if (strcmp(name, "panic") == 0) {
+        if (argc != 1) fatal_line(e->line, "panic expects exactly one String argument");
+        CVal msg = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
+        tyg_val pargs[1] = { msg.val };
+        (void)runtime_call(ctx, "tash_panic", pargs, 1);
+        tyg_trap(ctx->p);
+        return cval(0, ty_void());
+    }
+    if (strcmp(name, "puts") == 0) {
+        if (argc != 1) fatal_line(e->line, "puts expects exactly one argument");
+        CVal v = compile_expr_raw(ctx, args[0]);
+        tyg_val cargs[1];
+        if (v.type.kind == TY_STRING) {
+            cargs[0] = v.val;
+            (void)runtime_call(ctx, "tash_puts_str", cargs, 1);
+        } else if (v.type.kind == TY_INT64) {
+            cargs[0] = v.val;
+            (void)runtime_call(ctx, "tash_puts_i64", cargs, 1);
+        } else if (v.type.kind == TY_INT32) {
+            cargs[0] = convert(ctx, TYG_SEXT, TYG_I64, v.val);
+            (void)runtime_call(ctx, "tash_puts_i64", cargs, 1);
+        } else if (v.type.kind == TY_FLOAT64) {
+            cargs[0] = v.val;
+            (void)runtime_call(ctx, "tash_puts_f64", cargs, 1);
+        } else if (v.type.kind == TY_BOOL) {
+            cargs[0] = v.val;
+            (void)runtime_call(ctx, "tash_puts_bool", cargs, 1);
+        } else {
+            fatal_line(e->line, "puts cannot print type %s", type_str(v.type));
+        }
+        return cval(0, ty_void());
+    }
+    DefDecl *f = program_find_function(ctx->c->prog, name);
+    if (f != NULL) {
+        if (f->forall_count > 0) return call_generic_function(ctx, f, args, argc, e->line);
+        FuncSpec *spec = ensure_top_function(ctx, f, NULL);
+        if (argc != spec->param_count) {
+            fatal_line(e->line, "function '%s' expects %d argument(s), got %d", name, spec->param_count, argc);
+        }
+        tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
+        for (int i = 0; i < argc; i++) {
+            CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
+            vals[i] = v.val;
+        }
+        CVal r = call_spec(ctx, spec, vals, argc);
+        free(vals);
+        return r;
+    }
+    if (ctx->has_self) {
+        MethodEntry *me = find_resolved_method(ctx->module, name);
+        if (me != NULL) {
+            tyg_val selfp = current_self_ptr(ctx, e->line);
+            return call_instance_method(ctx, ctx->module, selfp, name, args, argc, e->line);
+        }
+    }
+    fatal_line(e->line, "unknown function '%s'", name);
+}
+
+static CVal apply_binary_values(Ctx *ctx, const char *op, CVal l, CVal r, int line) {
+    if (strcmp(op, "+") == 0 && l.type.kind == TY_STRING && r.type.kind == TY_STRING) {
+        tyg_val args[2] = { l.val, r.val };
+        return cval(runtime_call(ctx, "tash_str_concat", args, 2), ty_string());
+    }
+    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
+        if (l.type.kind == TY_STRING && r.type.kind == TY_STRING) {
+            tyg_val args[2] = { l.val, r.val };
+            tyg_val eq = runtime_call(ctx, "tash_str_eq", args, 2);
+            if (strcmp(op, "!=") == 0) eq = cmp(ctx, TYG_EQ, eq, iconst(ctx, TYG_I8, 0));
+            return cval(eq, ty_bool());
+        }
+    }
+    if (!type_eq(l.type, r.type)) {
+        fatal_line(line, "type mismatch in '%s': %s and %s", op, type_str(l.type), type_str(r.type));
+    }
+    Type t = l.type;
+    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
+        int cond = (strcmp(op, "==") == 0) ? TYG_EQ : TYG_NE;
+        if (t.kind == TY_FLOAT64) cond = (strcmp(op, "==") == 0) ? TYG_FEQ : TYG_FNE;
+        return cval(cmp(ctx, cond, l.val, r.val), ty_bool());
+    }
+    if (strcmp(op, "<") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">") == 0 || strcmp(op, ">=") == 0) {
+        int cond = 0;
+        if (t.kind == TY_FLOAT64) {
+            cond = strcmp(op, "<") == 0 ? TYG_FLT : strcmp(op, "<=") == 0 ? TYG_FLE :
+                   strcmp(op, ">") == 0 ? TYG_FGT : TYG_FGE;
+        } else {
+            cond = strcmp(op, "<") == 0 ? TYG_SLT : strcmp(op, "<=") == 0 ? TYG_SLE :
+                   strcmp(op, ">") == 0 ? TYG_SGT : TYG_SGE;
+        }
+        return cval(cmp(ctx, cond, l.val, r.val), ty_bool());
+    }
+    if (!is_numeric(t)) fatal_line(line, "operator '%s' is not defined for %s", op, type_str(t));
+    if (t.kind == TY_FLOAT64) {
+        if (strcmp(op, "%") == 0) fatal_line(line, "'%' is not defined for Float64");
+        int bop = strcmp(op, "+") == 0 ? TYG_FADD : strcmp(op, "-") == 0 ? TYG_FSUB :
+                  strcmp(op, "*") == 0 ? TYG_FMUL : TYG_FDIV;
+        return cval(bin(ctx, bop, l.val, r.val), t);
+    }
+    int bop = strcmp(op, "+") == 0 ? TYG_ADD : strcmp(op, "-") == 0 ? TYG_SUB :
+              strcmp(op, "*") == 0 ? TYG_MUL : strcmp(op, "/") == 0 ? TYG_SDIV : TYG_SREM;
+    return cval(bin(ctx, bop, l.val, r.val), t);
+}
+
+static bool is_int_lit_expr(Expr *e) { return e->kind == EX_INT; }
+
+static CVal compile_binary(Ctx *ctx, Expr *e) {
+    const char *op = e->u.binary.op;
+    if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
+        CVal left = compile_expr(ctx, e->u.binary.left, &(Type){ TY_BOOL, "Bool" });
+        tyg_local tmp = new_local(ctx);
+        if (strcmp(op, "&&") == 0) {
+            tyg_if(ctx->p, left.val);
+            CVal right = compile_expr(ctx, e->u.binary.right, &(Type){ TY_BOOL, "Bool" });
+            store_local(ctx, tmp, TYG_I8, right.val);
+            tyg_else(ctx->p);
+            store_local(ctx, tmp, TYG_I8, iconst(ctx, TYG_I8, 0));
+            tyg_endif(ctx->p);
+        } else {
+            tyg_if(ctx->p, left.val);
+            store_local(ctx, tmp, TYG_I8, iconst(ctx, TYG_I8, 1));
+            tyg_else(ctx->p);
+            CVal right = compile_expr(ctx, e->u.binary.right, &(Type){ TY_BOOL, "Bool" });
+            store_local(ctx, tmp, TYG_I8, right.val);
+            tyg_endif(ctx->p);
+        }
+        return cval(load_local(ctx, tmp, TYG_I8), ty_bool());
+    }
+    CVal l, r;
+    if (is_int_lit_expr(e->u.binary.left) && !is_int_lit_expr(e->u.binary.right)) {
+        r = compile_expr_raw(ctx, e->u.binary.right);
+        if (is_int(r.type)) l = compile_expr(ctx, e->u.binary.left, &r.type);
+        else l = compile_expr_raw(ctx, e->u.binary.left);
+    } else {
+        l = compile_expr_raw(ctx, e->u.binary.left);
+        if (is_int_lit_expr(e->u.binary.right) && is_int(l.type)) {
+            r = compile_expr(ctx, e->u.binary.right, &l.type);
+        } else {
+            r = compile_expr_raw(ctx, e->u.binary.right);
+        }
+    }
+    return apply_binary_values(ctx, op, l, r, e->line);
+}
+
+static CVal compile_ident(Ctx *ctx, Expr *e) {
+    Var *v = ctx_find_var(ctx, e->u.ident.name);
+    if (v == NULL && strcmp(e->u.ident.name, "None") == 0) {
+        fatal_line(e->line, "None requires an expected Option(T) type context");
+    }
+    if (v != NULL) {
+        if (v->has_local) {
+            return cval(load_local(ctx, v->local, scalar_for_type(v->type)), v->type);
+        }
+        return cval(v->direct, v->type);
+    }
+    /* Ruby-like zero-argument call without parentheses. Locals shadow functions. */
+    DefDecl *f = program_find_function(ctx->c->prog, e->u.ident.name);
+    if (f != NULL && f->forall_count == 0 && f->param_count == 0) {
+        FuncSpec *spec = ensure_top_function(ctx, f, NULL);
+        return call_spec(ctx, spec, NULL, 0);
+    }
+    if (ctx->has_self) {
+        MethodEntry *me = find_resolved_method(ctx->module, e->u.ident.name);
+        if (me != NULL && me->decl->forall_count == 0 && me->decl->param_count == 0) {
+            tyg_val selfp = current_self_ptr(ctx, e->line);
+            return call_instance_method(ctx, ctx->module, selfp, e->u.ident.name, NULL, 0, e->line);
+        }
+    }
+    fatal_line(e->line, "unknown variable '%s'", e->u.ident.name);
+}
+
+static void emit_panic_message(Ctx *ctx, const char *message) {
+    tyg_val msg = emit_string_constant(ctx, message, (int64_t)strlen(message));
+    tyg_val pargs[1] = { msg };
+    (void)runtime_call(ctx, "tash_panic", pargs, 1);
+    tyg_trap(ctx->p);
+}
+
+static tyg_val result_box_tag(Ctx *ctx, CVal base) {
+    tyg_val args[1] = { base.val };
+    return runtime_call(ctx, "tash_result_tag", args, 1);
+}
+
+static CVal result_box_extract(Ctx *ctx, CVal base, int expected_tag, Type payload_type,
+                               const char *panic_message) {
+    tyg_val tag = result_box_tag(ctx, base);
+    tyg_val ok = cmp(ctx, TYG_EQ, tag, iconst(ctx, TYG_I32, expected_tag));
+    tyg_if_not(ctx->p, ok);
+    emit_panic_message(ctx, panic_message);
+    tyg_endif(ctx->p);
+    tyg_val args[1] = { base.val };
+    tyg_val bits = runtime_call(ctx, "tash_result_payload", args, 1);
+    return decode_payload(ctx, bits, payload_type);
+}
+
+static CVal compile_result_method(Ctx *ctx, CVal base, const char *name, int argc, int line) {
+    if (argc != 0) fatal_line(line, "Result method '%s' takes no arguments", name);
+    if (strcmp(name, "ok?") == 0) {
+        return cval(cmp(ctx, TYG_EQ, result_box_tag(ctx, base), iconst(ctx, TYG_I32, 0)), ty_bool());
+    }
+    if (strcmp(name, "err?") == 0) {
+        return cval(cmp(ctx, TYG_EQ, result_box_tag(ctx, base), iconst(ctx, TYG_I32, 1)), ty_bool());
+    }
+    if (strcmp(name, "value") == 0 || strcmp(name, "unwrap") == 0) {
+        return result_box_extract(ctx, base, 0, base.type.args[0], "unwrap on Err");
+    }
+    if (strcmp(name, "error") == 0 || strcmp(name, "unwrap_err") == 0) {
+        return result_box_extract(ctx, base, 1, base.type.args[1], "unwrap_err on Ok");
+    }
+    fatal_line(line, "unknown Result method '%s'", name);
+}
+
+static CVal compile_option_method(Ctx *ctx, CVal base, const char *name, int argc, int line) {
+    if (argc != 0) fatal_line(line, "Option method '%s' takes no arguments", name);
+    if (strcmp(name, "some?") == 0) {
+        return cval(cmp(ctx, TYG_EQ, result_box_tag(ctx, base), iconst(ctx, TYG_I32, 0)), ty_bool());
+    }
+    if (strcmp(name, "none?") == 0) {
+        return cval(cmp(ctx, TYG_EQ, result_box_tag(ctx, base), iconst(ctx, TYG_I32, 1)), ty_bool());
+    }
+    if (strcmp(name, "value") == 0 || strcmp(name, "unwrap") == 0) {
+        return result_box_extract(ctx, base, 0, base.type.args[0], "unwrap on None");
+    }
+    fatal_line(line, "unknown Option method '%s'", name);
+}
+
+static CVal compile_member(Ctx *ctx, Expr *e) {
+    Expr *obj = e->u.member.obj;
+    const char *name = e->u.member.name;
+    Expr **args = e->u.member.args;
+    int argc = e->u.member.argc;
+
+    if (obj->kind == EX_IDENT && ctx_find_var(ctx, obj->u.ident.name) == NULL) {
+        ModuleDecl *m = program_find_module(ctx->c->prog, obj->u.ident.name);
+        if (m != NULL) {
+            resolve_module(ctx->c, m);
+            if (strcmp(name, "new") == 0) return compile_new(ctx, m, args, argc, e->line);
+            return call_type_method(ctx, m, name, args, argc, e->line);
+        }
+    }
+
+    CVal base = compile_expr_raw(ctx, obj);
+    if (base.type.kind == TY_RESULT) {
+        return compile_result_method(ctx, base, name, argc, e->line);
+    }
+    if (base.type.kind == TY_OPTION) {
+        return compile_option_method(ctx, base, name, argc, e->line);
+    }
+    if (base.type.kind != TY_MODULE) {
+        fatal_line(e->line, "member '%s' is only supported on module, Result, or Option values, not %s",
+                   name, type_str(base.type));
+    }
+    ModuleDecl *m = program_find_module(ctx->c->prog, base.type.name);
+    if (!m) fatal_line(e->line, "unknown module type '%s'", base.type.name);
+    int fi = field_index(m, name);
+    if (fi >= 0 && argc == 0 && !e->u.member.parens) {
+        return cval(load_field_from_ptr(ctx, base.val, m, fi),
+                    resolve_type(ctx->c, m->fields[fi].type_name, NULL, e->line));
+    }
+    if (fi >= 0) fatal_line(e->line, "field '%s.%s' is not callable", m->name, name);
+    return call_instance_method(ctx, m, base.val, name, args, argc, e->line);
+}
+
+static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
+    switch (e->kind) {
+        case EX_INT:
+            return cval(iconst(ctx, TYG_I64, e->u.int_lit.value), ty_int64());
+        case EX_FLOAT:
+            return cval(tyg_fconst(ctx->p, TYG_F64, e->u.float_lit.value), ty_float64());
+        case EX_BOOL:
+            return cval(iconst(ctx, TYG_I8, e->u.bool_lit.value ? 1 : 0), ty_bool());
+        case EX_STRING:
+            return compile_string_lit(ctx, e);
+        case EX_IDENT:
+            return compile_ident(ctx, e);
+        case EX_SELF:
+            if (!ctx->has_self) fatal_line(e->line, "'self' is only available in instance methods");
+            return cval(current_self_ptr(ctx, e->line), ty_module(ctx->module->name));
+        case EX_FIELD: {
+            if (!ctx->has_self) fatal_line(e->line, "'@%s' is only available in instance methods", e->u.field.name);
+            int idx = field_index(ctx->module, e->u.field.name);
+            if (idx < 0) fatal_line(e->line, "module '%s' has no field '@%s'", ctx->module->name, e->u.field.name);
+            tyg_val selfp = current_self_ptr(ctx, e->line);
+            return cval(load_field_from_ptr(ctx, selfp, ctx->module, idx),
+                        resolve_type(ctx->c, ctx->module->fields[idx].type_name, NULL, e->line));
+        }
+        case EX_UNARY: {
+            const char *op = e->u.unary.op;
+            if (strcmp(op, "-") == 0) {
+                CVal v = compile_expr_raw(ctx, e->u.unary.expr);
+                if (!is_numeric(v.type)) fatal_line(e->line, "unary '-' requires a number");
+                int uop = v.type.kind == TY_FLOAT64 ? TYG_FNEG : TYG_NEG;
+                return cval(tyg_un(ctx->p, uop, v.val), v.type);
+            }
+            CVal v = compile_expr(ctx, e->u.unary.expr, &(Type){ TY_BOOL, "Bool" });
+            return cval(cmp(ctx, TYG_EQ, v.val, iconst(ctx, TYG_I8, 0)), ty_bool());
+        }
+        case EX_BINARY:
+            return compile_binary(ctx, e);
+        case EX_CALL:
+            return compile_call(ctx, e);
+        case EX_MEMBER:
+            return compile_member(ctx, e);
+        case EX_TERNARY:
+            return compile_ternary(ctx, e, NULL);
+        case EX_IF:
+            return compile_if_value(ctx, e->u.if_expr.branches, e->u.if_expr.branch_count,
+                                    &e->u.if_expr.else_body, e->u.if_expr.has_else, NULL, e->line);
+        case EX_CASE:
+            return compile_case_value(ctx, e->u.case_expr.subject, e->u.case_expr.whens,
+                                      e->u.case_expr.when_count, &e->u.case_expr.else_body,
+                                      e->u.case_expr.has_else, NULL, e->line);
+        case EX_TRY:
+            return compile_try(ctx, e, NULL);
+    }
+    fatal_line(e->line, "internal: unhandled expression");
+}
+
+/* ------------------------------------------------------------------ */
+/* Assignments and statements                                         */
+/* ------------------------------------------------------------------ */
+
+static void compile_assign(Ctx *ctx, Stmt *s) {
+    Expr *t = s->u.assign.target;
+    const char *op = s->u.assign.op;
+    if (strcmp(op, "=") != 0) {
+        /* compound assignment */
+        if (t->kind == EX_MEMBER) fatal_line(s->line, "compound assignment to a member is not supported");
+        CVal oldv = compile_expr_raw(ctx, t);
+        CVal rhs = compile_expr(ctx, s->u.assign.value, &oldv.type);
+        CVal res = apply_binary_values(ctx, op[0] == '+' ? "+" : op[0] == '-' ? "-" : op[0] == '*' ? "*" : op[0] == '/' ? "/" : "%",
+                                       oldv, rhs, s->line);
+        if (t->kind == EX_IDENT) {
+            Var *v = ctx_find_var(ctx, t->u.ident.name);
+            if (!v) fatal_line(s->line, "unknown variable '%s'", t->u.ident.name);
+            if (!v->has_local) fatal_line(s->line, "cannot assign to narrowed variable '%s'", t->u.ident.name);
+            CVal cv = coerce_value(ctx, res, v->type, s->line);
+            store_local(ctx, v->local, scalar_for_type(v->type), cv.val);
+        } else if (t->kind == EX_FIELD) {
+            if (!ctx->has_self) fatal_line(s->line, "field assignment outside instance method");
+            int fi = field_index(ctx->module, t->u.field.name);
+            if (fi < 0) fatal_line(s->line, "module '%s' has no field '@%s'", ctx->module->name, t->u.field.name);
+            tyg_val selfp = current_self_ptr(ctx, s->line);
+            store_field_to_ptr(ctx, selfp, ctx->module, fi, res);
+        } else {
+            fatal_line(s->line, "invalid compound assignment target");
+        }
+        return;
+    }
+
+    if (s->u.assign.decl_type != NULL) {
+        if (t->kind != EX_IDENT) fatal_line(s->line, "typed declaration requires a local name");
+        Type dt = resolve_type(ctx->c, s->u.assign.decl_type, &ctx->subst, s->line);
+        CVal v = compile_expr(ctx, s->u.assign.value, &dt);
+        Var *existing = ctx_find_var(ctx, t->u.ident.name);
+        if (existing) {
+            if (!existing->has_local) fatal_line(s->line, "cannot redeclare narrowed variable '%s'", t->u.ident.name);
+            if (!type_eq(existing->type, dt)) {
+                fatal_line(s->line, "local '%s' already declared with type %s", t->u.ident.name, type_str(existing->type));
+            }
+            store_local(ctx, existing->local, scalar_for_type(dt), v.val);
+        } else {
+            ctx_declare_local(ctx, t->u.ident.name, dt, v.val);
+        }
+        return;
+    }
+
+    if (t->kind == EX_IDENT) {
+        Var *v = ctx_find_var(ctx, t->u.ident.name);
+        if (v == NULL) {
+            CVal init = compile_expr_raw(ctx, s->u.assign.value);
+            ctx_declare_local(ctx, t->u.ident.name, init.type, init.val);
+        } else {
+            if (!v->has_local) fatal_line(s->line, "cannot assign to narrowed variable '%s'", t->u.ident.name);
+            CVal vv = compile_expr(ctx, s->u.assign.value, &v->type);
+            store_local(ctx, v->local, scalar_for_type(v->type), vv.val);
+        }
+        return;
+    }
+    if (t->kind == EX_FIELD) {
+        if (!ctx->has_self) fatal_line(s->line, "field assignment outside instance method");
+        int fi = field_index(ctx->module, t->u.field.name);
+        if (fi < 0) fatal_line(s->line, "module '%s' has no field '@%s'", ctx->module->name, t->u.field.name);
+        Type ft = resolve_type(ctx->c, ctx->module->fields[fi].type_name, NULL, s->line);
+        CVal v = compile_expr(ctx, s->u.assign.value, &ft);
+        tyg_val selfp = current_self_ptr(ctx, s->line);
+        store_field_to_ptr(ctx, selfp, ctx->module, fi, v);
+        return;
+    }
+    if (t->kind == EX_MEMBER) {
+        CVal base = compile_expr_raw(ctx, t->u.member.obj);
+        if (base.type.kind != TY_MODULE) fatal_line(s->line, "field assignment requires a module value");
+        ModuleDecl *m = program_find_module(ctx->c->prog, base.type.name);
+        int fi = field_index(m, t->u.member.name);
+        if (fi < 0) fatal_line(s->line, "module '%s' has no field '%s'", m->name, t->u.member.name);
+        Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, s->line);
+        CVal v = compile_expr(ctx, s->u.assign.value, &ft);
+        store_field_to_ptr(ctx, base.val, m, fi, v);
+        return;
+    }
+    fatal_line(s->line, "invalid assignment target");
+}
+
+static void compile_return(Ctx *ctx, Stmt *s) {
+    if (ctx->is_script) {
+        if (s->u.ret.has_value) fatal_line(s->line, "top-level return cannot return a value");
+        tyg_ret(ctx->p, iconst(ctx, TYG_I64, 0));
+        return;
+    }
+    if (s->u.ret.has_value) {
+        if (ctx->return_type.kind == TY_VOID) {
+            fatal_line(s->line, "Void function cannot return a value");
+        }
+        CVal v = compile_expr(ctx, s->u.ret.value, &ctx->return_type);
+        tyg_ret(ctx->p, v.val);
+    } else {
+        if (ctx->return_type.kind != TY_VOID) {
+            fatal_line(s->line, "function must return a value of type %s", type_str(ctx->return_type));
+        }
+        tyg_ret_void(ctx->p);
+    }
+}
+
+static bool block_always_returns(const StmtList *l);
+
+static bool stmt_always_returns(const Stmt *s) {
+    switch (s->kind) {
+        case ST_RETURN:
+            return true;
+        case ST_IF: {
+            if (!s->u.if_stmt.has_else) return false;
+            for (int i = 0; i < s->u.if_stmt.branch_count; i++) {
+                if (!block_always_returns(&s->u.if_stmt.branches[i].body)) return false;
+            }
+            return block_always_returns(&s->u.if_stmt.else_body);
+        }
+        case ST_CASE: {
+            if (!s->u.case_stmt.has_else) return false;
+            for (int i = 0; i < s->u.case_stmt.when_count; i++) {
+                if (!block_always_returns(&s->u.case_stmt.whens[i].body)) return false;
+            }
+            return block_always_returns(&s->u.case_stmt.else_body);
+        }
+        default:
+            return false;
+    }
+}
+
+static bool block_always_returns(const StmtList *l) {
+    for (int i = 0; i < l->count; i++) {
+        if (stmt_always_returns(l->items[i])) return true;
+    }
+    return false;
+}
+
+static CVal case_branch_result(Ctx *ctx, CVal v, Type *result, bool *have,
+                               Type *expected, int line) {
+    if (v.type.kind == TY_VOID) fatal_line(line, "expression branch has type Void");
+    if (!*have) {
+        if (expected != NULL) {
+            *result = *expected;
+        } else {
+            *result = v.type;
+        }
+        *have = true;
+    }
+    if (!type_eq(v.type, *result)) v = coerce_value(ctx, v, *result, line);
+    return v;
+}
+
+static CVal compile_ternary(Ctx *ctx, Expr *e, Type *expected) {
+    CVal cond = compile_expr(ctx, e->u.ternary.cond, &(Type){ TY_BOOL, "Bool" });
+    tyg_local tmp = new_local(ctx);
+    Type result;
+    memset(&result, 0, sizeof(result));
+    bool have = false;
+
+    tyg_if(ctx->p, cond.val);
+    int saved = ctx->var_count;
+    CVal a = compile_expr(ctx, e->u.ternary.then_expr, expected);
+    ctx->var_count = saved;
+    a = case_branch_result(ctx, a, &result, &have, expected, e->line);
+    store_local(ctx, tmp, scalar_for_type(result), a.val);
+
+    tyg_else(ctx->p);
+    saved = ctx->var_count;
+    CVal b = compile_expr(ctx, e->u.ternary.else_expr, &result);
+    ctx->var_count = saved;
+    b = case_branch_result(ctx, b, &result, &have, expected, e->line);
+    store_local(ctx, tmp, scalar_for_type(result), b.val);
+    tyg_endif(ctx->p);
+
+    return cval(load_local(ctx, tmp, scalar_for_type(result)), result);
+}
+
+static CVal compile_if_value(Ctx *ctx, IfBranch *branches, int branch_count,
+                             StmtList *else_body, bool has_else, Type *expected, int line) {
+    if (!has_else) fatal_line(line, "if/unless expression requires an else branch");
+    if (branch_count <= 0) fatal_line(line, "if/unless expression needs a condition");
+    tyg_local tmp = new_local(ctx);
+    Type result;
+    memset(&result, 0, sizeof(result));
+    bool have = false;
+
+    for (int i = 0; i < branch_count; i++) {
+        if (i > 0) tyg_else(ctx->p);
+        CVal cond = compile_expr(ctx, branches[i].cond, &(Type){ TY_BOOL, "Bool" });
+        tyg_if(ctx->p, cond.val);
+        int saved = ctx->var_count;
+        CVal v = compile_block_value(ctx, &branches[i].body, have ? &result : expected,
+                                     branches[i].cond->line);
+        ctx->var_count = saved;
+        v = case_branch_result(ctx, v, &result, &have, expected, line);
+        store_local(ctx, tmp, scalar_for_type(result), v.val);
+    }
+
+    tyg_else(ctx->p);
+    int saved = ctx->var_count;
+    CVal ev = compile_block_value(ctx, else_body, have ? &result : expected, line);
+    ctx->var_count = saved;
+    ev = case_branch_result(ctx, ev, &result, &have, expected, line);
+    store_local(ctx, tmp, scalar_for_type(result), ev.val);
+
+    for (int i = 0; i < branch_count; i++) tyg_endif(ctx->p);
+    return cval(load_local(ctx, tmp, scalar_for_type(result)), result);
+}
+
+static CVal compile_block_value(Ctx *ctx, StmtList *body, Type *expected, int line) {
+    if (body->count == 0) fatal_line(line, "expression branch requires a value");
+    for (int i = 0; i < body->count - 1; i++) {
+        if (tyg_block_terminated(ctx->p)) {
+            fatal_line(body->items[i]->line, "branch terminates before producing a value");
+        }
+        compile_stmt(ctx, body->items[i]);
+    }
+    if (tyg_block_terminated(ctx->p)) {
+        fatal_line(body->items[body->count - 1]->line, "branch terminates without producing a value");
+    }
+    Stmt *last = body->items[body->count - 1];
+    switch (last->kind) {
+        case ST_EXPR:
+            return compile_expr(ctx, last->u.expr_stmt.expr, expected);
+        case ST_IF:
+            return compile_if_value(ctx, last->u.if_stmt.branches, last->u.if_stmt.branch_count,
+                                    &last->u.if_stmt.else_body, last->u.if_stmt.has_else,
+                                    expected, last->line);
+        case ST_CASE:
+            return compile_case_value(ctx, last->u.case_stmt.subject, last->u.case_stmt.whens,
+                                      last->u.case_stmt.when_count, &last->u.case_stmt.else_body,
+                                      last->u.case_stmt.has_else, expected, last->line);
+        case ST_ASSIGN:
+            compile_assign(ctx, last);
+            return compile_expr_raw(ctx, last->u.assign.target);
+        default:
+            fatal_line(last->line, "expression branch must end with an expression");
+    }
+}
+
+static void compile_if(Ctx *ctx, Stmt *s) {
+    int n = s->u.if_stmt.branch_count;
+    for (int i = 0; i < n; i++) {
+        if (i > 0) {
+            tyg_else(ctx->p);
+        }
+        IfBranch *b = &s->u.if_stmt.branches[i];
+        CVal cond = compile_expr(ctx, b->cond, &(Type){ TY_BOOL, "Bool" });
+        tyg_if(ctx->p, cond.val);
+        int saved = ctx->var_count;
+        compile_stmt_list(ctx, &b->body);
+        ctx->var_count = saved;
+    }
+    if (s->u.if_stmt.has_else) {
+        tyg_else(ctx->p);
+        int saved = ctx->var_count;
+        compile_stmt_list(ctx, &s->u.if_stmt.else_body);
+        ctx->var_count = saved;
+    }
+    for (int i = 0; i < n; i++) tyg_endif(ctx->p);
+
+    bool all_return = s->u.if_stmt.has_else && block_always_returns(&s->u.if_stmt.else_body);
+    if (all_return) {
+        for (int i = 0; i < n; i++) {
+            if (!block_always_returns(&s->u.if_stmt.branches[i].body)) { all_return = false; break; }
+        }
+    }
+    if (all_return) tyg_unreachable(ctx->p);
+}
+
+static void emit_loop_step(Ctx *ctx, LoopFrame *f, int break_depth) {
+    switch (f->mode) {
+        case LSTEP_ASC_INCLUSIVE: {
+            tyg_val cur = load_local(ctx, f->var_local, f->scalar);
+            tyg_val end = load_local(ctx, f->end_local, f->scalar);
+            tyg_val done = cmp(ctx, TYG_EQ, cur, end);
+            tyg_if(ctx->p, done);
+            tyg_break(ctx->p, break_depth);
+            tyg_else(ctx->p);
+            tyg_val next = bin(ctx, TYG_ADD, load_local(ctx, f->var_local, f->scalar),
+                               iconst(ctx, f->scalar, 1));
+            store_local(ctx, f->var_local, f->scalar, next);
+            tyg_endif(ctx->p);
+            break;
+        }
+        case LSTEP_ASC_EXCLUSIVE: {
+            tyg_val next = bin(ctx, TYG_ADD, load_local(ctx, f->var_local, f->scalar),
+                               iconst(ctx, f->scalar, 1));
+            store_local(ctx, f->var_local, f->scalar, next);
+            break;
+        }
+        case LSTEP_DESC_INCLUSIVE: {
+            tyg_val cur = load_local(ctx, f->var_local, f->scalar);
+            tyg_val end = load_local(ctx, f->end_local, f->scalar);
+            tyg_val done = cmp(ctx, TYG_EQ, cur, end);
+            tyg_if(ctx->p, done);
+            tyg_break(ctx->p, break_depth);
+            tyg_else(ctx->p);
+            tyg_val next = bin(ctx, TYG_SUB, load_local(ctx, f->var_local, f->scalar),
+                               iconst(ctx, f->scalar, 1));
+            store_local(ctx, f->var_local, f->scalar, next);
+            tyg_endif(ctx->p);
+            break;
+        }
+        case LSTEP_CUSTOM: {
+            tyg_val cur = load_local(ctx, f->var_local, f->scalar);
+            tyg_val step = load_local(ctx, f->step_local, f->scalar);
+            tyg_val overflow;
+            tyg_val next = tyg_bin_ovf(ctx->p, TYG_SADD_OVF, cur, step, &overflow);
+            tyg_if(ctx->p, overflow);
+            tyg_break(ctx->p, break_depth);
+            tyg_else(ctx->p);
+            store_local(ctx, f->var_local, f->scalar, next);
+            tyg_endif(ctx->p);
+            break;
+        }
+    }
+}
+
+static void emit_iter_cond_break(Ctx *ctx, LoopFrame *f) {
+    tyg_val cond;
+    if (f->mode == LSTEP_CUSTOM) {
+        tyg_val cur = load_local(ctx, f->var_local, f->scalar);
+        tyg_val end = load_local(ctx, f->end_local, f->scalar);
+        tyg_val step = load_local(ctx, f->step_local, f->scalar);
+        tyg_local cond_local = new_local(ctx);
+        store_local(ctx, cond_local, TYG_I8, iconst(ctx, TYG_I8, 0));
+        tyg_if(ctx->p, cmp(ctx, TYG_SGT, step, iconst(ctx, f->scalar, 0)));
+        store_local(ctx, cond_local, TYG_I8, cmp(ctx, TYG_SLE, cur, end));
+        tyg_else(ctx->p);
+        tyg_if(ctx->p, cmp(ctx, TYG_SLT, step, iconst(ctx, f->scalar, 0)));
+        store_local(ctx, cond_local, TYG_I8, cmp(ctx, TYG_SGE, cur, end));
+        tyg_endif(ctx->p);
+        tyg_endif(ctx->p);
+        cond = load_local(ctx, cond_local, TYG_I8);
+    } else {
+        tyg_val cur = load_local(ctx, f->var_local, f->scalar);
+        tyg_val end = load_local(ctx, f->end_local, f->scalar);
+        int c = f->mode == LSTEP_ASC_INCLUSIVE ? TYG_SLE
+              : f->mode == LSTEP_ASC_EXCLUSIVE ? TYG_SLT : TYG_SGE;
+        cond = cmp(ctx, c, cur, end);
+    }
+    tyg_if_not(ctx->p, cond);
+    tyg_break(ctx->p, 0);
+    tyg_endif(ctx->p);
+}
+
+static void emit_do_while_check(Ctx *ctx, LoopFrame *f, int break_depth) {
+    CVal cond = compile_expr(ctx, f->do_cond, &(Type){ TY_BOOL, "Bool" });
+    if (f->do_until) {
+        tyg_if(ctx->p, cond.val);
+        tyg_break(ctx->p, break_depth);
+        tyg_endif(ctx->p);
+    } else {
+        tyg_if_not(ctx->p, cond.val);
+        tyg_break(ctx->p, break_depth);
+        tyg_endif(ctx->p);
+    }
+}
+
+static void compile_while(Ctx *ctx, Stmt *s) {
+    tyg_loop(ctx->p);
+    CVal cond = compile_expr(ctx, s->u.while_stmt.cond, &(Type){ TY_BOOL, "Bool" });
+    if (s->u.while_stmt.is_until) {
+        cond.val = cmp(ctx, TYG_EQ, cond.val, iconst(ctx, TYG_I8, 0));
+    }
+    tyg_if_not(ctx->p, cond.val);
+    tyg_break(ctx->p, 0);
+    tyg_endif(ctx->p);
+    int saved = ctx->var_count;
+    loop_push(ctx, (LoopFrame){ 0 });
+    tyg_loop(ctx->p);
+    compile_stmt_list(ctx, &s->u.while_stmt.body);
+    if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
+    tyg_endloop(ctx->p);
+    loop_pop(ctx);
+    ctx->var_count = saved;
+    tyg_endloop(ctx->p);
+}
+
+static void compile_do_while(Ctx *ctx, Stmt *s) {
+    LoopFrame frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.is_do_while = true;
+    frame.do_cond = s->u.do_while_stmt.cond;
+    frame.do_until = s->u.do_while_stmt.is_until;
+
+    tyg_loop(ctx->p);
+    int saved = ctx->var_count;
+    loop_push(ctx, frame);
+    tyg_loop(ctx->p);
+    compile_stmt_list(ctx, &s->u.do_while_stmt.body);
+    if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
+    tyg_endloop(ctx->p);
+    loop_pop(ctx);
+    ctx->var_count = saved;
+    emit_do_while_check(ctx, &frame, 0);
+    tyg_endloop(ctx->p);
+}
+
+static void compile_loop(Ctx *ctx, Stmt *s) {
+    tyg_loop(ctx->p);
+    int saved = ctx->var_count;
+    loop_push(ctx, (LoopFrame){ 0 });
+    tyg_loop(ctx->p);
+    compile_stmt_list(ctx, &s->u.loop_stmt.body);
+    if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
+    tyg_endloop(ctx->p);
+    loop_pop(ctx);
+    ctx->var_count = saved;
+    tyg_endloop(ctx->p);
+}
+
+static void compile_int_pair(Ctx *ctx, Expr *a, Expr *b, CVal *av, CVal *bv,
+                             const char *what, const char *aname, const char *bname, int line) {
+    if (is_int_lit_expr(a) && !is_int_lit_expr(b)) {
+        *bv = compile_expr_raw(ctx, b);
+        if (!is_int(bv->type)) {
+            fatal_line(line, "%s %s must be integer, got %s", what, bname, type_str(bv->type));
+        }
+        *av = compile_expr(ctx, a, &bv->type);
+    } else {
+        *av = compile_expr_raw(ctx, a);
+        if (!is_int(av->type)) {
+            fatal_line(line, "%s %s must be integer, got %s", what, aname, type_str(av->type));
+        }
+        if (is_int_lit_expr(b)) {
+            *bv = compile_expr(ctx, b, &av->type);
+        } else {
+            *bv = compile_expr_raw(ctx, b);
+        }
+    }
+    if (!is_int(bv->type)) {
+        fatal_line(line, "%s %s must be integer, got %s", what, bname, type_str(bv->type));
+    }
+    if (!type_eq(av->type, bv->type)) {
+        fatal_line(line, "type mismatch in %s: %s and %s", what, type_str(av->type), type_str(bv->type));
+    }
+}
+
+static void emit_counted_loop(Ctx *ctx, Type loop_type, CVal startv, CVal endv,
+                              LoopStepMode mode, CVal *stepv, const char *var,
+                              StmtList *body, int line) {
+    (void)line;
+    int scalar = scalar_for_type(loop_type);
+    tyg_local end_local = new_local(ctx);
+    store_local(ctx, end_local, scalar, endv.val);
+    tyg_local step_local = 0;
+    if (mode == LSTEP_CUSTOM) {
+        if (stepv == NULL) fatal_line(line, "internal: missing step value");
+        step_local = new_local(ctx);
+        store_local(ctx, step_local, scalar, stepv->val);
+    }
+
+    int saved_before = ctx->var_count;
+    tyg_local var_local;
+    if (var != NULL) {
+        ctx_declare_local(ctx, var, loop_type, startv.val);
+        var_local = ctx->vars[ctx->var_count - 1].local;
+    } else {
+        var_local = new_local(ctx);
+        store_local(ctx, var_local, scalar, startv.val);
+    }
+    int saved_body = ctx->var_count;
+
+    LoopFrame frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.is_for = true;
+    frame.mode = mode;
+    frame.var_local = var_local;
+    frame.end_local = end_local;
+    frame.step_local = step_local;
+    frame.scalar = scalar;
+
+    tyg_loop(ctx->p);
+    emit_iter_cond_break(ctx, &frame);
+    loop_push(ctx, frame);
+    tyg_loop(ctx->p);
+    compile_stmt_list(ctx, body);
+    if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
+    tyg_endloop(ctx->p);
+    loop_pop(ctx);
+    ctx->var_count = saved_body;
+    emit_loop_step(ctx, &frame, 0);
+    tyg_endloop(ctx->p);
+    ctx->var_count = saved_before;
+}
+
+static void compile_for(Ctx *ctx, Stmt *s) {
+    CVal startv, endv;
+    compile_int_pair(ctx, s->u.for_stmt.start, s->u.for_stmt.end, &startv, &endv,
+                     "for range", "start", "end", s->line);
+    emit_counted_loop(ctx, startv.type, startv, endv,
+                      s->u.for_stmt.inclusive ? LSTEP_ASC_INCLUSIVE : LSTEP_ASC_EXCLUSIVE,
+                      NULL, s->u.for_stmt.var, &s->u.for_stmt.body, s->line);
+}
+
+static void compile_iter(Ctx *ctx, Stmt *s) {
+    const char *method = s->u.iter_stmt.method;
+    Expr *recv_expr = s->u.iter_stmt.recv;
+    int argc = s->u.iter_stmt.argc;
+    Expr **args = s->u.iter_stmt.args;
+    CVal startv, endv, stepv;
+
+    if (strcmp(method, "times") == 0) {
+        if (argc != 0) fatal_line(s->line, "times takes no arguments");
+        CVal recv = compile_expr_raw(ctx, recv_expr);
+        if (!is_int(recv.type)) {
+            fatal_line(s->line, "times requires an integer receiver, got %s", type_str(recv.type));
+        }
+        int scalar = scalar_for_type(recv.type);
+        startv = cval(iconst(ctx, scalar, 0), recv.type);
+        endv = recv;
+        emit_counted_loop(ctx, recv.type, startv, endv, LSTEP_ASC_EXCLUSIVE, NULL,
+                          s->u.iter_stmt.var, &s->u.iter_stmt.body, s->line);
+        return;
+    }
+
+    if (strcmp(method, "upto") == 0 || strcmp(method, "downto") == 0) {
+        if (argc != 1) fatal_line(s->line, "%s expects 1 argument", method);
+        compile_int_pair(ctx, recv_expr, args[0], &startv, &endv, method, "start", "limit", s->line);
+        LoopStepMode mode = strcmp(method, "upto") == 0 ? LSTEP_ASC_INCLUSIVE : LSTEP_DESC_INCLUSIVE;
+        emit_counted_loop(ctx, startv.type, startv, endv, mode, NULL,
+                          s->u.iter_stmt.var, &s->u.iter_stmt.body, s->line);
+        return;
+    }
+
+    if (strcmp(method, "step") == 0) {
+        if (argc < 1 || argc > 2) fatal_line(s->line, "step expects 1 or 2 arguments");
+        compile_int_pair(ctx, recv_expr, args[0], &startv, &endv, "step", "start", "limit", s->line);
+        int scalar = scalar_for_type(startv.type);
+        if (argc == 2) {
+            if (args[1]->kind == EX_INT && args[1]->u.int_lit.value == 0) {
+                fatal_line(args[1]->line, "step cannot be 0");
+            }
+            stepv = compile_expr(ctx, args[1], &startv.type);
+            if (!is_int(stepv.type)) {
+                fatal_line(args[1]->line, "step value must be integer, got %s", type_str(stepv.type));
+            }
+        } else {
+            stepv = cval(iconst(ctx, scalar, 1), startv.type);
+        }
+        emit_counted_loop(ctx, startv.type, startv, endv, LSTEP_CUSTOM, &stepv,
+                          s->u.iter_stmt.var, &s->u.iter_stmt.body, s->line);
+        return;
+    }
+    fatal_line(s->line, "unsupported iterator method '%s'", method);
+}
+
+static bool case_value_type_supported(Type t) {
+    return t.kind == TY_STRING || t.kind == TY_INT64 || t.kind == TY_INT32 ||
+           t.kind == TY_FLOAT64 || t.kind == TY_BOOL;
+}
+
+static tyg_val emit_value_match_cond(Ctx *ctx, tyg_local subj_local, Type subj_type,
+                                     CaseWhen *cw, int line) {
+    int scalar = scalar_for_type(subj_type);
+    if (cw->pattern_count == 1) {
+        CVal pv = compile_expr(ctx, cw->patterns[0].expr, &subj_type);
+        CVal sv = cval(load_local(ctx, subj_local, scalar), subj_type);
+        return apply_binary_values(ctx, "==", sv, pv, line).val;
+    }
+    tyg_local matched = new_local(ctx);
+    store_local(ctx, matched, TYG_I8, iconst(ctx, TYG_I8, 0));
+    for (int i = 0; i < cw->pattern_count; i++) {
+        tyg_val done = load_local(ctx, matched, TYG_I8);
+        tyg_if_not(ctx->p, done);
+        CVal pv = compile_expr(ctx, cw->patterns[i].expr, &subj_type);
+        CVal sv = cval(load_local(ctx, subj_local, scalar), subj_type);
+        CVal eq = apply_binary_values(ctx, "==", sv, pv, line);
+        store_local(ctx, matched, TYG_I8, eq.val);
+        tyg_endif(ctx->p);
+    }
+    return load_local(ctx, matched, TYG_I8);
+}
+
+static tyg_val emit_cond_match_cond(Ctx *ctx, CaseWhen *cw, int line) {
+    if (cw->pattern_count == 1) {
+        return compile_expr(ctx, cw->patterns[0].expr, &(Type){ TY_BOOL, "Bool" }).val;
+    }
+    tyg_local matched = new_local(ctx);
+    store_local(ctx, matched, TYG_I8, iconst(ctx, TYG_I8, 0));
+    for (int i = 0; i < cw->pattern_count; i++) {
+        tyg_val done = load_local(ctx, matched, TYG_I8);
+        tyg_if_not(ctx->p, done);
+        CVal c = compile_expr(ctx, cw->patterns[i].expr, &(Type){ TY_BOOL, "Bool" });
+        store_local(ctx, matched, TYG_I8, c.val);
+        tyg_endif(ctx->p);
+    }
+    return load_local(ctx, matched, TYG_I8);
+    (void)line;
+}
+
+static void case_store_value(Ctx *ctx, tyg_local tmp, Type *result, bool *have,
+                             Type *expected, CVal v, int line) {
+    v = case_branch_result(ctx, v, result, have, expected, line);
+    store_local(ctx, tmp, scalar_for_type(*result), v.val);
+}
+
+static CVal compile_case_common(Ctx *ctx, Expr *subject, CaseWhen *whens, int when_count,
+                                StmtList *else_body, bool has_else, bool value_result,
+                                Type *expected, int line) {
+    if (when_count == 0) fatal_line(line, "case needs at least one when branch");
+    tyg_local tmp = 0;
+    if (value_result) {
+        tmp = new_local(ctx);
+        store_local(ctx, tmp, TYG_I64, iconst(ctx, TYG_I64, 0));
+    }
+    Type result;
+    memset(&result, 0, sizeof(result));
+    bool have = false;
+
+    if (subject != NULL) {
+        CVal sv = compile_expr_raw(ctx, subject);
+        if (sv.type.kind == TY_UNION) {
+            int total = 0;
+            for (int i = 0; i < when_count; i++) {
+                if (whens[i].pattern_count == 0) fatal_line(line, "when needs at least one pattern");
+                total += whens[i].pattern_count;
+            }
+            int64_t *values = xcalloc((size_t)total, sizeof(int64_t));
+            int *cases = xcalloc((size_t)total, sizeof(int));
+            Type *branch_types = xcalloc((size_t)when_count, sizeof(Type));
+            AliasDecl *alias = program_find_alias(ctx->c->prog, sv.type.name);
+            if (!alias) fatal_line(line, "unknown union alias '%s'", sv.type.name);
+            int pos = 0;
+            for (int i = 0; i < when_count; i++) {
+                CaseWhen *cw = &whens[i];
+                branch_types[i] = sv.type;
+                for (int j = 0; j < cw->pattern_count; j++) {
+                    Expr *pe = cw->patterns[j].expr;
+                    if (pe->kind != EX_IDENT) {
+                        fatal_line(pe->line, "union case pattern must be a module name");
+                    }
+                    Type mt = resolve_type(ctx->c, pe->u.ident.name, NULL, pe->line);
+                    if (mt.kind != TY_MODULE) {
+                        fatal_line(pe->line, "case when expects a module type, got %s", type_str(mt));
+                    }
+                    int tag = union_tag(ctx->c, alias, mt.name, pe->line);
+                    for (int k = 0; k < pos; k++) {
+                        if (values[k] == tag) {
+                            fatal_line(pe->line, "duplicate case branch for '%s'", mt.name);
+                        }
+                    }
+                    values[pos] = tag;
+                    cases[pos] = i;
+                    pos++;
+                    if (cw->pattern_count == 1) branch_types[i] = mt;
+                }
+            }
+            bool exhaustive = pos == alias->type_count;
+            if (value_result && !has_else && !exhaustive) {
+                fatal_line(line, "case expression requires an else branch unless union cases are exhaustive");
+            }
+            bool all_branches_return = true;
+            for (int i = 0; i < when_count; i++) {
+                if (!block_always_returns(&whens[i].body)) all_branches_return = false;
+            }
+            tyg_val tag_val = tyg_load(ctx->p, TYG_I32, tyg_at_val(sv.val, 0));
+            tyg_switch(ctx->p, tag_val, pos, values, cases, when_count);
+            const char *subj_name = subject->kind == EX_IDENT ? subject->u.ident.name : NULL;
+            for (int i = 0; i < when_count; i++) {
+                tyg_case(ctx->p, i);
+                int saved = ctx->var_count;
+                if (subj_name != NULL && whens[i].pattern_count == 1) {
+                    tyg_val member_ptr = tyg_load(ctx->p, TYG_PTR, tyg_at_val(sv.val, 8));
+                    Var v;
+                    v.name = xstrdup(subj_name);
+                    v.type = branch_types[i];
+                    v.has_local = false;
+                    v.local = -1;
+                    v.direct = member_ptr;
+                    ctx_push_var(ctx, v);
+                }
+                if (value_result) {
+                    CVal v = compile_block_value(ctx, &whens[i].body,
+                                                 have ? &result : expected, line);
+                    ctx->var_count = saved;
+                    case_store_value(ctx, tmp, &result, &have, expected, v, line);
+                } else {
+                    compile_stmt_list(ctx, &whens[i].body);
+                    ctx->var_count = saved;
+                }
+            }
+            tyg_default(ctx->p);
+            if (has_else) {
+                int saved = ctx->var_count;
+                if (value_result) {
+                    CVal v = compile_block_value(ctx, else_body, have ? &result : expected, line);
+                    ctx->var_count = saved;
+                    case_store_value(ctx, tmp, &result, &have, expected, v, line);
+                } else {
+                    compile_stmt_list(ctx, else_body);
+                    ctx->var_count = saved;
+                }
+            }
+            tyg_endswitch(ctx->p);
+            if (!value_result) {
+                bool else_returns = has_else && block_always_returns(else_body);
+                if (all_branches_return && ((has_else && else_returns) || (!has_else && exhaustive))) {
+                    tyg_unreachable(ctx->p);
+                }
+            }
+            free(values);
+            free(cases);
+            free(branch_types);
+            if (value_result) {
+                if (!have) fatal_line(line, "case expression has no value");
+                return cval(load_local(ctx, tmp, scalar_for_type(result)), result);
+            }
+            return cval(0, ty_void());
+        }
+
+        if (!case_value_type_supported(sv.type)) {
+            fatal_line(line, "case subject type %s is not supported for value patterns", type_str(sv.type));
+        }
+        if (value_result && !has_else) {
+            fatal_line(line, "case expression requires an else branch");
+        }
+        int scalar = scalar_for_type(sv.type);
+        tyg_local subj_local = new_local(ctx);
+        store_local(ctx, subj_local, scalar, sv.val);
+        for (int i = 0; i < when_count; i++) {
+            if (i > 0) tyg_else(ctx->p);
+            tyg_val cond = emit_value_match_cond(ctx, subj_local, sv.type, &whens[i], line);
+            tyg_if(ctx->p, cond);
+            int saved = ctx->var_count;
+            if (value_result) {
+                CVal v = compile_block_value(ctx, &whens[i].body, have ? &result : expected, line);
+                ctx->var_count = saved;
+                case_store_value(ctx, tmp, &result, &have, expected, v, line);
+            } else {
+                compile_stmt_list(ctx, &whens[i].body);
+                ctx->var_count = saved;
+            }
+        }
+        if (has_else) {
+            tyg_else(ctx->p);
+            int saved = ctx->var_count;
+            if (value_result) {
+                CVal v = compile_block_value(ctx, else_body, have ? &result : expected, line);
+                ctx->var_count = saved;
+                case_store_value(ctx, tmp, &result, &have, expected, v, line);
+            } else {
+                compile_stmt_list(ctx, else_body);
+                ctx->var_count = saved;
+            }
+        }
+        for (int i = 0; i < when_count; i++) tyg_endif(ctx->p);
+        if (!value_result) {
+            bool all_return = has_else && block_always_returns(else_body);
+            if (all_return) {
+                for (int i = 0; i < when_count; i++) {
+                    if (!block_always_returns(&whens[i].body)) { all_return = false; break; }
+                }
+            }
+            if (all_return) tyg_unreachable(ctx->p);
+            return cval(0, ty_void());
+        }
+        if (!have) fatal_line(line, "case expression has no value");
+        return cval(load_local(ctx, tmp, scalar_for_type(result)), result);
+    }
+
+    /* Subjectless `case when condition` form. */
+    if (value_result && !has_else) {
+        fatal_line(line, "case expression requires an else branch");
+    }
+    for (int i = 0; i < when_count; i++) {
+        if (i > 0) tyg_else(ctx->p);
+        tyg_val cond = emit_cond_match_cond(ctx, &whens[i], line);
+        tyg_if(ctx->p, cond);
+        int saved = ctx->var_count;
+        if (value_result) {
+            CVal v = compile_block_value(ctx, &whens[i].body, have ? &result : expected, line);
+            ctx->var_count = saved;
+            case_store_value(ctx, tmp, &result, &have, expected, v, line);
+        } else {
+            compile_stmt_list(ctx, &whens[i].body);
+            ctx->var_count = saved;
+        }
+    }
+    if (has_else) {
+        tyg_else(ctx->p);
+        int saved = ctx->var_count;
+        if (value_result) {
+            CVal v = compile_block_value(ctx, else_body, have ? &result : expected, line);
+            ctx->var_count = saved;
+            case_store_value(ctx, tmp, &result, &have, expected, v, line);
+        } else {
+            compile_stmt_list(ctx, else_body);
+            ctx->var_count = saved;
+        }
+    }
+    for (int i = 0; i < when_count; i++) tyg_endif(ctx->p);
+    if (!value_result) {
+        bool all_return = has_else && block_always_returns(else_body);
+        if (all_return) {
+            for (int i = 0; i < when_count; i++) {
+                if (!block_always_returns(&whens[i].body)) { all_return = false; break; }
+            }
+        }
+        if (all_return) tyg_unreachable(ctx->p);
+        return cval(0, ty_void());
+    }
+    if (!have) fatal_line(line, "case expression has no value");
+    return cval(load_local(ctx, tmp, scalar_for_type(result)), result);
+}
+
+static void compile_case(Ctx *ctx, Stmt *s) {
+    (void)compile_case_common(ctx, s->u.case_stmt.subject, s->u.case_stmt.whens,
+                              s->u.case_stmt.when_count, &s->u.case_stmt.else_body,
+                              s->u.case_stmt.has_else, false, NULL, s->line);
+}
+
+static CVal compile_case_value(Ctx *ctx, Expr *subject, CaseWhen *whens, int when_count,
+                               StmtList *else_body, bool has_else, Type *expected, int line) {
+    return compile_case_common(ctx, subject, whens, when_count, else_body, has_else,
+                               true, expected, line);
+}
+
+static void compile_stmt(Ctx *ctx, Stmt *s) {
+    switch (s->kind) {
+        case ST_EXPR: {
+            CVal v = compile_expr_raw(ctx, s->u.expr_stmt.expr);
+            (void)v;
+            break;
+        }
+        case ST_ASSIGN:
+            compile_assign(ctx, s);
+            break;
+        case ST_RETURN:
+            compile_return(ctx, s);
+            break;
+        case ST_IF:
+            compile_if(ctx, s);
+            break;
+        case ST_WHILE:
+            compile_while(ctx, s);
+            break;
+        case ST_DO_WHILE:
+            compile_do_while(ctx, s);
+            break;
+        case ST_LOOP:
+            compile_loop(ctx, s);
+            break;
+        case ST_FOR_RANGE:
+            compile_for(ctx, s);
+            break;
+        case ST_ITER:
+            compile_iter(ctx, s);
+            break;
+        case ST_CASE:
+            compile_case(ctx, s);
+            break;
+        case ST_BREAK:
+            if (ctx->loop_count <= 0) fatal_line(s->line, "'break' outside a loop");
+            tyg_break(ctx->p, 1);
+            break;
+        case ST_CONTINUE:
+            if (ctx->loop_count <= 0) fatal_line(s->line, "'continue' outside a loop");
+            if (ctx->loop_stack[ctx->loop_count - 1].is_for) {
+                emit_loop_step(ctx, &ctx->loop_stack[ctx->loop_count - 1], 1);
+            } else if (ctx->loop_stack[ctx->loop_count - 1].is_do_while) {
+                emit_do_while_check(ctx, &ctx->loop_stack[ctx->loop_count - 1], 1);
+            }
+            tyg_continue(ctx->p, 1);
+            break;
+        case ST_REDO:
+            if (ctx->loop_count <= 0) fatal_line(s->line, "'redo' outside a loop");
+            tyg_continue(ctx->p, 0);
+            break;
+    }
+}
+
+static void compile_stmt_list(Ctx *ctx, StmtList *list) {
+    for (int i = 0; i < list->count; i++) {
+        if (tyg_block_terminated(ctx->p)) break;
+        compile_stmt(ctx, list->items[i]);
+    }
+}
+
+/* ================================================================== */
+/* Function specs and emission                                        */
+/* ================================================================== */
+
+static FuncSpec *find_spec(Compiler *c, const char *key) {
+    for (int i = 0; i < c->spec_count; i++) {
+        if (strcmp(c->specs[i]->key, key) == 0) return c->specs[i];
+    }
+    return NULL;
+}
+
+static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDecl *module,
+                          FuncKind kind, Subst *subst, Type ret, Type *params, int param_count, bool is_main) {
+    FuncSpec *existing = find_spec(c, key);
+    if (existing) return existing;
+    FuncSpec *spec = xcalloc(1, sizeof(FuncSpec));
+    spec->key = xstrdup(key);
+    spec->decl = decl;
+    spec->module = module;
+    spec->kind = kind;
+    if (subst) spec->subst = subst_copy(subst);
+    spec->ret_type = ret;
+    spec->param_count = param_count;
+    if (param_count > 0) {
+        spec->param_types = xcalloc((size_t)param_count, sizeof(Type));
+        memcpy(spec->param_types, params, sizeof(Type) * (size_t)param_count);
+    }
+    spec->is_main = is_main;
+
+    tyg_sym sym = tyg_symbol(c->m, key, TYG_SYM_FUNC | TYG_SYM_GLOBAL);
+    if (sym == TYG_NO_SYM) tinygen_die(c, "function symbol");
+    spec->sym = sym;
+
+    int has_self = (kind == FK_METHOD || kind == FK_INIT) ? 1 : 0;
+    const tyg_type **sig_params = xcalloc((size_t)(param_count + has_self + 1), sizeof(tyg_type *));
+    int n = 0;
+    if (has_self) sig_params[n++] = c->scalar[TYG_PTR];
+    for (int i = 0; i < param_count; i++) sig_params[n++] = tyg_scalar_type(c, params[i]);
+    const tyg_type *ret_t = tyg_scalar_type(c, ret);
+    tyg_sig *sig = tyg_sig_new(c->m, ret_t, sig_params, n, 0);
+    free(sig_params);
+    if (!sig) tinygen_die(c, "function signature");
+    spec->sig = sig;
+    spec->state = 1;
+
+    if (c->spec_count == c->spec_cap) {
+        c->spec_cap = c->spec_cap ? c->spec_cap * 2 : 16;
+        c->specs = xrealloc(c->specs, sizeof(FuncSpec *) * (size_t)c->spec_cap);
+    }
+    c->specs[c->spec_count++] = spec;
+    return spec;
+}
+
+static char *mangle_generic(DefDecl *f, Subst *subst) {
+    StrBuf sb;
+    sb_init(&sb);
+    sb_puts(&sb, "tash_fn_");
+    sb_puts(&sb, f->name);
+    for (int i = 0; i < f->forall_count; i++) {
+        bool found = false;
+        Type t = subst_lookup(subst, f->forall[i], &found);
+        if (!found) fatal_line(f->line, "cannot infer type variable '%s'", f->forall[i]);
+        sb_puts(&sb, "__");
+        sb_puts(&sb, f->forall[i]);
+        sb_puts(&sb, "_");
+        sb_puts(&sb, type_str(t));
+    }
+    return sb_take(&sb);
+}
+
+static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
+    bool generic = f->forall_count > 0;
+    char *key;
+    if (generic) {
+        key = mangle_generic(f, subst);
+    } else if (strcmp(f->name, "main") == 0) {
+        key = xstrdup("tash_main");
+    } else {
+        key = xasprintf("tash_fn_%s", f->name);
+    }
+    FuncSpec *existing = find_spec(ctx->c, key);
+    if (existing) {
+        free(key);
+        return existing;
+    }
+    Type ret = f->return_type ? resolve_type(ctx->c, f->return_type, subst, f->line) : ty_void();
+    bool is_main = strcmp(f->name, "main") == 0 && !generic;
+    if (is_main) {
+        if (f->param_count != 0) fatal_line(f->line, "main takes no parameters");
+        if (ret.kind != TY_INT64) fatal_line(f->line, "main must return Int");
+    }
+    int pc = f->param_count;
+    Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
+    for (int i = 0; i < pc; i++) {
+        params[i] = resolve_type(ctx->c, f->params[i].type_name, subst, f->line);
+        if (params[i].kind == TY_VOID) fatal_line(f->line, "parameter '%s' cannot be Void", f->params[i].name);
+    }
+    FuncSpec *spec = new_spec(ctx->c, key, f, NULL, FK_FUNCTION, subst, ret, params, pc, is_main);
+    free(params);
+    free(key);
+    return spec;
+}
+
+static FuncSpec *ensure_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me) {
+    DefDecl *d = me->decl;
+    char *key = xasprintf("tash_%s_%s", m->name, d->name);
+    FuncSpec *existing = find_spec(ctx->c, key);
+    if (existing) {
+        free(key);
+        return existing;
+    }
+    Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
+    FuncKind kind = strcmp(d->name, "initialize") == 0 ? FK_INIT : FK_METHOD;
+    if (kind == FK_INIT && d->return_type != NULL) {
+        fatal_line(d->line, "initialize must not declare a return type");
+    }
+    int pc = d->param_count;
+    Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
+    for (int i = 0; i < pc; i++) {
+        params[i] = resolve_type(ctx->c, d->params[i].type_name, NULL, d->line);
+        if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
+        if (d->params[i].ivar) {
+            int fi = field_index(m, d->params[i].name);
+            if (fi < 0) fatal_line(d->line, "module '%s' has no field '@%s'", m->name, d->params[i].name);
+            Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, d->line);
+            if (!type_eq(ft, params[i])) {
+                fatal_line(d->line, "parameter '@%s' type %s does not match field type %s",
+                           d->params[i].name, type_str(params[i]), type_str(ft));
+            }
+        }
+    }
+    FuncSpec *spec = new_spec(ctx->c, key, d, m, kind, NULL, ret, params, pc, false);
+    free(params);
+    free(key);
+    return spec;
+}
+
+static FuncSpec *ensure_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *te) {
+    DefDecl *d = te->decl;
+    char *key = xasprintf("tash_%s_type_%s", m->name, d->name);
+    FuncSpec *existing = find_spec(ctx->c, key);
+    if (existing) {
+        free(key);
+        return existing;
+    }
+    Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
+    int pc = d->param_count;
+    Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
+    for (int i = 0; i < pc; i++) {
+        params[i] = resolve_type(ctx->c, d->params[i].type_name, NULL, d->line);
+        if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
+    }
+    FuncSpec *spec = new_spec(ctx->c, key, d, m, FK_TYPE_METHOD, NULL, ret, params, pc, false);
+    free(params);
+    free(key);
+    return spec;
+}
+
+static void emit_function(Compiler *c, FuncSpec *spec) {
+    if (spec->state == 3 || spec->state == 2) return;
+    spec->state = 2;
+    DefDecl *d = spec->decl;
+    ModuleDecl *m = spec->module;
+    tyg_proc *p = tyg_proc_begin(c->m, spec->sym, spec->sig);
+    if (!p) tinygen_die(c, "proc begin");
+
+    Ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.c = c;
+    ctx.p = p;
+    ctx.module = m;
+    ctx.has_self = (spec->kind == FK_METHOD || spec->kind == FK_INIT);
+    ctx.is_script = (spec->kind == FK_SCRIPT);
+    ctx.return_type = spec->ret_type;
+    ctx.subst = subst_copy(&spec->subst);
+
+    int pidx = 0;
+    if (ctx.has_self) {
+        ctx.self_local = new_local(&ctx);
+        tyg_val self_param = tyg_param(p, pidx++);
+        store_local(&ctx, ctx.self_local, TYG_PTR, self_param);
+    }
+    for (int i = 0; i < spec->param_count; i++) {
+        Param *pd = &d->params[i];
+        Type pt = spec->param_types[i];
+        tyg_val pv = tyg_param(p, pidx++);
+        tyg_local loc = new_local(&ctx);
+        store_local(&ctx, loc, scalar_for_type(pt), pv);
+        Var v;
+        v.name = xstrdup(pd->name);
+        v.type = pt;
+        v.has_local = true;
+        v.local = loc;
+        v.direct = 0;
+        ctx_push_var(&ctx, v);
+        if (pd->ivar) {
+            int fi = field_index(m, pd->name);
+            if (fi < 0) fatal_line(d->line, "module '%s' has no field '@%s'", m->name, pd->name);
+            tyg_val selfp = load_local(&ctx, ctx.self_local, TYG_PTR);
+            store_field_to_ptr(&ctx, selfp, m, fi, cval(pv, pt));
+        }
+    }
+
+    int n = d->body.count;
+    bool last_value = false;
+    if (spec->kind != FK_SCRIPT && spec->ret_type.kind != TY_VOID && n > 0) {
+        Stmt *last = d->body.items[n - 1];
+        if (last->kind == ST_EXPR || last->kind == ST_ASSIGN) {
+            last_value = true;
+        } else if (last->kind == ST_IF) {
+            bool all_ret = last->u.if_stmt.has_else &&
+                           block_always_returns(&last->u.if_stmt.else_body);
+            if (all_ret) {
+                for (int i = 0; i < last->u.if_stmt.branch_count; i++) {
+                    if (!block_always_returns(&last->u.if_stmt.branches[i].body)) {
+                        all_ret = false;
+                        break;
+                    }
+                }
+            }
+            last_value = !all_ret;
+        } else if (last->kind == ST_CASE) {
+            bool all_ret = last->u.case_stmt.has_else &&
+                           block_always_returns(&last->u.case_stmt.else_body);
+            if (all_ret) {
+                for (int i = 0; i < last->u.case_stmt.when_count; i++) {
+                    if (!block_always_returns(&last->u.case_stmt.whens[i].body)) {
+                        all_ret = false;
+                        break;
+                    }
+                }
+            }
+            last_value = !all_ret;
+        }
+    }
+    if (spec->kind == FK_SCRIPT) {
+        compile_stmt_list(&ctx, &d->body);
+        if (!tyg_block_terminated(p)) {
+            tyg_ret(p, iconst(&ctx, TYG_I64, 0));
+        }
+    } else if (last_value) {
+        CVal v = compile_block_value(&ctx, &d->body, &spec->ret_type, d->line);
+        if (!tyg_block_terminated(p)) tyg_ret(p, v.val);
+    } else {
+        compile_stmt_list(&ctx, &d->body);
+        if (!tyg_block_terminated(p)) {
+            if (spec->ret_type.kind == TY_VOID) {
+                tyg_ret_void(p);
+            } else {
+                fatal_line(d->line, "function '%s' may finish without returning %s", d->name, type_str(spec->ret_type));
+            }
+        }
+    }
+
+    if (tyg_proc_end(p) != 0) tinygen_die(c, "proc end");
+    spec->state = 3;
+}
+
+/* ================================================================== */
+/* Driver                                                             */
+/* ================================================================== */
+
+void compile_program(Program *prog, const char *out_path, bool emit_c) {
+    Compiler c;
+    memset(&c, 0, sizeof(c));
+    c.prog = prog;
+
+    tyg_target target = emit_c ? tyg_c_target() : tyg_host_target();
+    target.output = emit_c ? TYG_OUTPUT_C : TYG_OUTPUT_OBJECT;
+    c.m = tyg_module_new(target, "<tash>");
+    if (!c.m) fatal("tinygen: cannot create module for host target");
+    tyg_module_language(c.m, 0x0C);
+    tyg_c_header(c.m, "#include \"runtime.h\"\n");
+
+    int needed_scalars[] = { TYG_I8, TYG_I16, TYG_I32, TYG_I64, TYG_F32, TYG_F64, TYG_PTR };
+    for (size_t si = 0; si < sizeof(needed_scalars) / sizeof(needed_scalars[0]); si++) {
+        int sc = needed_scalars[si];
+        c.scalar[sc] = tyg_type_scalar(c.m, (tyg_scalar)sc);
+        if (!c.scalar[sc]) tinygen_die(&c, "scalar type");
+    }
+    c.void_type = tyg_type_void(c.m);
+    if (!c.void_type) tinygen_die(&c, "void type");
+
+    for (int i = 0; i < prog->module_count; i++) resolve_module(&c, prog->modules[i]);
+    for (int i = 0; i < prog->alias_count; i++) {
+        AliasDecl *a = prog->aliases[i];
+        if (a->type_count > 1) {
+            for (int j = 0; j < a->type_count; j++) {
+                Type t = resolve_type(&c, a->types[j], NULL, a->line);
+                if (t.kind != TY_MODULE) fatal_line(a->line, "union member '%s' must be a module", a->types[j]);
+            }
+        } else if (a->type_count == 1) {
+            (void)resolve_type(&c, a->types[0], NULL, a->line);
+        } else {
+            fatal_line(a->line, "alias '%s' has no type", a->name);
+        }
+    }
+
+    DefDecl *main_fn = program_find_function(prog, "main");
+
+    Ctx bootstrap;
+    memset(&bootstrap, 0, sizeof(bootstrap));
+    bootstrap.c = &c;
+
+    if (prog->script.count > 0) {
+        /* Ruby/Crystal-style script entry point: top-level statements run and the
+         * process exits 0. An explicit def main is then just an ordinary function. */
+        DefDecl *script = xcalloc(1, sizeof(DefDecl));
+        script->name = xstrdup("<script>");
+        script->body = prog->script;
+        script->line = prog->script.items[0]->line;
+        (void)new_spec(&c, "tash_main", script, NULL, FK_SCRIPT, NULL, ty_int64(), NULL, 0, true);
+    } else {
+        if (!main_fn) fatal("program has no top-level statements and no 'def main'");
+        if (main_fn->forall_count > 0) fatal_line(main_fn->line, "main cannot be generic");
+        (void)ensure_top_function(&bootstrap, main_fn, NULL);
+    }
+
+    /* Type-check/emit every concrete top-level function and module method.
+     * Generic functions are checked at each monomorphized call site. Stateless
+     * modules may be mixins whose methods only make sense in including modules. */
+    for (int i = 0; i < prog->function_count; i++) {
+        DefDecl *f = prog->functions[i];
+        if (f->forall_count == 0) (void)ensure_top_function(&bootstrap, f, NULL);
+    }
+    for (int i = 0; i < prog->module_count; i++) {
+        ModuleDecl *m = prog->modules[i];
+        if (m->field_count > 0) {
+            for (int j = 0; j < m->resolved_method_count; j++) {
+                (void)ensure_method_spec(&bootstrap, m, &m->resolved_methods[j]);
+            }
+        }
+        for (int j = 0; j < m->resolved_type_method_count; j++) {
+            (void)ensure_type_method_spec(&bootstrap, m, &m->resolved_type_methods[j]);
+        }
+    }
+
+    for (int i = 0; i < c.spec_count; i++) {
+        if (c.specs[i]->state == 1) emit_function(&c, c.specs[i]);
+    }
+
+    if (tyg_module_write(c.m, out_path) != 0) tinygen_die(&c, "module write");
+    tyg_module_free(c.m);
+    c.m = NULL;
+}

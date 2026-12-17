@@ -1,0 +1,14 @@
+module Named
+  def label : String
+    "x"
+  end
+end
+
+def need(x : T) : String forall T where T includes Named
+  x.label
+end
+
+def main : Int
+  puts need(42)
+  0
+end

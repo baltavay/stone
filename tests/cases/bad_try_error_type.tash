@@ -1,0 +1,6 @@
+def f : Result(Int, Int)
+  r : Result(Int, String) = Err("x")
+  x = try r
+  Ok(x)
+end
+puts f.ok?

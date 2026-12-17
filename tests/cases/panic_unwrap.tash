@@ -1,0 +1,2 @@
+r : Result(Int, String) = Err("boom")
+puts r.unwrap

@@ -1,0 +1,35 @@
+total = 0
+3.times do |i|
+  if i == 1
+    continue
+  end
+  total += i
+end
+puts total
+
+limit = 2
+limit.times do |j|
+  puts "t#{j}"
+end
+
+4.times do
+  total += 1
+end
+puts total
+
+5.times do |i|
+  if i == 2
+    break
+  end
+  puts "b#{i}"
+end
+
+n32 : Int32 = 3
+n32.times do |k|
+  puts k
+end
+
+0.times do |z|
+  puts "never"
+end
+puts "done"
