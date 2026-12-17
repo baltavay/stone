@@ -69,6 +69,11 @@ Top-level statements are the script entry point (exit 0), like Crystal/Ruby. If 
 has no top-level statements, an explicit `def main : Int` is used and its return value is
 the process exit status.
 
+## Branches and releases
+
+Development happens on `dev`. Release versions live on `master`, starting at `v0.1`
+(when ready; not yet released).
+
 ## Layout
 
 - `compiler/` — C11 compiler: lexer, parser, AST, type checker + tinygen codegen
