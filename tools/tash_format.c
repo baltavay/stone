@@ -565,11 +565,57 @@ static int diag_cmp(const void *a, const void *b) {
     return strcmp(da->code, db->code);
 }
 
+static bool is_snake_case_name(const char *s) {
+    size_t n = strlen(s);
+    if (n > 0 && (s[n - 1] == '?' || s[n - 1] == '!')) n--;
+    if (n == 0) return true;
+    if (!(islower((unsigned char)s[0]) || s[0] == '_')) return false;
+    for (size_t i = 1; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(islower(c) || isdigit(c) || c == '_')) return false;
+    }
+    return true;
+}
+
+static bool is_camel_case_segment(const char *s) {
+    if (!s || !*s) return true;
+    if (!isupper((unsigned char)s[0])) return false;
+    for (size_t i = 1; s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '_')) return false;
+    }
+    return true;
+}
+
+static bool is_space_after_keyword(const char *s) {
+    static const char *const kws[] = {
+        "if", "unless", "while", "until", "return", "puts", "yield", "when", "elsif",
+        "case", "in", "rescue", "ensure", "then", "for", "include", "extend", "alias",
+        "require", "module", NULL
+    };
+    for (int i = 0; kws[i]; i++) {
+        if (strcmp(s, kws[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_identical_operand_op(const char *s) {
+    static const char *const ops[] = {
+        "==", "!=", "<=", ">=", "<", ">", "&&", "||", "+", "-", "*", "/", "%", NULL
+    };
+    for (int i = 0; ops[i]; i++) {
+        if (strcmp(s, ops[i]) == 0) return true;
+    }
+    return false;
+}
+
 TashLintDiag *tash_lint_source(const char *source, int *out_count) {
     DiagVec v;
     memset(&v, 0, sizeof(v));
     if (!source) { if (out_count) *out_count = 0; return NULL; }
     int blank_run = 0;
+    int last_nonblank = -1;
+    bool has_nonblank = false;
     int line_no = 0;
     const char *p = source;
     while (*p || line_no == 0) {
@@ -609,6 +655,8 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
             }
         } else {
             blank_run = 0;
+            has_nonblank = true;
+            last_nonblank = line_no;
         }
         int chars = utf8_len(line);
         if (chars > 120) {
@@ -628,6 +676,10 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
         p = nl + 1;
         if (*p == '\0') break;
     }
+    if (has_nonblank && last_nonblank + 1 < line_no) {
+        diag_push(&v, last_nonblank + 1, 0, 1, "Layout/TrailingEmptyLines",
+                  "trailing blank line");
+    }
     size_t n = strlen(source);
     if (n > 0 && source[n - 1] != '\n') {
         const char *last = strrchr(source, '\n');
@@ -643,21 +695,99 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
     }
     TokList tl = tokenize(source);
     const Tok *prev = NULL;
+    bool pipe_open = false;
     for (int i = 0; i < tl.count; i++) {
         Tok *t = &tl.items[i];
-        if (t->kind == TK_NEWLINE) { prev = NULL; continue; }
+        if (t->kind == TK_NEWLINE) {
+            prev = NULL;
+            pipe_open = false;
+            continue;
+        }
         if (t->kind == TK_COMMENT) {
+            if (prev && prev->line == t->line && prev->end_col == t->col) {
+                diag_push(&v, t->line, t->col, 1, "Layout/SpaceBeforeComment",
+                          "space missing before comment");
+            }
             if (t->text[0] == '#' && t->text[1] != '\0' && t->text[1] != ' ' &&
                 t->text[1] != '#' && t->text[1] != '!') {
                 diag_push(&v, t->line, t->col + 1, 1, "Layout/LeadingCommentSpace",
                           "missing space after #");
             }
+            size_t k = 1;
+            while (t->text[k] == ' ' || t->text[k] == '\t') k++;
+            if (t->text[k] == '\0') {
+                diag_push(&v, t->line, t->col, 1, "Layout/EmptyComment", "empty comment");
+            }
             prev = NULL;
+            pipe_open = false;
             continue;
         }
         if (t->kind == TK_PUNCT && strcmp(t->text, ";") == 0) {
             diag_push(&v, t->line, t->col, 1, "Style/Semicolon",
                       "avoid semicolons; use one statement per line");
+        }
+        if (prev && prev->line == t->line) {
+            int gap = t->col - prev->end_col;
+            if (t->kind != TK_COMMENT && gap > 1) {
+                char msg[64];
+                snprintf(msg, sizeof(msg), "unnecessary spacing detected (%d spaces)", gap);
+                diag_push(&v, t->line, prev->end_col, gap - 1, "Layout/ExtraSpacing", msg);
+            }
+            if (t->kind == TK_PUNCT && strcmp(t->text, ",") == 0 && gap > 0) {
+                diag_push(&v, t->line, prev->end_col, gap, "Layout/SpaceBeforeComma",
+                          "space before comma detected");
+            }
+            if (t->kind == TK_PUNCT && strcmp(t->text, ":") == 0 && gap == 0) {
+                diag_push(&v, t->line, t->col, 1, "Layout/SpaceBeforeColon",
+                          "space missing before colon");
+            }
+            if (prev->kind == TK_PUNCT && strcmp(prev->text, ":") == 0 && gap == 0) {
+                diag_push(&v, t->line, t->col, 1, "Layout/SpaceAfterColon",
+                          "space missing after colon");
+            }
+            if (prev->kind == TK_WORD && is_space_after_keyword(prev->text) && gap == 0) {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "space missing after keyword '%s'", prev->text);
+                diag_push(&v, t->line, prev->col, (int)strlen(prev->text),
+                          "Layout/SpaceAfterKeyword", msg);
+            }
+            if (t->kind == TK_PUNCT && strcmp(t->text, ")") == 0 && gap > 0) {
+                diag_push(&v, t->line, prev->end_col, gap, "Layout/SpaceInsideParens",
+                          "space inside parentheses detected");
+            }
+        }
+        if (t->kind == TK_PUNCT && strcmp(t->text, "(") == 0 && i + 1 < tl.count &&
+            tl.items[i + 1].line == t->line && tl.items[i + 1].kind != TK_COMMENT &&
+            tl.items[i + 1].col > t->end_col) {
+            diag_push(&v, t->line, t->end_col, tl.items[i + 1].col - t->end_col,
+                      "Layout/SpaceInsideParens", "space inside parentheses detected");
+        }
+        if (t->kind == TK_PUNCT && strcmp(t->text, "|") == 0) {
+            if (!pipe_open) {
+                if (prev && prev->kind == TK_WORD && strcmp(prev->text, "do") == 0 &&
+                    prev->line == t->line) {
+                    if (prev->end_col == t->col) {
+                        diag_push(&v, t->line, t->col, 1, "Layout/SpaceAroundBlockParameters",
+                                  "space missing before block parameters");
+                    }
+                    pipe_open = true;
+                    if (i + 1 < tl.count && tl.items[i + 1].line == t->line &&
+                        tl.items[i + 1].kind != TK_COMMENT &&
+                        tl.items[i + 1].col > t->end_col) {
+                        diag_push(&v, t->line, t->end_col,
+                                  tl.items[i + 1].col - t->end_col,
+                                  "Layout/SpaceAroundBlockParameters",
+                                  "space inside block parameter pipes detected");
+                    }
+                }
+            } else {
+                if (prev && prev->line == t->line && prev->end_col < t->col) {
+                    diag_push(&v, t->line, prev->end_col, t->col - prev->end_col,
+                              "Layout/SpaceAroundBlockParameters",
+                              "space inside block parameter pipes detected");
+                }
+                pipe_open = false;
+            }
         }
         bool unary = token_is_unary(t, prev);
         if (t->kind == TK_PUNCT && strcmp(t->text, ",") == 0) {
@@ -673,7 +803,7 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
             strcmp(t->text, "|") != 0) {
             if (prev && prev->line == t->line && prev->end_col < t->col &&
                 prev->kind != TK_COMMENT) {
-                /* Whitespace existed (e.g. newline not; same line). */
+                /* Whitespace existed on the same line. */
             } else if (prev && prev->line == t->line && prev->end_col == t->col) {
                 char msg[96];
                 snprintf(msg, sizeof(msg), "space missing before operator '%s'", t->text);
@@ -691,6 +821,131 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
             }
         }
         prev = t;
+    }
+
+    for (int i = 0; i < tl.count; i++) {
+        Tok *t = &tl.items[i];
+        if (t->kind == TK_NUMBER) {
+            const char *s = t->text;
+            int digits = 0;
+            bool has_dot = strchr(s, '.') != NULL;
+            bool has_us = strchr(s, '_') != NULL;
+            for (const char *q = s; *q; q++) if (isdigit((unsigned char)*q)) digits++;
+            if (!has_dot && !has_us && digits >= 5) {
+                diag_push(&v, t->line, t->col, (int)strlen(t->text), "Style/NumericLiterals",
+                          "use underscores in long numbers");
+            }
+            continue;
+        }
+        if (t->kind == TK_OP) {
+            if (is_identical_operand_op(t->text) && i > 0 && i + 1 < tl.count) {
+                Tok *a = &tl.items[i - 1];
+                Tok *b = &tl.items[i + 1];
+                bool operand_a = a->kind == TK_WORD || a->kind == TK_NUMBER || a->kind == TK_STRING;
+                bool operand_b = b->kind == TK_WORD || b->kind == TK_NUMBER || b->kind == TK_STRING;
+                if (a->line == t->line && b->line == t->line && operand_a && operand_b &&
+                    strcmp(a->text, b->text) == 0) {
+                    diag_push(&v, t->line, t->col, (int)strlen(t->text),
+                              "Lint/BinaryOperatorWithIdenticalOperands",
+                              "binary operator has identical operands");
+                }
+            }
+            continue;
+        }
+        if (t->kind != TK_WORD) continue;
+        const char *w = t->text;
+        if (strcmp(w, "def") == 0) {
+            int j = i + 1;
+            if (j + 1 < tl.count && tl.items[j].kind == TK_WORD &&
+                strcmp(tl.items[j].text, "self") == 0 &&
+                tl.items[j + 1].line == t->line && tl.items[j + 1].kind == TK_PUNCT &&
+                strcmp(tl.items[j + 1].text, ".") == 0) {
+                j += 2;
+            }
+            if (j < tl.count && tl.items[j].kind == TK_WORD && tl.items[j].line == t->line) {
+                Tok *name = &tl.items[j];
+                if (!is_snake_case_name(name->text)) {
+                    diag_push(&v, name->line, name->col, (int)strlen(name->text),
+                              "Naming/MethodName", "method name should be snake_case");
+                }
+                int k = j + 1;
+                if (k + 1 < tl.count && tl.items[k].line == t->line &&
+                    tl.items[k].kind == TK_PUNCT && strcmp(tl.items[k].text, "(") == 0 &&
+                    tl.items[k + 1].line == t->line && tl.items[k + 1].kind == TK_PUNCT &&
+                    strcmp(tl.items[k + 1].text, ")") == 0) {
+                    diag_push(&v, tl.items[k].line, tl.items[k].col, 2,
+                              "Style/DefWithParentheses",
+                              "omit parentheses when there are no arguments");
+                }
+            }
+        } else if (strcmp(w, "module") == 0) {
+            int j = i + 1;
+            while (j < tl.count && tl.items[j].line == t->line) {
+                if (tl.items[j].kind == TK_WORD) {
+                    Tok *seg = &tl.items[j];
+                    if (!is_camel_case_segment(seg->text)) {
+                        diag_push(&v, seg->line, seg->col, (int)strlen(seg->text),
+                                  "Naming/ClassAndModuleCamelCase",
+                                  "module name should be CamelCase");
+                    }
+                    j++;
+                    if (j < tl.count && tl.items[j].line == t->line &&
+                        tl.items[j].kind == TK_PUNCT && strcmp(tl.items[j].text, "::") == 0) {
+                        j++;
+                        continue;
+                    }
+                    break;
+                }
+                break;
+            }
+        } else if (strcmp(w, "self") == 0) {
+            if (i + 2 < tl.count && tl.items[i + 1].line == t->line &&
+                tl.items[i + 1].kind == TK_PUNCT && strcmp(tl.items[i + 1].text, ".") == 0 &&
+                tl.items[i + 2].line == t->line && tl.items[i + 2].kind == TK_WORD) {
+                diag_push(&v, t->line, t->col, 4, "Style/RedundantSelf",
+                          "redundant self receiver");
+            }
+        }
+        if (strcmp(w, "if") == 0 || strcmp(w, "unless") == 0) {
+            int j = i + 1;
+            if (j < tl.count && tl.items[j].line == t->line &&
+                tl.items[j].kind == TK_PUNCT && strcmp(tl.items[j].text, "(") == 0) {
+                j++;
+            }
+            if (j < tl.count && tl.items[j].line == t->line &&
+                tl.items[j].kind == TK_OP && strcmp(tl.items[j].text, "!") == 0) {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "use `%s` instead of `%s !`",
+                         strcmp(w, "if") == 0 ? "unless" : "if", w);
+                diag_push(&v, t->line, t->col, (int)strlen(w), "Style/NegatedIf", msg);
+            }
+        }
+        if (strcmp(w, "if") == 0 || strcmp(w, "unless") == 0 ||
+            strcmp(w, "while") == 0 || strcmp(w, "until") == 0) {
+            int j = i + 1;
+            if (j < tl.count && tl.items[j].line == t->line) {
+                Tok *cond = &tl.items[j];
+                bool literal = cond->kind == TK_NUMBER || cond->kind == TK_STRING ||
+                               (cond->kind == TK_WORD && (strcmp(cond->text, "true") == 0 ||
+                                                          strcmp(cond->text, "false") == 0));
+                if (literal) {
+                    diag_push(&v, cond->line, cond->col, (int)strlen(cond->text),
+                              "Lint/LiteralAsCondition", "literal used as condition");
+                }
+            }
+        }
+        if (i + 1 < tl.count && tl.items[i + 1].line == t->line &&
+            tl.items[i + 1].kind == TK_OP && strcmp(tl.items[i + 1].text, "=") == 0) {
+            if (!is_snake_case_name(w)) {
+                diag_push(&v, t->line, t->col, (int)strlen(w), "Naming/VariableName",
+                          "local variable name should be snake_case");
+            }
+            if (i + 2 < tl.count && tl.items[i + 2].line == t->line &&
+                tl.items[i + 2].kind == TK_WORD && strcmp(tl.items[i + 2].text, w) == 0) {
+                diag_push(&v, t->line, t->col, (int)strlen(w), "Lint/SelfAssignment",
+                          "self-assignment detected");
+            }
+        }
     }
     toks_free(&tl);
 

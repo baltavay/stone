@@ -1254,12 +1254,20 @@ build/tashfmt --check file.tash      # exit 1 when formatting would change it
 build/tashfmt --lint file.tash       # print lint warnings; exit 1 if any
 ```
 
-Lint rules (`tash-lint`): `Layout/TrailingWhitespace`, `Layout/Tab`,
-`Layout/IndentationWidth` (odd leading spaces), `Layout/EndOfLine` (CRLF),
-`Layout/EmptyLines` (consecutive blank lines), `Layout/LineLength` (>120 Unicode chars),
-`Layout/EndOfFileNewline`, `Layout/LeadingCommentSpace`,
-`Layout/SpaceAroundOperators` (missing spaces around binary operators),
-`Layout/SpaceAfterComma`, and `Style/Semicolon`.
+Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departments):
+
+- **Layout:** `TrailingWhitespace`, `Tab`, `IndentationWidth` (odd leading spaces),
+  `EndOfLine` (CRLF), `EmptyLines` (consecutive blank lines), `TrailingEmptyLines`,
+  `LineLength` (>120 Unicode chars), `EndOfFileNewline`, `LeadingCommentSpace`,
+  `SpaceBeforeComment`, `EmptyComment`, `ExtraSpacing`, `SpaceAroundOperators`,
+  `SpaceAfterComma`, `SpaceBeforeComma`, `SpaceBeforeColon`, `SpaceAfterColon`,
+  `SpaceAfterKeyword`, `SpaceInsideParens`, `SpaceAroundBlockParameters`.
+- **Style:** `Semicolon`, `DefWithParentheses`, `NegatedIf`, `NumericLiterals`,
+  `RedundantSelf`.
+- **Naming:** `MethodName` (snake_case), `ClassAndModuleCamelCase`, `VariableName`
+  (snake_case on `name = ...`).
+- **Lint:** `LiteralAsCondition`, `BinaryOperatorWithIdenticalOperands`,
+  `SelfAssignment`.
 
 Neovim config enables formatting on save for `*.tash` when the `tash` LSP client is
 attached; the LSP advertises `documentFormattingProvider` and returns a full-document

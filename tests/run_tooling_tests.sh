@@ -182,6 +182,52 @@ if [[ "$LINT_OUT" == *"Layout/TrailingWhitespace"* ]] && \
 else
     fail_test "tashfmt-lint: $LINT_OUT"
 fi
+cat > "$TMP/lint_rules.tash" <<'EOF'
+module foo
+  def Bad() : Void
+    X=1
+    x  = 1
+    x = x
+    if !x
+      while true
+        break
+      end
+      while(x)
+        break
+      end
+      puts x == x
+      foo( x , y:Int)
+      foo do|x|
+        puts x
+      end
+      puts 100000
+      self.bad
+    end
+    #comment
+    #
+  end
+end
+EOF
+RULES_OUT=$("$ROOT/build/tashfmt" --lint "$TMP/lint_rules.tash" 2>&1 || true)
+RULES_OK=1
+for code in \
+    Naming/ClassAndModuleCamelCase Naming/MethodName Naming/VariableName \
+    Style/DefWithParentheses Style/NegatedIf Style/NumericLiterals Style/RedundantSelf \
+    Layout/ExtraSpacing Layout/SpaceInsideParens Layout/SpaceBeforeComma \
+    Layout/SpaceBeforeColon Layout/SpaceAfterColon Layout/SpaceAfterKeyword \
+    Layout/SpaceAroundBlockParameters Layout/LeadingCommentSpace Layout/EmptyComment \
+    Lint/LiteralAsCondition Lint/BinaryOperatorWithIdenticalOperands Lint/SelfAssignment
+do
+    if [[ "$RULES_OUT" != *"$code"* ]]; then
+        RULES_OK=0
+        echo "missing rule $code"
+    fi
+done
+if [ "$RULES_OK" -eq 1 ]; then
+    pass_test "linter-rubocop-rules"
+else
+    fail_test "linter-rubocop-rules: $(head -c 2000 <<< "$RULES_OUT")"
+fi
 
 FMT_URI="file://$TMP/fmt_lsp.tash"
 FMT_JSON='def main : Int\n  x=1  \n  x\nend\n'
