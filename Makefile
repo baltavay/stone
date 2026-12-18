@@ -26,6 +26,7 @@ build/runtime.o: runtime/runtime.c runtime/runtime.h | build
 test: all
 	bash tests/run_tests.sh
 	bash tests/run_chips_tests.sh
+	bash tests/run_std_tests.sh
 	bash tests/run_tooling_tests.sh
 
 clean:

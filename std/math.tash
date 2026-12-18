@@ -1,0 +1,109 @@
+module Std::Math
+  def self.abs(n : Int) : Int
+    if n < 0
+      -n
+    else
+      n
+    end
+  end
+
+  def self.min(a : Int, b : Int) : Int
+    if a < b
+      a
+    else
+      b
+    end
+  end
+
+  def self.max(a : Int, b : Int) : Int
+    if a > b
+      a
+    else
+      b
+    end
+  end
+
+  def self.clamp(n : Int, lo : Int, hi : Int) : Int
+    if n < lo
+      lo
+    elsif n > hi
+      hi
+    else
+      n
+    end
+  end
+
+  def self.sign(n : Int) : Int
+    if n < 0
+      -1
+    elsif n > 0
+      1
+    else
+      0
+    end
+  end
+
+  def self.is_even(n : Int) : Bool
+    n % 2 == 0
+  end
+
+  def self.is_odd(n : Int) : Bool
+    n % 2 != 0
+  end
+
+  def self.gcd(a : Int, b : Int) : Int
+    x = Std::Math.abs(a)
+    y = Std::Math.abs(b)
+    while y != 0
+      t = x % y
+      x = y
+      y = t
+    end
+    Std::Math.abs(x)
+  end
+
+  def self.lcm(a : Int, b : Int) : Int
+    if a == 0 || b == 0
+      0
+    else
+      Std::Math.abs((a / Std::Math.gcd(a, b)) * b)
+    end
+  end
+
+  def self.pow(base : Int, exp : Int) : Int
+    if exp < 0
+      panic("Std::Math.pow requires a non-negative exponent")
+    end
+    result = 1
+    i = 0
+    while i < exp
+      result = result * base
+      i = i + 1
+    end
+    result
+  end
+
+  def self.abs_float(x : Float) : Float
+    if x < 0.0
+      -x
+    else
+      x
+    end
+  end
+
+  def self.min_float(a : Float, b : Float) : Float
+    if a < b
+      a
+    else
+      b
+    end
+  end
+
+  def self.max_float(a : Float, b : Float) : Float
+    if a > b
+      a
+    else
+      b
+    end
+  end
+end

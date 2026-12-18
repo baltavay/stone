@@ -56,6 +56,8 @@ static bool program_is_loaded(Program *p, const char *path) {
 
 static char *g_project_root = NULL;
 
+static char *find_repo_root(void);
+
 static char *try_tash_path(const char *base) {
     struct stat st;
     if (stat(base, &st) == 0 && S_ISREG(st.st_mode)) return xstrdup(base);
@@ -98,6 +100,21 @@ static char *find_project_root_for(const char *input) {
     char cwd[PATH_MAX];
     if (getcwd(cwd, sizeof(cwd))) return xstrdup(cwd);
     return xstrdup(".");
+}
+
+static char *resolve_std_require(const char *req) {
+    if (strcmp(req, "std") != 0 && strncmp(req, "std/", 4) != 0) return NULL;
+    char *root = find_repo_root();
+    char *base = NULL;
+    if (strcmp(req, "std") == 0) {
+        base = xasprintf("%s/std/std", root);
+    } else {
+        base = xasprintf("%s/std/%s", root, req + 4);
+    }
+    char *found = try_tash_path(base);
+    free(base);
+    free(root);
+    return found;
 }
 
 static char *resolve_chip_require(const char *req) {
@@ -156,8 +173,9 @@ static void load_file(Program *prog, const char *path) {
             char *candidate = xasprintf("%s/%s", dir, req);
             full = try_tash_path(candidate);
             free(candidate);
+            if (!full) full = resolve_std_require(req);
             if (!full && req[0] != '.') full = resolve_chip_require(req);
-            if (!full) fatal("cannot find required file or chip '%s' (required from '%s')", req, resolved);
+            if (!full) fatal("cannot find required file, chip, or std module '%s' (required from '%s')", req, resolved);
         }
         load_file(prog, full);
         free(full);

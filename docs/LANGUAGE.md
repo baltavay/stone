@@ -54,7 +54,7 @@ Compiler modes:
 
 Rich diagnostics report `file:line:column`, the offending source line, and a caret span;
 see §15. `make test` builds everything and runs `tests/run_tests.sh`,
-`tests/run_chips_tests.sh`, and `tests/run_tooling_tests.sh`.
+`tests/run_chips_tests.sh`, `tests/run_std_tests.sh`, and `tests/run_tooling_tests.sh`.
 
 The compiler itself is written in C11 (`compiler/`), vendored tinygen
 (`vendor/tinygen/`), runtime in C (`runtime/`). No Python or Crystal is required.
@@ -254,6 +254,49 @@ puts Greeter.message
 - Duplicate dependency names from different sources are an error; cycles are broken by the
   visited set. Missing locks are created; `chips/` is typically git-ignored while
   `chips.lock` is committed for apps.
+
+---
+
+### 5.4 Standard library (`std`)
+
+Tash ships a deliberately small standard library in the compiler repository's `std/`
+directory. It is optional; programs only load what they use:
+
+```tash
+require "std"                 # umbrella: math, string, assert
+require "std/math"            # or load individual modules
+require "std/string"
+require "std/assert"
+
+puts Std::Math.abs(-5)       # 5
+Std::Assert.eq_int(4, 4, "math")
+puts Std::String.repeat("ab", 3)   # ababab
+```
+
+Available modules:
+
+| Module | Functions |
+|---|---|
+| `Std::Math` | `abs`, `min`, `max`, `clamp`, `sign`, `is_even`, `is_odd`, `gcd`, `lcm`, `pow`, `abs_float`, `min_float`, `max_float` |
+| `Std::String` | `concat`, `equals`, `repeat` |
+| `Std::Assert` | `assert`, `fail`, `eq_int`, `eq_int32`, `eq_float`, `eq_bool`, `eq_string` |
+
+Behavior notes:
+
+- Integer math functions operate on `Int` (`Int64`); float helpers take `Float`.
+- `gcd`/`lcm` use absolute values and return `0` when both inputs are zero (`lcm` with
+  either input zero returns `0`).
+- `pow(base, exp)` requires a non-negative exponent; a negative exponent panics.
+- `clamp(n, lo, hi)` assumes `lo <= hi`; values below `lo` return `lo`, above `hi` return `hi`.
+- `Std::String.repeat(s, count)` returns `""` for `count <= 0`.
+- `Std::Assert.eq_*` panics with `message: expected <expected>, got <actual>` on mismatch.
+
+Resolution order for a `require` string is: relative to the requiring file, then the built-in
+`std` tree (only for `require "std"` and `std/...`), then installed chips. The compiler finds
+`std/` relative to the compiler executable's repository root (or `TASH_ROOT` if set), so it
+works when compiling from any working directory. The library is intentionally only what is
+commonly needed in v0; other modules should be created in the user's project or as a chip
+named in `chips.yml`, not added to std by default.
 
 ---
 
@@ -851,12 +894,15 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - Ruby/Crystal-style top-level script entry point (no `main` or `return 0` required);
   explicit `def main : Int` fallback when the program has no top-level statements.
 - Top-level compile-time `require` with file deduplication and duplicate-declaration errors;
-  bare `require "name"` resolves installed chips (`chips/<name>/src/<name>.tash`).
+  bare `require "name"` resolves installed chips (`chips/<name>/src/<name>.tash`);
+  `require "std"` / `require "std/<module>"` resolves the built-in minimal standard library.
 - Nested modules / `::` namespaces with qualified access, lexical name lookup, qualified
   types/includes/extends/constraints, and nested module declarations.
 - `chips` package manager (`build/chips`): `chips.yml` manifest, `chips.lock` commit lock,
   `init`/`install`/`update`/`list`/`version`, GitHub or git dependencies, transitive
   dependency installation into `chips/`, semver-ish tag preference `v<version>`.
+- Minimal standard library under `std/`: `Std::Math`, `Std::String`, and `Std::Assert`,
+  loaded via `require "std"` or `require "std/<module>"` with compiler-root resolution.
 - `module` as GC reference object, namespace, and stateless mixin; `include`/`extend`.
 - Fields, `initialize` with `@param` shorthand, `.new`, instance methods, `@field`, `self`,
   type methods, `.field` access/write.
@@ -896,7 +942,9 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   if/case/switches (native + release), union switches (native + release), error handling
   (native + release), namespace/qualified-name tests (native + release), panic/unwrap
   runtime failures, and explicit-main exit status; `tests/run_chips_tests.sh` covers
-  install/transitive/lock/update/list/init via local git repos; negative tests for
+  install/transitive/lock/update/list/init via local git repos; `tests/run_std_tests.sh`
+  covers the std modules in native/release modes, individual submodule loading, assertion
+  and negative-exponent panics, and missing std module diagnostics; negative tests for
   constraint violation, missing mixin field, conflicting mixin methods, bad union member,
   `break`/`redo` outside a loop, non-integer `for` range, non-integer `.times` receiver,
   missing expression-else, zero step, `unless elsif`, unsupported module value-case subject,

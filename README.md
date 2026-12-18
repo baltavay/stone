@@ -44,6 +44,22 @@ require "greeter"        # loads chips/greeter/src/greeter.tash
 puts Greeter.message
 ```
 
+A deliberately small standard library ships in `std/`:
+
+```tash
+require "std"                         # Math, String, Assert
+# or: require "std/math" / "std/string" / "std/assert"
+
+puts Std::Math.gcd(48, 18)            # 6
+puts Std::String.repeat("ab", 3)      # ababab
+Std::Assert.eq_int(4, 4, "math")
+```
+
+It covers basic integer/float math, string concatenation/repetition/equality, and
+assertions. Other modules are expected to live in your project or in a chip; `std` stays
+small. The compiler resolves `std` relative to its repository root (or `TASH_ROOT`), so it
+works from any working directory.
+
 Polymorphism is static generics/protocols plus tagged unions:
 
 ```tash
@@ -112,6 +128,7 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 
 - `compiler/` — C11 compiler: lexer, parser, AST, type checker + tinygen codegen
 - `runtime/` — C runtime with Boehm GC, strings, union boxes, `puts` helpers
+- `std/` — minimal standard library modules (`Std::Math`, `Std::String`, `Std::Assert`)
 - `tools/` — `chips` package manager and `tash-lsp` language server
 - `editors/tree-sitter-tash/` — Tree-sitter grammar, generated parser, and highlight queries
 - `vendor/tinygen/` — vendored tinygen AOT backend (zlib license)
