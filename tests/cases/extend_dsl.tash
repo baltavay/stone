@@ -1,0 +1,26 @@
+module Dsl
+  def self.greet(name : String, times : Int) : Void
+    i = 0
+    while i < times
+      puts "hi #{name}"
+      i = i + 1
+    end
+  end
+
+  def self.answer : Int
+    42
+  end
+end
+
+module PlainDsl
+  def shout(text : String) : Void
+    puts "shout #{text}"
+  end
+end
+
+extend Dsl
+extend PlainDsl
+greet "Bob", 2
+puts answer
+greet("Ann", 1)
+shout "hey"

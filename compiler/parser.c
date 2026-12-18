@@ -155,6 +155,14 @@ static void unit_add_function(ParsedUnit *u, DefDecl *f) {
     u->functions[u->function_count++] = f;
 }
 
+static void unit_add_extend(ParsedUnit *u, const char *name) {
+    if (u->extend_count == u->extend_cap) {
+        u->extend_cap = u->extend_cap ? u->extend_cap * 2 : 4;
+        u->extends = xrealloc(u->extends, sizeof(char *) * (size_t)u->extend_cap);
+    }
+    u->extends[u->extend_count++] = xstrdup(name);
+}
+
 static void unit_add_alias(ParsedUnit *u, AliasDecl *a) {
     if (u->alias_count == u->alias_cap) {
         u->alias_cap = u->alias_cap ? u->alias_cap * 2 : 4;
@@ -203,6 +211,19 @@ static Expr *make_not(Expr *inner) {
     return e;
 }
 
+static bool is_parser_keyword(const char *s) {
+    static const char *const kws[] = {
+        "do", "if", "unless", "while", "until", "end", "else", "elsif", "when", "in",
+        "then", "and", "or", "not", "case", "begin", "return", "break", "continue",
+        "next", "redo", "module", "def", "require", "alias", "extend", "include",
+        "for", "loop", NULL
+    };
+    for (int i = 0; kws[i] != NULL; i++) {
+        if (strcmp(s, kws[i]) == 0) return true;
+    }
+    return false;
+}
+
 static Expr *parse_ident_expr(Parser *p, Token *t) {
     if (strcmp(t->text, "true") == 0) {
         Expr *e = new_expr(EX_BOOL, t->line);
@@ -244,6 +265,30 @@ static Expr *parse_ident_expr(Parser *p, Token *t) {
             }
         }
         expect(p, TK_RPAREN, "')'");
+        e->u.call.args = args;
+        e->u.call.argc = argc;
+        return e;
+    }
+    if (cur(p)->line == t->line && (cur(p)->kind == TK_STRING || cur(p)->kind == TK_INT ||
+                                    cur(p)->kind == TK_FLOAT || cur(p)->kind == TK_AT ||
+                                    (cur(p)->kind == TK_IDENT && !is_parser_keyword(cur(p)->text)))) {
+        Expr *e = new_expr(EX_CALL, t->line);
+        e->u.call.name = t->text;
+        int argc = 0, cap = 0;
+        Expr **args = NULL;
+        for (;;) {
+            if (argc == cap) {
+                cap = cap ? cap * 2 : 4;
+                args = xrealloc(args, sizeof(Expr *) * (size_t)cap);
+            }
+            args[argc++] = parse_expression(p);
+            if (cur(p)->kind == TK_COMMA) {
+                advance(p);
+                skip_newlines(p);
+                continue;
+            }
+            break;
+        }
         e->u.call.args = args;
         e->u.call.argc = argc;
         return e;
@@ -1197,6 +1242,14 @@ ParsedUnit *parse_source(const char *source, const char *file) {
             skip_newlines(&p);
         } else if (is_kw(&p, "module", 0)) {
             (void)parse_module(&p, NULL, unit);
+            skip_newlines(&p);
+        } else if (is_kw(&p, "extend", 0)) {
+            advance(&p);
+            for (;;) {
+                unit_add_extend(unit, expect_qualified_name(&p, "module name after extend"));
+                if (cur(&p)->kind == TK_COMMA) { advance(&p); continue; }
+                break;
+            }
             skip_newlines(&p);
         } else if (is_kw(&p, "alias", 0)) {
             unit_add_alias(unit, parse_alias(&p));

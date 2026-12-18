@@ -1475,6 +1475,11 @@ static CVal call_type_method(Ctx *ctx, ModuleDecl *m, const char *name, Expr **a
     return r;
 }
 
+static bool find_extended_method(Compiler *c, const char *name, int line,
+                                 ModuleDecl **out_m, bool *out_is_type);
+static CVal call_extended_instance(Ctx *ctx, ModuleDecl *m, const char *name,
+                                   Expr **args, int argc, int line);
+
 static CVal compile_new(Ctx *ctx, ModuleDecl *m, Expr **args, int argc, int line) {
     if (!m) fatal_line(line, "unknown module");
     tyg_val tmp = new_local(ctx);
@@ -1584,6 +1589,14 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
         if (me != NULL) {
             tyg_val selfp = current_self_ptr(ctx, e->line);
             return call_instance_method(ctx, ctx->module, selfp, name, args, argc, e->line);
+        }
+    }
+    if (ctx->module == NULL) {
+        ModuleDecl *ext = NULL;
+        bool is_type = false;
+        if (find_extended_method(ctx->c, name, e->line, &ext, &is_type)) {
+            if (is_type) return call_type_method(ctx, ext, name, args, argc, e->line);
+            return call_extended_instance(ctx, ext, name, args, argc, e->line);
         }
     }
     fatal_line(e->line, "unknown function '%s'", name);
@@ -1696,6 +1709,23 @@ static CVal compile_ident(Ctx *ctx, Expr *e) {
         if (me != NULL && me->decl->forall_count == 0 && me->decl->param_count == 0) {
             tyg_val selfp = current_self_ptr(ctx, e->line);
             return call_instance_method(ctx, ctx->module, selfp, e->u.ident.name, NULL, 0, e->line);
+        }
+    }
+    if (ctx->module == NULL) {
+        ModuleDecl *ext = NULL;
+        bool is_type = false;
+        if (find_extended_method(ctx->c, e->u.ident.name, e->line, &ext, &is_type)) {
+            if (is_type) {
+                MethodEntry *te = find_resolved_type_method(ext, e->u.ident.name);
+                if (te->decl->forall_count == 0 && te->decl->param_count == 0) {
+                    return call_type_method(ctx, ext, e->u.ident.name, NULL, 0, e->line);
+                }
+            } else {
+                MethodEntry *me = find_resolved_method(ext, e->u.ident.name);
+                if (me->decl->forall_count == 0 && me->decl->param_count == 0) {
+                    return call_extended_instance(ctx, ext, e->u.ident.name, NULL, 0, e->line);
+                }
+            }
         }
     }
     fatal_line(e->line, "unknown variable '%s'", e->u.ident.name);
@@ -1869,8 +1899,40 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
         return cval(load_field_from_ptr(ctx, base.val, m, fi),
                     resolve_type(ctx->c, m->fields[fi].type_name, NULL, e->line));
     }
-    if (fi >= 0) fatal_line(e->line, "field '%s.%s' is not callable", m->name, name);
+        if (fi >= 0) fatal_line(e->line, "field '%s.%s' is not callable", m->name, name);
     return call_instance_method(ctx, m, base.val, name, args, argc, e->line);
+}
+
+static bool find_extended_method(Compiler *c, const char *name, int line,
+                                 ModuleDecl **out_m, bool *out_is_type) {
+    ModuleDecl *found = NULL;
+    bool found_type = false;
+    for (int i = 0; i < c->prog->extend_count; i++) {
+        const char *modname = c->prog->extends[i];
+        ModuleDecl *m = program_find_module(c->prog, modname);
+        if (!m) fatal_line(line, "top-level extend refers to unknown module '%s'", modname);
+        bool is_type = find_resolved_type_method(m, name) != NULL;
+        bool is_instance = !is_type && m->field_count == 0 && find_resolved_method(m, name) != NULL;
+        if (!is_type && !is_instance) continue;
+        if (found != NULL) {
+            fatal_line(line, "ambiguous extended method '%s' in modules '%s' and '%s'",
+                       name, found->name, m->name);
+        }
+        found = m;
+        found_type = is_type;
+    }
+    if (found == NULL) return false;
+    *out_m = found;
+    *out_is_type = found_type;
+    return true;
+}
+
+static CVal call_extended_instance(Ctx *ctx, ModuleDecl *m, const char *name,
+                                   Expr **args, int argc, int line) {
+    tyg_val size_v = iconst(ctx, TYG_I64, m->struct_size);
+    tyg_val alloc_args[1] = { size_v };
+    tyg_val ptr = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+    return call_instance_method(ctx, m, ptr, name, args, argc, line);
 }
 
 static CVal compile_block_expr(Ctx *ctx, Expr *e) {
@@ -3160,6 +3222,11 @@ void compile_program(Program *prog, const char *out_path, bool emit_c) {
     if (!c.void_type) tinygen_die(&c, "void type");
 
     for (int i = 0; i < prog->module_count; i++) resolve_module(&c, prog->modules[i]);
+    for (int i = 0; i < prog->extend_count; i++) {
+        if (!program_find_module(prog, prog->extends[i])) {
+            fatal("top-level extend refers to unknown module '%s'", prog->extends[i]);
+        }
+    }
     for (int i = 0; i < prog->alias_count; i++) {
         AliasDecl *a = prog->aliases[i];
         if (a->type_count > 1) {

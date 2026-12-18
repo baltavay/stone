@@ -92,6 +92,9 @@ compile_and_check error-release "$ROOT/tests/cases/error_handling_full.tash" "$E
 NS_OUT=$'outer-x\nThing\nouter-from-factory\nother\nnested\nnested\nouter-typed'
 compile_and_check namespaces-native "$ROOT/tests/cases/namespaces.tash" "$NS_OUT" native
 compile_and_check namespaces-release "$ROOT/tests/cases/namespaces.tash" "$NS_OUT" release
+EXTEND_OUT=$'hi Bob\nhi Bob\n42\nhi Ann\nshout hey'
+compile_and_check extend-dsl-native "$ROOT/tests/cases/extend_dsl.tash" "$EXTEND_OUT" native
+compile_and_check extend-dsl-release "$ROOT/tests/cases/extend_dsl.tash" "$EXTEND_OUT" release
 
 compile_and_expect_error bad-constraint "$ROOT/tests/cases/bad_constraint.tash" \
     "constraint violation: Int64 does not include Named"
@@ -133,6 +136,8 @@ compile_and_expect_error bad-try-return-type "$ROOT/tests/cases/bad_try_return_t
     "try requires the enclosing function to return Result(T, E)"
 compile_and_expect_error bad-try-error-type "$ROOT/tests/cases/bad_try_error_type.tash" \
     "try error type mismatch: expected Int64, got String"
+compile_and_expect_error bad-top-extend "$ROOT/tests/cases/bad_extend.tash" \
+    "top-level extend refers to unknown module 'MissingModule'"
 
 check_runtime_panic() {
     local name="$1" src="$2" expected_msg="$3"

@@ -182,6 +182,9 @@ end
 - Calls use parentheses (`add(2, 3)`). Zero-argument calls may omit parentheses when the
   identifier is not a local variable (`foo` calls `def foo` if it has no params; a local
   shadows it).
+- Parentheses may be omitted for function calls with arguments when they appear on the same
+  line and start with a literal, `@field`, or non-keyword identifier:
+  `greet "Bob", 2`. Evaluation and type checking are identical to `greet("Bob", 2)`.
 - `puts expr` and `puts(expr)` are builtin call forms.
 
 ### 5.2 Generic functions
@@ -543,6 +546,22 @@ x : Outer::Thing = t
   `Module.name(args)` (or `Module.name` when zero-arg).
 - `extend M` inside module `T` copies `M`'s resolved type methods into `T`'s namespace at
   compile time. Conflicting extended type methods are errors.
+- **Top-level `extend M`** imports `M`'s resolved type methods and stateless instance
+  methods into the top-level script and top-level function scope, so they can be called
+  without a receiver (type methods win if a module defines both with the same name;
+  instance methods of modules with fields are not imported):
+  ```tash
+  module Dsl
+    def self.greet(name : String) : Void
+      puts "hi #{name}"
+    end
+  end
+  extend Dsl
+  greet "world"   # calls Dsl.greet("world")
+  ```
+  Extended methods are compile-time static dispatch; they do not leak into module instance
+  methods or type methods (`self`/module scope resolves as usual). Unknown modules and
+  ambiguous methods from two extended modules are compile errors.
 - Type methods have no `self` or `@field` access; they may call `Module.new`, other type
   methods, and ordinary functions.
 
@@ -960,7 +979,8 @@ end
 
 ```
 program      := { top_level }
-top_level    := require_decl | module_decl | alias_decl | function_def | statement
+top_level    := require_decl | module_decl | alias_decl | function_def
+              | "extend" qname { "," qname } | statement
 qname        := IDENT { "::" IDENT }
 type_name    := qname ["(" type_name { "," type_name } ")"]
 require_decl := "require" STRING NEWLINE
@@ -999,7 +1019,7 @@ assign_op    := "=" | "+=" | "-=" | "*=" | "/=" | "%="
 expr         := expr "?" expr ":" expr | binary expression over unary / postfix / primary
 primary      := INT | FLOAT | STRING
               | "true" | "false" | "self"
-              | qname | IDENT "(" args? ")"
+              | qname | IDENT "(" args? ")" | IDENT bare_args
               | "@" IDENT
               | "(" expr ")"
               | "if" expr body { "elsif" expr body } [ "else" body ] "end"
@@ -1008,6 +1028,7 @@ primary      := INT | FLOAT | STRING
               | "try" unary
               | "Ok" "(" expr ")" | "Err" "(" expr ")" | "Some" "(" expr ")" | "None"
 postfix      := primary { "::" IDENT | "." IDENT "(" args? ")" | "." IDENT }
+bare_args    := (literal | IDENT | "@" IDENT) { "," expr }   # same line
 ```
 
 Keywords are contextual identifiers; newlines are significant outside parentheses.

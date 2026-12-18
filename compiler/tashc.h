@@ -311,6 +311,9 @@ typedef struct Program {
     char **loaded_files;
     int loaded_count;
     int loaded_cap;
+    char **extends;
+    int extend_count;
+    int extend_cap;
 } Program;
 
 typedef struct ParsedUnit {
@@ -327,11 +330,15 @@ typedef struct ParsedUnit {
     AliasDecl **aliases;
     int alias_count;
     int alias_cap;
+    char **extends;
+    int extend_count;
+    int extend_cap;
 } ParsedUnit;
 
 void program_add_module(Program *p, ModuleDecl *m);
 void program_add_function(Program *p, DefDecl *f);
 void program_add_alias(Program *p, AliasDecl *a);
+void program_add_extend(Program *p, const char *name);
 ModuleDecl *program_find_module(const Program *p, const char *name);
 DefDecl *program_find_function(const Program *p, const char *name);
 AliasDecl *program_find_alias(const Program *p, const char *name);

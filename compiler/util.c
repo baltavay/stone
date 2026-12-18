@@ -287,6 +287,17 @@ void program_add_function(Program *p, DefDecl *f) {
     p->functions[p->function_count++] = f;
 }
 
+void program_add_extend(Program *p, const char *name) {
+    for (int i = 0; i < p->extend_count; i++) {
+        if (strcmp(p->extends[i], name) == 0) return;
+    }
+    if (p->extend_count == p->extend_cap) {
+        p->extend_cap = p->extend_cap ? p->extend_cap * 2 : 4;
+        p->extends = xrealloc(p->extends, sizeof(char *) * (size_t)p->extend_cap);
+    }
+    p->extends[p->extend_count++] = xstrdup(name);
+}
+
 void program_add_alias(Program *p, AliasDecl *a) {
     if (program_find_alias(p, a->name)) {
         fatal_line(a->line, "duplicate alias '%s'", a->name);

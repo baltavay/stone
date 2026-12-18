@@ -174,6 +174,7 @@ static void load_file(Program *prog, const char *path) {
     for (int i = 0; i < unit->module_count; i++) program_add_module(prog, unit->modules[i]);
     for (int i = 0; i < unit->function_count; i++) program_add_function(prog, unit->functions[i]);
     for (int i = 0; i < unit->alias_count; i++) program_add_alias(prog, unit->aliases[i]);
+    for (int i = 0; i < unit->extend_count; i++) program_add_extend(prog, unit->extends[i]);
 
     char *dir = path_dirname(resolved);
     for (int i = 0; i < unit->require_count; i++) {
