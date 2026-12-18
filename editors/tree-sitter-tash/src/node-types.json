@@ -65,6 +65,10 @@
           {
             "type": "expression",
             "named": true
+          },
+          {
+            "type": "iterate_stmt",
+            "named": true
           }
         ]
       }
@@ -178,7 +182,7 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
@@ -696,26 +700,11 @@
   {
     "type": "iterate_stmt",
     "named": true,
-    "fields": {
-      "method": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      }
-    },
+    "fields": {},
     "children": {
       "multiple": true,
       "required": true,
       "types": [
-        {
-          "type": "argument_list",
-          "named": true
-        },
         {
           "type": "assignment",
           "named": true

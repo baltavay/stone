@@ -55,10 +55,30 @@ puts Std::String.repeat("ab", 3)      # ababab
 Std::Assert.eq_int(4, 4, "math")
 ```
 
-It covers basic integer/float math, string concatenation/repetition/equality, and
-assertions. Other modules are expected to live in your project or in a chip; `std` stays
-small. The compiler resolves `std` relative to its repository root (or `TASH_ROOT`), so it
-works from any working directory.
+It also includes runtime-backed modules for real programs:
+
+- `Std::Json` — strict parser, builder, accessors, stringify, escape
+- `Std::Sqlite` — open/exec/query with materialized rows and typed accessors
+- `Std::Redis` — RESP2 TCP client (`cmd`, `get`, `set`, `del`)
+- `Std::Http` — epoll HTTP/1.1 server with keep-alive, worker threads, and a Crystal-style
+  `HTTP::Server.new do |context| ... end` handler API
+
+```tash
+require "std/http"
+
+server = Std::Http::Server.new do |context|
+  context.response.content_type = "text/plain"
+  context.response.print "Hello world, got #{context.request.path}!"
+end
+
+address = server.bind_tcp(8080)
+puts "Listening on http://#{address}"
+server.listen
+```
+
+The compiler resolves `std` relative to its repository root (or `TASH_ROOT`), so it works
+from any working directory. `std` stays focused; other modules are expected in your project
+or a chip.
 
 Polymorphism is static generics/protocols plus tagged unions:
 
@@ -94,17 +114,21 @@ puts s.area
 
 ## Build and run
 
-Requires C11 compiler, `make`, and Boehm GC (`libgc`).
+Requires a C11 compiler, `make`, Boehm GC (`libgc`), and SQLite (`libsqlite3`).
 
 ```sh
-make                     # build/tashc, build/chips, build/tash-lsp, build/runtime.o
+make                     # build/tashc, build/chips, build/tash-lsp, runtime objects
 ./build/tashc examples/hello.tash -o hello
 ./hello
 ./build/tashc --release examples/polymorphism.tash -o poly   # tinygen C99 + cc -O2
+./build/tashc --release examples/hello_web.tash -o build/hello_web
+./build/hello_web &                                          # Crystal-style hello world on :8080
 ./build/tashc --emit-c examples/hello.tash -o hello.c        # C only
 ./build/tashc --check examples/hello.tash                    # type-check only, no link
 ./build/tashc --check --json-diagnostics bad.tash            # machine-readable diagnostics
 make test
+
+bash bench/hello_web.sh  # build release hello world, verify, run oha (5s, c=16, JSON)
 ```
 
 Top-level statements are the script entry point (exit 0), like Crystal/Ruby. If a program
@@ -128,7 +152,9 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 
 - `compiler/` — C11 compiler: lexer, parser, AST, type checker + tinygen codegen
 - `runtime/` — C runtime with Boehm GC, strings, union boxes, `puts` helpers
-- `std/` — minimal standard library modules (`Std::Math`, `Std::String`, `Std::Assert`)
+- `std/` — minimal standard library (`Math`, `String`, `Assert`, `Json`, `Sqlite`, `Redis`, `Http`)
+- `runtime/std_runtime.c` — C runtime backing JSON, SQLite, Redis, epoll HTTP server
+- `bench/hello_web.sh` — reproducible release hello-world HTTP benchmark
 - `tools/` — `chips` package manager and `tash-lsp` language server
 - `editors/tree-sitter-tash/` — Tree-sitter grammar, generated parser, and highlight queries
 - `vendor/tinygen/` — vendored tinygen AOT backend (zlib license)

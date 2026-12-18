@@ -40,16 +40,12 @@ void *tash_str_new(const char *data, int64_t len) {
     if (len < 0) {
         len = 0;
     }
-    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString));
+    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)len + 1);
     if (s == NULL) {
         fputs("tash: out of memory\n", stderr);
         abort();
     }
-    char *buf = (char *)GC_MALLOC_ATOMIC((size_t)len + 1);
-    if (buf == NULL) {
-        fputs("tash: out of memory\n", stderr);
-        abort();
-    }
+    char *buf = (char *)(s + 1);
     if (len > 0 && data != NULL) {
         memcpy(buf, data, (size_t)len);
     }
@@ -62,14 +58,16 @@ void *tash_str_new(const char *data, int64_t len) {
 void *tash_str_concat(void *a, void *b) {
     TashString *sa = (TashString *)a;
     TashString *sb = (TashString *)b;
-    int64_t la = sa->len;
-    int64_t lb = sb->len;
-    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString));
-    char *buf = (char *)GC_MALLOC_ATOMIC((size_t)(la + lb) + 1);
-    if (s == NULL || buf == NULL) {
+    int64_t la = sa != NULL ? sa->len : 0;
+    int64_t lb = sb != NULL ? sb->len : 0;
+    if (la == 0) return b;
+    if (lb == 0) return a;
+    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)(la + lb) + 1);
+    if (s == NULL) {
         fputs("tash: out of memory\n", stderr);
         abort();
     }
+    char *buf = (char *)(s + 1);
     if (la > 0) {
         memcpy(buf, sa->data, (size_t)la);
     }
@@ -80,6 +78,107 @@ void *tash_str_concat(void *a, void *b) {
     s->len = la + lb;
     s->data = buf;
     return s;
+}
+
+static void *tash_str_concat_many(void *a, void *b, void *c, void *d, int count) {
+    void *parts[4] = { a, b, c, d };
+    int64_t total = 0;
+    for (int i = 0; i < count; i++) {
+        TashString *s = (TashString *)parts[i];
+        total += s != NULL ? s->len : 0;
+    }
+    TashString *out = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)total + 1);
+    if (out == NULL) {
+        fputs("tash: out of memory\n", stderr);
+        abort();
+    }
+    char *buf = (char *)(out + 1);
+    int64_t off = 0;
+    for (int i = 0; i < count; i++) {
+        TashString *s = (TashString *)parts[i];
+        if (s != NULL && s->len > 0) {
+            memcpy(buf + off, s->data, (size_t)s->len);
+            off += s->len;
+        }
+    }
+    buf[total] = '\0';
+    out->len = total;
+    out->data = buf;
+    return out;
+}
+
+void *tash_str_concat3(void *a, void *b, void *c) {
+    return tash_str_concat_many(a, b, c, NULL, 3);
+}
+
+void *tash_str_concat4(void *a, void *b, void *c, void *d) {
+    return tash_str_concat_many(a, b, c, d, 4);
+}
+
+int64_t tash_str_len(void *s) {
+    TashString *str = (TashString *)s;
+    return str != NULL ? str->len : 0;
+}
+
+const char *tash_str_data(void *s) {
+    TashString *str = (TashString *)s;
+    return (str != NULL && str->data != NULL) ? str->data : "";
+}
+
+int64_t tash_sm_byte_at(void *s, int64_t index) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || index < 0 || index >= str->len) {
+        tash_panic(tash_str_new("String#byte_at index out of range", 33));
+    }
+    return (unsigned char)str->data[index];
+}
+
+void *tash_sm_substring(void *s, int64_t start, int64_t len) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || start < 0 || len < 0 || start > str->len || len > str->len - start) {
+        tash_panic(tash_str_new("String#substring range out of bounds", 36));
+    }
+    return tash_str_new(str->data + start, len);
+}
+
+int8_t tash_sm_contains(void *s, void *needle) {
+    TashString *str = (TashString *)s;
+    TashString *n = (TashString *)needle;
+    if (str == NULL || n == NULL) return 0;
+    if (n->len == 0) return 1;
+    if (n->len > str->len) return 0;
+    for (int64_t i = 0; i + n->len <= str->len; i++) {
+        if (memcmp(str->data + i, n->data, (size_t)n->len) == 0) return 1;
+    }
+    return 0;
+}
+
+int8_t tash_sm_starts_with(void *s, void *needle) {
+    TashString *str = (TashString *)s;
+    TashString *n = (TashString *)needle;
+    if (str == NULL || n == NULL) return 0;
+    if (n->len > str->len) return 0;
+    return (n->len == 0 || memcmp(str->data, n->data, (size_t)n->len) == 0) ? 1 : 0;
+}
+
+int8_t tash_sm_ends_with(void *s, void *needle) {
+    TashString *str = (TashString *)s;
+    TashString *n = (TashString *)needle;
+    if (str == NULL || n == NULL) return 0;
+    if (n->len > str->len) return 0;
+    return (n->len == 0 || memcmp(str->data + str->len - n->len, n->data, (size_t)n->len) == 0) ? 1 : 0;
+}
+
+int64_t tash_sm_index_of(void *s, void *needle) {
+    TashString *str = (TashString *)s;
+    TashString *n = (TashString *)needle;
+    if (str == NULL || n == NULL) return -1;
+    if (n->len == 0) return 0;
+    if (n->len > str->len) return -1;
+    for (int64_t i = 0; i + n->len <= str->len; i++) {
+        if (memcmp(str->data + i, n->data, (size_t)n->len) == 0) return i;
+    }
+    return -1;
 }
 
 int8_t tash_str_eq(void *a, void *b) {
@@ -128,18 +227,22 @@ void tash_puts_str(void *s) {
         fwrite(str->data, 1, (size_t)str->len, stdout);
     }
     fputc('\n', stdout);
+    fflush(stdout);
 }
 
 void tash_puts_i64(int64_t value) {
     printf("%" PRId64 "\n", value);
+    fflush(stdout);
 }
 
 void tash_puts_f64(double value) {
     printf("%.15g\n", value);
+    fflush(stdout);
 }
 
 void tash_puts_bool(int8_t value) {
     puts(value != 0 ? "true" : "false");
+    fflush(stdout);
 }
 
 void *tash_union_new(int32_t tag, void *obj) {

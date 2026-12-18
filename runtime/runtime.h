@@ -11,7 +11,17 @@ void *tash_alloc(int64_t size);
 
 void *tash_str_new(const char *data, int64_t len);
 void *tash_str_concat(void *a, void *b);
+void *tash_str_concat3(void *a, void *b, void *c);
+void *tash_str_concat4(void *a, void *b, void *c, void *d);
 int8_t tash_str_eq(void *a, void *b);
+int64_t tash_str_len(void *s);
+const char *tash_str_data(void *s);
+int64_t tash_sm_byte_at(void *s, int64_t index);
+void *tash_sm_substring(void *s, int64_t start, int64_t len);
+int8_t tash_sm_contains(void *s, void *needle);
+int8_t tash_sm_starts_with(void *s, void *needle);
+int8_t tash_sm_ends_with(void *s, void *needle);
+int64_t tash_sm_index_of(void *s, void *needle);
 void *tash_int_to_str(int64_t value);
 void *tash_float_to_str(double value);
 void *tash_bool_to_str(int8_t value);
@@ -27,6 +37,63 @@ void *tash_result_new(int32_t tag, int64_t payload);
 int32_t tash_result_tag(void *box);
 int64_t tash_result_payload(void *box);
 void tash_panic(void *message);
+
+/* JSON values are opaque GC-managed handles passed around as Int64. */
+void *tash_json_parse(void *s);
+void *tash_json_stringify(int64_t value);
+int64_t tash_json_kind(int64_t value);
+int8_t tash_json_is_null(int64_t value);
+int8_t tash_json_is_bool(int64_t value);
+int8_t tash_json_is_int(int64_t value);
+int8_t tash_json_is_float(int64_t value);
+int8_t tash_json_is_string(int64_t value);
+int8_t tash_json_is_array(int64_t value);
+int8_t tash_json_is_object(int64_t value);
+int8_t tash_json_as_bool(int64_t value);
+int64_t tash_json_as_int(int64_t value);
+double tash_json_as_float(int64_t value);
+void *tash_json_as_string(int64_t value);
+int64_t tash_json_array_len(int64_t value);
+int64_t tash_json_array_get(int64_t value, int64_t index);
+int64_t tash_json_object_len(int64_t value);
+void *tash_json_object_key(int64_t value, int64_t index);
+int64_t tash_json_object_value(int64_t value, int64_t index);
+void *tash_json_get(int64_t value, void *key);
+int64_t tash_json_null(void);
+int64_t tash_json_from_bool(int8_t value);
+int64_t tash_json_from_int(int64_t value);
+int64_t tash_json_from_float(double value);
+int64_t tash_json_from_string(void *value);
+int64_t tash_json_array_new(void);
+void tash_json_array_push(int64_t array, int64_t item);
+int64_t tash_json_object_new(void);
+void tash_json_object_set(int64_t object, void *key, int64_t item);
+void *tash_json_escape(void *s);
+
+/* SQLite and Redis handles are opaque runtime objects passed as Int64. */
+void *tash_sqlite_open(void *path);
+void tash_sqlite_close(int64_t db);
+void *tash_sqlite_exec(int64_t db, void *sql);
+void *tash_sqlite_query(int64_t db, void *sql);
+int64_t tash_sqlite_rows(int64_t result);
+int64_t tash_sqlite_cols(int64_t result);
+void *tash_sqlite_get(int64_t result, int64_t row, int64_t col);
+int64_t tash_sqlite_get_int(int64_t result, int64_t row, int64_t col);
+int8_t tash_sqlite_is_null(int64_t result, int64_t row, int64_t col);
+void tash_sqlite_free_result(int64_t result);
+
+void *tash_redis_connect(void *host, int64_t port);
+void tash_redis_close(int64_t conn);
+void *tash_redis_cmd(int64_t conn, void *command);
+void *tash_redis_get(int64_t conn, void *key);
+void *tash_redis_set(int64_t conn, void *key, void *value);
+void *tash_redis_del(int64_t conn, void *key);
+
+/* HTTP server handle; a context handler serves requests, run() blocks. */
+int64_t tash_http_server_with_handler(void *handler);
+void *tash_http_bind_tcp(int64_t server, int64_t port);
+void tash_http_run(int64_t server, int64_t max_requests);
+void tash_http_close(int64_t server);
 
 #ifdef __cplusplus
 }

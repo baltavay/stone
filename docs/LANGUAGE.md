@@ -263,8 +263,8 @@ Tash ships a deliberately small standard library in the compiler repository's `s
 directory. It is optional; programs only load what they use:
 
 ```tash
-require "std"                 # umbrella: math, string, assert
-require "std/math"            # or load individual modules
+require "std"                 # umbrella: math, string, assert, json, sqlite, redis, http
+require "std/json"            # or load individual modules
 require "std/string"
 require "std/assert"
 
@@ -275,11 +275,19 @@ puts Std::String.repeat("ab", 3)   # ababab
 
 Available modules:
 
-| Module | Functions |
+| Module | Functions / API |
 |---|---|
 | `Std::Math` | `abs`, `min`, `max`, `clamp`, `sign`, `is_even`, `is_odd`, `gcd`, `lcm`, `pow`, `abs_float`, `min_float`, `max_float` |
 | `Std::String` | `concat`, `equals`, `repeat` |
 | `Std::Assert` | `assert`, `fail`, `eq_int`, `eq_int32`, `eq_float`, `eq_bool`, `eq_string` |
+| `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape` |
+| `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
+| `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
+| `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`) and `response` (`status`, `content_type`, `body`, `print`) |
+
+Built-in `String` methods are available on any string value:
+`length`/`size`, `byte_at(i)`, `substring(start, len)`, `contains(s)`, `starts_with(s)`,
+`ends_with(s)`, `index_of(s)` (returns `-1` when absent).
 
 Behavior notes:
 
@@ -291,12 +299,97 @@ Behavior notes:
 - `Std::String.repeat(s, count)` returns `""` for `count <= 0`.
 - `Std::Assert.eq_*` panics with `message: expected <expected>, got <actual>` on mismatch.
 
+### JSON
+
+`Std::Json` is a strict JSON parser/serializer backed by `runtime/std_runtime.c`. JSON values
+are opaque GC-managed `Int` handles; errors are returned as `Result(Int, String)`:
+
+```tash
+require "std/json"
+r = Std::Json.parse("{\"name\":\"tash\",\"nums\":[1,2,3]}")
+if r.err?
+  panic(r.error)
+end
+v = r.value
+puts Std::Json.as_string(Std::Json.get(v, "name").value)
+nums = Std::Json.get(v, "nums").value
+puts Std::Json.as_int(Std::Json.array_get(nums, 1))     # 2
+puts Std::Json.stringify(v)
+```
+
+`Std::Json.get` returns `Option(Int)`. `as_*` accessors panic on a kind mismatch; check with
+`kind`/`is_*` first. Builders (`null`, `from_*`, `array_new`/`array_push`,
+`object_new`/`object_set`) construct values without parsing text.
+
+### SQLite and Redis
+
+Both clients are runtime-backed handles (`Int`) with `Result` errors:
+
+```tash
+require "std/sqlite"
+db = Std::Sqlite.open("app.sqlite").value
+Std::Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS t(id INTEGER PRIMARY KEY, name TEXT)")
+Std::Sqlite.exec(db, "INSERT INTO t(name) VALUES ('tokyo')")
+res = Std::Sqlite.query(db, "SELECT id, name FROM t").value
+puts Std::Sqlite.get(res, 0, 1)        # tokyo
+puts Std::Sqlite.get_int(res, 0, 0)    # 1
+Std::Sqlite.free_result(res)
+Std::Sqlite.close(db)
+```
+
+`exec` returns affected rows; `query` materializes rows/columns; `is_null` distinguishes SQL
+NULLs. `Std::Redis` speaks RESP2 over a TCP socket (`connect(host, port)` returns a connection
+handle): `cmd(conn, "PING")`, `set`, `get` (nil becomes `""`), `del`, `close`. RESP arrays are
+not supported by `cmd` yet. Linking a Tash binary requires `-lsqlite3` and `-pthread` (the
+normal `tashc` commands handle this).
+
+### HTTP server (Crystal-style handler)
+
+`Std::Http` is a nonblocking epoll HTTP/1.1 server with keep-alive, a worker-thread pool
+(default worker count = CPU count capped at 8; override with `TASH_HTTP_WORKERS`), compiled
+context handlers, and a Crystal-like API:
+
+```tash
+require "std/http"
+
+server = Std::Http::Server.new do |context|
+  context.response.content_type = "text/plain"
+  context.response.print "Hello world, got #{context.request.path}!"
+end
+
+address = server.bind_tcp(8080)
+puts "Listening on http://#{address}"
+server.listen
+```
+
+- `Std::Http::Server.new do |context| ... end` installs the single request handler.
+- `server.bind_tcp(port)` binds `127.0.0.1` and returns an address string such as
+  `"127.0.0.1:8080"`; `server.listen` blocks serving until terminated; `server.run(max_requests)`
+  stops after N completed requests (useful for tests).
+- `context.request` fields: `method`, `path`, `query`, `body` (request bodies are not parsed
+  yet). `context.response` fields: `status` (default 200), `content_type` (default
+  `text/plain`), `body`, plus `print(text)` which appends to `body`.
+- Routing is ordinary handler code: inspect `context.request.path`/`method` and set the
+  response. There is no separate route table in the DSL.
+- Handler blocks are compiled to C callbacks; they cannot capture local variables from the
+  enclosing scope yet and may reference top-level functions/modules.
+
+Run the hello-world server and benchmark:
+
+```sh
+./build/tashc --release examples/hello_web.tash -o build/hello_web
+./build/hello_web &                    # port 8080
+oha -z 5s -c 16 --no-tui http://127.0.0.1:8080/
+bash bench/hello_web.sh                # builds, verifies, prints JSON metrics
+```
+
 Resolution order for a `require` string is: relative to the requiring file, then the built-in
 `std` tree (only for `require "std"` and `std/...`), then installed chips. The compiler finds
 `std/` relative to the compiler executable's repository root (or `TASH_ROOT` if set), so it
-works when compiling from any working directory. The library is intentionally only what is
-commonly needed in v0; other modules should be created in the user's project or as a chip
-named in `chips.yml`, not added to std by default.
+works when compiling from any working directory. Numeric/utility modules are pure Tash; JSON,
+SQLite, Redis, and HTTP live in the C runtime (`runtime/std_runtime.c`) because Tash v0 has no
+arrays/maps/FFI yet. Other domain modules should be created by users or as chips, not added to
+std by default.
 
 ---
 
@@ -901,8 +994,17 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - `chips` package manager (`build/chips`): `chips.yml` manifest, `chips.lock` commit lock,
   `init`/`install`/`update`/`list`/`version`, GitHub or git dependencies, transitive
   dependency installation into `chips/`, semver-ish tag preference `v<version>`.
-- Minimal standard library under `std/`: `Std::Math`, `Std::String`, and `Std::Assert`,
-  loaded via `require "std"` or `require "std/<module>"` with compiler-root resolution.
+- Minimal standard library under `std/`: `Std::Math`, `Std::String`, `Std::Assert`,
+  `Std::Json`, `Std::Sqlite`, `Std::Redis`, `Std::Http` (epoll HTTP/1.1 + Crystal-style
+  `Server.new do |context| ... end` / `bind_tcp` / `listen` API), loaded via `require "std"` or
+  `require "std/<module>"` with compiler-root resolution.
+- Built-in `String` methods (`length`/`size`, `byte_at`, `substring`, `contains`,
+  `starts_with`, `ends_with`, `index_of`).
+- Crystal-style HTTP handler blocks (`Std::Http::Server.new do |context| ... end`) compiled
+  to C callbacks; static string literals emitted as zero-allocation NUL-terminated constants.
+- HTTP worker threads registered with Boehm GC (`GC_pthread_create`); request/query strings
+  are stack views and small responses reuse a per-connection buffer to avoid per-request
+  allocations.
 - `module` as GC reference object, namespace, and stateless mixin; `include`/`extend`.
 - Fields, `initialize` with `@param` shorthand, `.new`, instance methods, `@field`, `self`,
   type methods, `.field` access/write.
@@ -943,8 +1045,12 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   (native + release), namespace/qualified-name tests (native + release), panic/unwrap
   runtime failures, and explicit-main exit status; `tests/run_chips_tests.sh` covers
   install/transitive/lock/update/list/init via local git repos; `tests/run_std_tests.sh`
-  covers the std modules in native/release modes, individual submodule loading, assertion
-  and negative-exponent panics, and missing std module diagnostics; negative tests for
+  covers the core std modules in native/release modes, individual submodule loading,
+  assertion and negative-exponent panics, and missing std module diagnostics;
+  `tests/run_extended_std_tests.sh` covers String methods, JSON parse/build/stringify/errors
+  (including release), SQLite, Redis (when reachable), and the Crystal-style HTTP context
+  handler (dynamic path/query/status/print, bind_tcp output, clean max-request shutdown);
+  negative tests for
   constraint violation, missing mixin field, conflicting mixin methods, bad union member,
   `break`/`redo` outside a loop, non-integer `for` range, non-integer `.times` receiver,
   missing expression-else, zero step, `unless elsif`, unsupported module value-case subject,

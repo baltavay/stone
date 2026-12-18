@@ -1,0 +1,3 @@
+# Std::Redis is a compiler-intrinsic RESP2 client backed by runtime/std_runtime.c.
+# API: connect, close, cmd, get, set, del. Connections are opaque Int handles;
+# errors and replies use Result(String, String) / Result(Int, String).

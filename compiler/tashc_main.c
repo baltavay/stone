@@ -301,25 +301,30 @@ int main(int argc, char **argv) {
         snprintf(c_path, sizeof(c_path), "/tmp/tashc_%ld.c", (long)getpid());
         compile_program(&prog, c_path, true);
         char *runtime_c = xasprintf("%s/runtime/runtime.c", root);
+        char *std_runtime_c = xasprintf("%s/runtime/std_runtime.c", root);
         char *runtime_inc = xasprintf("%s/runtime", root);
         char *argv2[] = {
-            "cc", "-O2", "-std=c11", "-I", runtime_inc, c_path, runtime_c,
-            "-lgc", "-o", (char *)output, NULL
+            "cc", "-O2", "-std=c11", "-pthread", "-I", runtime_inc, c_path, runtime_c, std_runtime_c,
+            "-lgc", "-lsqlite3", "-lm", "-o", (char *)output, NULL
         };
         if (run_command(argv2) != 0) fatal("C compiler failed");
         unlink(c_path);
         free(runtime_c);
+        free(std_runtime_c);
         free(runtime_inc);
     } else {
         char obj_path[PATH_MAX];
         snprintf(obj_path, sizeof(obj_path), "/tmp/tashc_%ld.o", (long)getpid());
         compile_program(&prog, obj_path, false);
         char *runtime_o = xasprintf("%s/build/runtime.o", root);
+        char *std_runtime_o = xasprintf("%s/build/std_runtime.o", root);
         if (access(runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", runtime_o);
-        char *argv_cc[] = { "cc", obj_path, runtime_o, "-lgc", "-o", (char *)output, NULL };
+        if (access(std_runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", std_runtime_o);
+        char *argv_cc[] = { "cc", "-pthread", obj_path, runtime_o, std_runtime_o, "-lgc", "-lsqlite3", "-lm", "-o", (char *)output, NULL };
         if (run_command(argv_cc) != 0) fatal("linker failed");
         unlink(obj_path);
         free(runtime_o);
+        free(std_runtime_o);
     }
     free(root);
     return 0;

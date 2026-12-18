@@ -152,7 +152,8 @@ typedef enum ExprKind {
     EX_TERNARY,
     EX_IF,
     EX_CASE,
-    EX_TRY
+    EX_TRY,
+    EX_BLOCK_CALL
 } ExprKind;
 
 struct Expr {
@@ -186,6 +187,7 @@ struct Expr {
             bool has_else;
         } case_expr;
         struct { Expr *expr; } try_expr;
+        struct { Expr *recv; char *method; Expr **args; int argc; char **params; int param_count; StmtList body; } block_call;
     } u;
 };
 

@@ -206,6 +206,7 @@ typedef struct Compiler {
     RuntimeFn *runtimes;
     int runtime_count;
     int runtime_cap;
+    int anon_counter;
 } Compiler;
 
 static int scalar_for_type(Type t) {
@@ -515,6 +516,13 @@ static void ivar_walk_expr(ModuleDecl *m, Expr *e, bool allow_fields) {
         case EX_TRY:
             ivar_walk_expr(m, e->u.try_expr.expr, allow_fields);
             break;
+        case EX_BLOCK_CALL:
+            ivar_walk_expr(m, e->u.block_call.recv, allow_fields);
+            for (int a = 0; a < e->u.block_call.argc; a++) {
+                ivar_walk_expr(m, e->u.block_call.args[a], allow_fields);
+            }
+            ivar_walk_stmt_list(m, &e->u.block_call.body, false);
+            break;
         case EX_IDENT:
         case EX_INT:
         case EX_FLOAT:
@@ -660,13 +668,15 @@ typedef struct RuntimeDef {
     const char *name;
     int ret; /* TYG scalar or TYG_VOID */
     int nparams;
-    int params[4];
+    int params[8];
 } RuntimeDef;
 
 static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_alloc", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
     { "tash_str_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
     { "tash_str_concat", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "tash_str_concat3", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR, 0 } },
+    { "tash_str_concat4", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
     { "tash_str_eq", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
     { "tash_int_to_str", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
     { "tash_float_to_str", TYG_PTR, 1, { TYG_F64, 0, 0, 0 } },
@@ -680,7 +690,131 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_result_tag", TYG_I32, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_result_payload", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_panic", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_str_len", TYG_I64, 1, { TYG_PTR } },
+    { "tash_sm_byte_at", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
+    { "tash_sm_substring", TYG_PTR, 3, { TYG_PTR, TYG_I64, TYG_I64 } },
+    { "tash_sm_contains", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_sm_starts_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_sm_ends_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_sm_index_of", TYG_I64, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_json_parse", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_json_stringify", TYG_PTR, 1, { TYG_I64 } },
+    { "tash_json_kind", TYG_I64, 1, { TYG_I64 } },
+    { "tash_json_is_null", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_is_bool", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_is_int", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_is_float", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_is_string", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_is_array", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_is_object", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_as_bool", TYG_I8, 1, { TYG_I64 } },
+    { "tash_json_as_int", TYG_I64, 1, { TYG_I64 } },
+    { "tash_json_as_float", TYG_F64, 1, { TYG_I64 } },
+    { "tash_json_as_string", TYG_PTR, 1, { TYG_I64 } },
+    { "tash_json_array_len", TYG_I64, 1, { TYG_I64 } },
+    { "tash_json_array_get", TYG_I64, 2, { TYG_I64, TYG_I64 } },
+    { "tash_json_object_len", TYG_I64, 1, { TYG_I64 } },
+    { "tash_json_object_key", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
+    { "tash_json_object_value", TYG_I64, 2, { TYG_I64, TYG_I64 } },
+    { "tash_json_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_json_null", TYG_I64, 0, { 0 } },
+    { "tash_json_from_bool", TYG_I64, 1, { TYG_I8 } },
+    { "tash_json_from_int", TYG_I64, 1, { TYG_I64 } },
+    { "tash_json_from_float", TYG_I64, 1, { TYG_F64 } },
+    { "tash_json_from_string", TYG_I64, 1, { TYG_PTR } },
+    { "tash_json_array_new", TYG_I64, 0, { 0 } },
+    { "tash_json_array_push", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "tash_json_object_new", TYG_I64, 0, { 0 } },
+    { "tash_json_object_set", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
+    { "tash_json_escape", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_sqlite_open", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_sqlite_close", TYG_VOID, 1, { TYG_I64 } },
+    { "tash_sqlite_exec", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_sqlite_query", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_sqlite_rows", TYG_I64, 1, { TYG_I64 } },
+    { "tash_sqlite_cols", TYG_I64, 1, { TYG_I64 } },
+    { "tash_sqlite_get", TYG_PTR, 3, { TYG_I64, TYG_I64, TYG_I64 } },
+    { "tash_sqlite_get_int", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_I64 } },
+    { "tash_sqlite_is_null", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_I64 } },
+    { "tash_sqlite_free_result", TYG_VOID, 1, { TYG_I64 } },
+    { "tash_redis_connect", TYG_PTR, 2, { TYG_PTR, TYG_I64 } },
+    { "tash_redis_close", TYG_VOID, 1, { TYG_I64 } },
+    { "tash_redis_cmd", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_redis_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_redis_set", TYG_PTR, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
+    { "tash_redis_del", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_http_server_with_handler", TYG_I64, 1, { TYG_PTR } },
+    { "tash_http_bind_tcp", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
+    { "tash_http_run", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "tash_http_close", TYG_VOID, 1, { TYG_I64 } },
 };
+
+typedef struct StdFunctionDef {
+    const char *name;
+    const char *c_name;
+    const char *ret_type;
+    int nparams;
+    const char *param_types[6];
+} StdFunctionDef;
+
+static const StdFunctionDef STD_FUNCTIONS[] = {
+    { "Std::Json.parse", "tash_json_parse", "Result(Int,String)", 1, { "String" } },
+    { "Std::Json.stringify", "tash_json_stringify", "String", 1, { "Int" } },
+    { "Std::Json.kind", "tash_json_kind", "Int", 1, { "Int" } },
+    { "Std::Json.is_null", "tash_json_is_null", "Bool", 1, { "Int" } },
+    { "Std::Json.is_bool", "tash_json_is_bool", "Bool", 1, { "Int" } },
+    { "Std::Json.is_int", "tash_json_is_int", "Bool", 1, { "Int" } },
+    { "Std::Json.is_float", "tash_json_is_float", "Bool", 1, { "Int" } },
+    { "Std::Json.is_string", "tash_json_is_string", "Bool", 1, { "Int" } },
+    { "Std::Json.is_array", "tash_json_is_array", "Bool", 1, { "Int" } },
+    { "Std::Json.is_object", "tash_json_is_object", "Bool", 1, { "Int" } },
+    { "Std::Json.as_bool", "tash_json_as_bool", "Bool", 1, { "Int" } },
+    { "Std::Json.as_int", "tash_json_as_int", "Int", 1, { "Int" } },
+    { "Std::Json.as_float", "tash_json_as_float", "Float", 1, { "Int" } },
+    { "Std::Json.as_string", "tash_json_as_string", "String", 1, { "Int" } },
+    { "Std::Json.array_len", "tash_json_array_len", "Int", 1, { "Int" } },
+    { "Std::Json.array_get", "tash_json_array_get", "Int", 2, { "Int", "Int" } },
+    { "Std::Json.object_len", "tash_json_object_len", "Int", 1, { "Int" } },
+    { "Std::Json.object_key", "tash_json_object_key", "String", 2, { "Int", "Int" } },
+    { "Std::Json.object_value", "tash_json_object_value", "Int", 2, { "Int", "Int" } },
+    { "Std::Json.get", "tash_json_get", "Option(Int)", 2, { "Int", "String" } },
+    { "Std::Json.null", "tash_json_null", "Int", 0, { 0 } },
+    { "Std::Json.from_bool", "tash_json_from_bool", "Int", 1, { "Bool" } },
+    { "Std::Json.from_int", "tash_json_from_int", "Int", 1, { "Int" } },
+    { "Std::Json.from_float", "tash_json_from_float", "Int", 1, { "Float" } },
+    { "Std::Json.from_string", "tash_json_from_string", "Int", 1, { "String" } },
+    { "Std::Json.array_new", "tash_json_array_new", "Int", 0, { 0 } },
+    { "Std::Json.array_push", "tash_json_array_push", "Void", 2, { "Int", "Int" } },
+    { "Std::Json.object_new", "tash_json_object_new", "Int", 0, { 0 } },
+    { "Std::Json.object_set", "tash_json_object_set", "Void", 3, { "Int", "String", "Int" } },
+    { "Std::Json.escape", "tash_json_escape", "String", 1, { "String" } },
+    { "Std::Sqlite.open", "tash_sqlite_open", "Result(Int,String)", 1, { "String" } },
+    { "Std::Sqlite.close", "tash_sqlite_close", "Void", 1, { "Int" } },
+    { "Std::Sqlite.exec", "tash_sqlite_exec", "Result(Int,String)", 2, { "Int", "String" } },
+    { "Std::Sqlite.query", "tash_sqlite_query", "Result(Int,String)", 2, { "Int", "String" } },
+    { "Std::Sqlite.rows", "tash_sqlite_rows", "Int", 1, { "Int" } },
+    { "Std::Sqlite.cols", "tash_sqlite_cols", "Int", 1, { "Int" } },
+    { "Std::Sqlite.get", "tash_sqlite_get", "String", 3, { "Int", "Int", "Int" } },
+    { "Std::Sqlite.get_int", "tash_sqlite_get_int", "Int", 3, { "Int", "Int", "Int" } },
+    { "Std::Sqlite.is_null", "tash_sqlite_is_null", "Bool", 3, { "Int", "Int", "Int" } },
+    { "Std::Sqlite.free_result", "tash_sqlite_free_result", "Void", 1, { "Int" } },
+    { "Std::Redis.connect", "tash_redis_connect", "Result(Int,String)", 2, { "String", "Int" } },
+    { "Std::Redis.close", "tash_redis_close", "Void", 1, { "Int" } },
+    { "Std::Redis.cmd", "tash_redis_cmd", "Result(String,String)", 2, { "Int", "String" } },
+    { "Std::Redis.get", "tash_redis_get", "Result(String,String)", 2, { "Int", "String" } },
+    { "Std::Redis.set", "tash_redis_set", "Result(String,String)", 3, { "Int", "String", "String" } },
+    { "Std::Redis.del", "tash_redis_del", "Result(Int,String)", 2, { "Int", "String" } },
+    { "Std::Http.bind_tcp", "tash_http_bind_tcp", "String", 2, { "Int", "Int" } },
+    { "Std::Http.run", "tash_http_run", "Void", 2, { "Int", "Int" } },
+    { "Std::Http.close", "tash_http_close", "Void", 1, { "Int" } },
+};
+
+static const StdFunctionDef *find_std_function(const char *name) {
+    for (size_t i = 0; i < sizeof(STD_FUNCTIONS) / sizeof(STD_FUNCTIONS[0]); i++) {
+        if (strcmp(STD_FUNCTIONS[i].name, name) == 0) return &STD_FUNCTIONS[i];
+    }
+    return NULL;
+}
 
 static RuntimeFn *get_runtime(Compiler *c, const char *name) {
     for (int i = 0; i < c->runtime_count; i++) {
@@ -694,7 +828,7 @@ static RuntimeFn *get_runtime(Compiler *c, const char *name) {
     tyg_sym sym = tyg_symbol(c->m, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN | TYG_SYM_DECLARED);
     if (sym == TYG_NO_SYM) tinygen_die(c, "runtime symbol");
     const tyg_type *ret = def->ret == TYG_VOID ? c->void_type : c->scalar[def->ret];
-    const tyg_type *params[4];
+    const tyg_type *params[8];
     for (int i = 0; i < def->nparams; i++) params[i] = c->scalar[def->params[i]];
     tyg_sig *sig = tyg_sig_new(c->m, ret, params, def->nparams, 0);
     if (!sig) tinygen_die(c, "runtime signature");
@@ -853,6 +987,8 @@ static bool is_numeric(Type t) { return is_int(t) || is_float(t); }
 
 static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected);
 static CVal compile_expr_raw(Ctx *ctx, Expr *e);
+static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDecl *module,
+                          FuncKind kind, Subst *subst, Type ret, Type *params, int param_count, bool is_main);
 static void compile_stmt(Ctx *ctx, Stmt *s);
 static void compile_stmt_list(Ctx *ctx, StmtList *list);
 static tyg_val encode_payload(Ctx *ctx, CVal v);
@@ -1051,21 +1187,29 @@ static CVal compile_try(Ctx *ctx, Expr *e, Type *expected) {
 /* ------------------------------------------------------------------ */
 
 static tyg_val emit_string_constant(Ctx *ctx, const char *text, size_t len) {
-    tyg_val data_val;
-    if (len == 0) {
-        data_val = tyg_null(ctx->p);
-    } else {
-        tyg_sym sym = tyg_symbol_local(ctx->c->m, "tash_str", 0);
-        if (sym == TYG_NO_SYM) tinygen_die(ctx->c, "string symbol");
-        if (tyg_data(ctx->c->m, sym, TYG_SECTION_RODATA, text, (int64_t)len, 1) != 0) {
-            tinygen_die(ctx->c, "string data");
-        }
-        data_val = tyg_addr_of(ctx->p, tyg_at_sym(sym, 0));
+    tyg_sym data_sym = TYG_NO_SYM;
+    if (len > 0) {
+        data_sym = tyg_symbol_local(ctx->c->m, "tash_str_data", 0);
+        if (data_sym == TYG_NO_SYM) tinygen_die(ctx->c, "string data symbol");
+        char *data = xcalloc(len + 1, 1);
+        memcpy(data, text, len);
+        int rc = tyg_data(ctx->c->m, data_sym, TYG_SECTION_RODATA, data, (int64_t)len + 1, 1);
+        free(data);
+        if (rc != 0) tinygen_die(ctx->c, "string data");
     }
-    tyg_val args[2];
-    args[0] = data_val;
-    args[1] = iconst(ctx, TYG_I64, (int64_t)len);
-    return runtime_call(ctx, "tash_str_new", args, 2);
+    tyg_sym lit = tyg_symbol_local(ctx->c->m, "tash_str_lit", 0);
+    if (lit == TYG_NO_SYM) tinygen_die(ctx->c, "string literal symbol");
+    if (tyg_data_begin(ctx->c->m, lit, TYG_SECTION_DATA, 8) != 0) {
+        tinygen_die(ctx->c, "string literal data begin");
+    }
+    int64_t slen = (int64_t)len;
+    tyg_data_bytes(ctx->c->m, &slen, 8);
+    if (len > 0) tyg_data_ptr(ctx->c->m, data_sym, 0);
+    else tyg_data_zero(ctx->c->m, 8);
+    if (tyg_data_end(ctx->c->m) != 0) {
+        tinygen_die(ctx->c, "string literal data");
+    }
+    return tyg_addr_of(ctx->p, tyg_at_sym(lit, 0));
 }
 
 static tyg_val emit_to_string(Ctx *ctx, CVal v, int line) {
@@ -1091,6 +1235,23 @@ static tyg_val emit_to_string(Ctx *ctx, CVal v, int line) {
 }
 
 static CVal compile_string_lit(Ctx *ctx, Expr *e) {
+    int part_count = e->u.str_lit.count;
+    if (part_count == 3 || part_count == 4) {
+        tyg_val parts[4];
+        for (int i = 0; i < part_count; i++) {
+            StrLitPart *p = &e->u.str_lit.parts[i];
+            if (p->is_expr) {
+                CVal v = compile_expr(ctx, p->expr, NULL);
+                parts[i] = emit_to_string(ctx, v, e->line);
+            } else {
+                parts[i] = emit_string_constant(ctx, p->text, strlen(p->text));
+            }
+        }
+        tyg_val out = part_count == 3
+            ? runtime_call(ctx, "tash_str_concat3", parts, 3)
+            : runtime_call(ctx, "tash_str_concat4", parts, 4);
+        return cval(out, ty_string());
+    }
     CVal acc = { 0, ty_string() };
     bool have = false;
     for (int i = 0; i < e->u.str_lit.count; i++) {
@@ -1524,6 +1685,60 @@ static CVal compile_option_method(Ctx *ctx, CVal base, const char *name, int arg
     fatal_line(line, "unknown Option method '%s'", name);
 }
 
+static CVal compile_std_call(Ctx *ctx, const StdFunctionDef *def, Expr **args, int argc, int line) {
+    if (argc != def->nparams) {
+        fatal_line(line, "%s expects %d argument(s), got %d", def->name, def->nparams, argc);
+    }
+    Type ret = resolve_type(ctx->c, def->ret_type, NULL, line);
+    tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
+    for (int i = 0; i < argc; i++) {
+        Type pt = resolve_type(ctx->c, def->param_types[i], NULL, line);
+        CVal v = compile_expr(ctx, args[i], &pt);
+        vals[i] = v.val;
+    }
+    tyg_val call = runtime_call(ctx, def->c_name, vals, argc);
+    free(vals);
+    if (ret.kind == TY_VOID) return cval(0, ret);
+    return cval(call, ret);
+}
+
+static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **args, int argc, int line) {
+    if (strcmp(name, "length") == 0 || strcmp(name, "size") == 0) {
+        if (argc != 0) fatal_line(line, "String#%s takes no arguments", name);
+        tyg_val a[1] = { base.val };
+        return cval(runtime_call(ctx, "tash_str_len", a, 1), ty_int64());
+    }
+    if (strcmp(name, "byte_at") == 0) {
+        if (argc != 1) fatal_line(line, "String#byte_at expects 1 argument");
+        CVal idx = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64" });
+        tyg_val a[2] = { base.val, idx.val };
+        return cval(runtime_call(ctx, "tash_sm_byte_at", a, 2), ty_int64());
+    }
+    if (strcmp(name, "substring") == 0) {
+        if (argc != 2) fatal_line(line, "String#substring expects 2 arguments");
+        CVal start = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64" });
+        CVal len = compile_expr(ctx, args[1], &(Type){ TY_INT64, "Int64" });
+        tyg_val a[3] = { base.val, start.val, len.val };
+        return cval(runtime_call(ctx, "tash_sm_substring", a, 3), ty_string());
+    }
+    if (strcmp(name, "contains") == 0 || strcmp(name, "starts_with") == 0 || strcmp(name, "ends_with") == 0) {
+        if (argc != 1) fatal_line(line, "String#%s expects 1 String argument", name);
+        CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
+        const char *rt = strcmp(name, "contains") == 0 ? "tash_sm_contains" :
+                         strcmp(name, "starts_with") == 0 ? "tash_sm_starts_with" : "tash_sm_ends_with";
+        tyg_val a[2] = { base.val, needle.val };
+        return cval(runtime_call(ctx, rt, a, 2), ty_bool());
+    }
+    if (strcmp(name, "index_of") == 0) {
+        if (argc != 1) fatal_line(line, "String#index_of expects 1 String argument");
+        CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
+        tyg_val a[2] = { base.val, needle.val };
+        return cval(runtime_call(ctx, "tash_sm_index_of", a, 2), ty_int64());
+    }
+    fatal_line(line, "String has no method '%s'", name);
+    return cval(0, ty_void());
+}
+
 static CVal compile_member(Ctx *ctx, Expr *e) {
     Expr *obj = e->u.member.obj;
     const char *name = e->u.member.name;
@@ -1531,6 +1746,13 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     int argc = e->u.member.argc;
 
     if (obj->kind == EX_IDENT && ctx_find_var(ctx, obj->u.ident.name) == NULL) {
+        char *full = xasprintf("%s.%s", obj->u.ident.name, name);
+        const StdFunctionDef *sd = find_std_function(full);
+        free(full);
+        if (sd != NULL) {
+            if (!e->u.member.parens) fatal_line(e->line, "%s must be called with parentheses", sd->name);
+            return compile_std_call(ctx, sd, args, argc, e->line);
+        }
         const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;
         ModuleDecl *m = find_module_scoped(ctx->c->prog, scope, obj->u.ident.name);
         if (m != NULL) {
@@ -1541,6 +1763,9 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     }
 
     CVal base = compile_expr_raw(ctx, obj);
+    if (base.type.kind == TY_STRING) {
+        return compile_string_method(ctx, base, name, args, argc, e->line);
+    }
     if (base.type.kind == TY_RESULT) {
         return compile_result_method(ctx, base, name, argc, e->line);
     }
@@ -1560,6 +1785,53 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     }
     if (fi >= 0) fatal_line(e->line, "field '%s.%s' is not callable", m->name, name);
     return call_instance_method(ctx, m, base.val, name, args, argc, e->line);
+}
+
+static CVal compile_block_expr(Ctx *ctx, Expr *e) {
+    if (strcmp(e->u.block_call.method, "new") != 0) {
+        fatal_line(e->line, "unsupported 'do' block on '%s' (use Std::Http::Server.new do |context| ... end)",
+                   e->u.block_call.method);
+    }
+    if (e->u.block_call.recv->kind != EX_IDENT) {
+        fatal_line(e->line, "Server.new block requires the Std::Http::Server receiver");
+    }
+    const char *modname = e->u.block_call.recv->u.ident.name;
+    ModuleDecl *m = program_find_module(ctx->c->prog, modname);
+    if (m == NULL || strcmp(m->name, "Std::Http::Server") != 0) {
+        fatal_line(e->line, "block constructor is only supported for Std::Http::Server");
+    }
+    if (e->u.block_call.argc != 0) {
+        fatal_line(e->line, "Std::Http::Server.new with a handler block takes no arguments");
+    }
+    if (e->u.block_call.param_count != 1) {
+        fatal_line(e->line, "HTTP handler block expects one parameter: |context|");
+    }
+    resolve_module(ctx->c, m);
+    char *key = xasprintf("tash_http_context_handler_%d", ctx->c->anon_counter++);
+    DefDecl *h = xcalloc(1, sizeof(DefDecl));
+    h->name = key;
+    h->line = e->line;
+    h->return_type = NULL;
+    h->param_count = 1;
+    h->params = xcalloc(1, sizeof(Param));
+    h->params[0].name = e->u.block_call.params[0];
+    h->params[0].type_name = "Std::Http::Context";
+    h->body = e->u.block_call.body;
+    Type ptype = resolve_type(ctx->c, "Std::Http::Context", NULL, e->line);
+    FuncSpec *spec = new_spec(ctx->c, key, h, NULL, FK_FUNCTION, NULL, ty_void(), &ptype, 1, false);
+    if (tyg_symbol_prototype(ctx->c->m, spec->sym, spec->sig) != 0) {
+        tinygen_die(ctx->c, "context handler prototype");
+    }
+    tyg_val fnptr = tyg_addr_of(ctx->p, tyg_at_sym(spec->sym, 0));
+    tyg_val hargs[1] = { fnptr };
+    tyg_val handle = runtime_call(ctx, "tash_http_server_with_handler", hargs, 1);
+    tyg_val size_v = iconst(ctx, TYG_I64, m->struct_size);
+    tyg_val alloc_args[1] = { size_v };
+    tyg_val ptr = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+    int fi = field_index(m, "handle");
+    if (fi < 0) fatal_line(e->line, "module '%s' has no handle field", m->name);
+    store_field_to_ptr(ctx, ptr, m, fi, cval(handle, ty_int64()));
+    return cval(ptr, ty_module(m->name));
 }
 
 static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
@@ -1613,6 +1885,8 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
                                       e->u.case_expr.has_else, NULL, e->line);
         case EX_TRY:
             return compile_try(ctx, e, NULL);
+        case EX_BLOCK_CALL:
+            return compile_block_expr(ctx, e);
     }
     fatal_line(e->line, "internal: unhandled expression");
 }

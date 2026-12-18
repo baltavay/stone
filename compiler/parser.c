@@ -312,6 +312,9 @@ static Expr *parse_string_token(Parser *p, Token *t) {
     return e;
 }
 
+static void parse_do_block_tail(Parser *p, char ***out_params, int *out_count, StmtList *out_body);
+static bool is_iter_method_name(const char *name);
+
 static Expr *parse_primary(Parser *p) {
     Token *t = cur(p);
     switch (t->kind) {
@@ -391,12 +394,32 @@ static Expr *parse_postfix(Parser *p) {
         if (cur(p)->kind == TK_LPAREN) {
             parse_args_into(p, &m->u.member.args, &m->u.member.argc);
             m->u.member.parens = true;
+        } else if (cur(p)->line == name->line &&
+                   (cur(p)->kind == TK_STRING || cur(p)->kind == TK_INT ||
+                    cur(p)->kind == TK_FLOAT || cur(p)->kind == TK_AT ||
+                    cur(p)->kind == TK_LPAREN)) {
+            m->u.member.args = xcalloc(1, sizeof(Expr *));
+            m->u.member.args[0] = parse_expression(p);
+            m->u.member.argc = 1;
+            m->u.member.parens = true;
         } else {
             m->u.member.args = NULL;
             m->u.member.argc = 0;
             m->u.member.parens = false;
         }
         e = m;
+        if (e->kind == EX_MEMBER && is_kw(p, "do", 0) &&
+            !is_iter_method_name(e->u.member.name)) {
+            Expr *b = new_expr(EX_BLOCK_CALL, e->line);
+            parse_do_block_tail(p, &b->u.block_call.params, &b->u.block_call.param_count,
+                                &b->u.block_call.body);
+            b->u.block_call.recv = e->u.member.obj;
+            b->u.block_call.method = e->u.member.name;
+            b->u.block_call.args = e->u.member.args;
+            b->u.block_call.argc = e->u.member.argc;
+            e = b;
+            break;
+        }
     }
     return e;
 }
@@ -410,6 +433,41 @@ static Expr *parse_unary(Parser *p) {
         return e;
     }
     return parse_postfix(p);
+}
+
+static bool is_iter_method_name(const char *name) {
+    return strcmp(name, "times") == 0 || strcmp(name, "upto") == 0 ||
+           strcmp(name, "downto") == 0 || strcmp(name, "step") == 0;
+}
+
+static void parse_do_block_tail(Parser *p, char ***out_params, int *out_count, StmtList *out_body) {
+    expect_kw(p, "do");
+    char **params = NULL;
+    int param_count = 0;
+    int param_cap = 0;
+    if (cur(p)->kind == TK_PIPE) {
+        advance(p);
+        for (;;) {
+            char *name = expect(p, TK_IDENT, "block parameter")->text;
+            if (param_count == param_cap) {
+                param_cap = param_cap ? param_cap * 2 : 2;
+                params = xrealloc(params, sizeof(char *) * (size_t)param_cap);
+            }
+            params[param_count++] = name;
+            if (cur(p)->kind == TK_COMMA) {
+                advance(p);
+                continue;
+            }
+            break;
+        }
+        expect(p, TK_PIPE, "'|' after block parameters");
+    }
+    skip_newlines(p);
+    const char *stops[] = {"end"};
+    *out_body = parse_block(p, stops, 1);
+    expect_kw(p, "end");
+    *out_params = params;
+    *out_count = param_count;
 }
 
 static int precedence(TokenKind k) {
@@ -801,36 +859,23 @@ static Stmt *parse_assign_or_expr(Parser *p) {
     }
     Expr *lhs = parse_expression(p);
     if (is_kw(p, "do", 0)) {
-        bool is_iter = false;
-        if (lhs->kind == EX_MEMBER) {
-            const char *m = lhs->u.member.name;
-            if (strcmp(m, "times") == 0 || strcmp(m, "upto") == 0 ||
-                strcmp(m, "downto") == 0 || strcmp(m, "step") == 0) {
-                is_iter = true;
-            }
+        if (lhs->kind != EX_MEMBER || !is_iter_method_name(lhs->u.member.name)) {
+            perr(p, "unsupported 'do' block");
         }
-        if (is_iter) {
-            advance(p); /* do */
-            char *var = NULL;
-            if (cur(p)->kind == TK_PIPE) {
-                advance(p);
-                var = expect(p, TK_IDENT, "block parameter")->text;
-                expect(p, TK_PIPE, "'|' after block parameter");
-            }
-            skip_newlines(p);
-            const char *stops[] = {"end"};
-            StmtList body = parse_block(p, stops, 1);
-            expect_kw(p, "end");
-            Stmt *s = new_stmt(ST_ITER, line);
-            s->u.iter_stmt.recv = lhs->u.member.obj;
-            s->u.iter_stmt.method = lhs->u.member.name;
-            s->u.iter_stmt.args = lhs->u.member.args;
-            s->u.iter_stmt.argc = lhs->u.member.argc;
-            s->u.iter_stmt.var = var;
-            s->u.iter_stmt.body = body;
-            return s;
-        }
-        perr(p, "unsupported 'do' block (supported iteration loops: .times, .upto, .downto, .step)");
+        char **params = NULL;
+        int param_count = 0;
+        StmtList body;
+        parse_do_block_tail(p, &params, &param_count, &body);
+        if (param_count > 1) perr(p, "iteration block accepts at most one parameter");
+        Stmt *s = new_stmt(ST_ITER, line);
+        s->u.iter_stmt.recv = lhs->u.member.obj;
+        s->u.iter_stmt.method = lhs->u.member.name;
+        s->u.iter_stmt.args = lhs->u.member.args;
+        s->u.iter_stmt.argc = lhs->u.member.argc;
+        s->u.iter_stmt.var = param_count == 1 ? params[0] : NULL;
+        s->u.iter_stmt.body = body;
+        free(params);
+        return s;
     }
     const char *op = NULL;
     switch (cur(p)->kind) {

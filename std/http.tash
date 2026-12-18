@@ -1,0 +1,47 @@
+# Std::Http: runtime epoll HTTP/1.1 server with a Crystal-like context handler.
+#
+#   server = Std::Http::Server.new do |context|
+#     context.response.content_type = "text/plain"
+#     context.response.print "Hello world, got #{context.request.path}!"
+#   end
+#   address = server.bind_tcp(8080)
+#   puts "Listening on http://#{address}"
+#   server.listen
+
+module Std::Http::Request
+  method : String
+  path : String
+  query : String
+  body : String
+end
+
+module Std::Http::Response
+  status : Int
+  content_type : String
+  body : String
+
+  def print(text : String)
+    @body = @body + text
+  end
+end
+
+module Std::Http::Context
+  request : Std::Http::Request
+  response : Std::Http::Response
+end
+
+module Std::Http::Server
+  handle : Int
+
+  def bind_tcp(port : Int) : String
+    Std::Http.bind_tcp(@handle, port)
+  end
+
+  def run(max_requests : Int)
+    Std::Http.run(@handle, max_requests)
+  end
+
+  def listen
+    Std::Http.run(@handle, 0)
+  end
+end

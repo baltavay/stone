@@ -27,7 +27,6 @@
 (parameter name: (identifier) @variable.parameter)
 (field_decl name: (identifier) @property)
 (member_expression property: (identifier) @property)
-(iterate_stmt method: (identifier) @function.method)
 
 [
   "=" "+=" "-=" "*=" "/=" "%="

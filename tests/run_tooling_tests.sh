@@ -104,6 +104,8 @@ fi
 if command -v tree-sitter >/dev/null 2>&1; then
     if (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter parse ../../tests/cases/namespaces.tash >"$TMP/ts.parse" 2>/dev/null) && \
        grep -q '(module_def' "$TMP/ts.parse" && \
+       (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter parse ../../examples/hello_web.tash >"$TMP/ts.hello.parse" 2>/dev/null) && \
+       ! grep -qE 'ERROR|MISSING' "$TMP/ts.hello.parse" && \
        (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter highlight --html -p . ../../tests/cases/namespaces.tash >/dev/null 2>"$TMP/ts.hl.err"); then
         pass_test "tree-sitter-parse-and-highlight"
     else

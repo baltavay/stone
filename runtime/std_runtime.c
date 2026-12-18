@@ -1,0 +1,1745 @@
+#define _GNU_SOURCE
+#ifndef GC_THREADS
+#define GC_THREADS
+#endif
+#include "runtime.h"
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <gc.h>
+#include <inttypes.h>
+#include <math.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
+#include <signal.h>
+#include <sqlite3.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/epoll.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+/* ================================================================== */
+/* Common helpers                                                     */
+/* ================================================================== */
+
+static const char *str_data(void *s) {
+    return s != NULL ? tash_str_data(s) : "";
+}
+
+static int64_t str_len(void *s) {
+    return s != NULL ? tash_str_len(s) : 0;
+}
+
+static void std_panicf(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0) n = 0;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
+    tash_panic(tash_str_new(buf, n));
+    abort();
+}
+
+static void *res_ok_int(int64_t value) {
+    return tash_result_new(0, value);
+}
+
+static void *res_err_str(void *str) {
+    return tash_result_new(1, (int64_t)(intptr_t)str);
+}
+
+static void *res_err_c(const char *msg) {
+    return res_err_str(tash_str_new(msg, (int64_t)strlen(msg)));
+}
+
+static void *res_ok_str(void *str) {
+    return tash_result_new(0, (int64_t)(intptr_t)str);
+}
+
+/* ================================================================== */
+/* JSON                                                               */
+/* ================================================================== */
+
+enum {
+    JSON_NULL = 0,
+    JSON_BOOL = 1,
+    JSON_INT = 2,
+    JSON_FLOAT = 3,
+    JSON_STRING = 4,
+    JSON_ARRAY = 5,
+    JSON_OBJECT = 6,
+};
+
+typedef struct JsonNode {
+    int kind;
+    int64_t ival;
+    double fval;
+    int bval;
+    void *sval; /* TashString* */
+    int count;
+    int cap;
+    struct JsonNode **items;
+    void **keys; /* TashString* for objects */
+} JsonNode;
+
+static JsonNode *json_node(int kind) {
+    JsonNode *n = (JsonNode *)GC_MALLOC(sizeof(JsonNode));
+    if (n == NULL) std_panicf("Std::Json: out of memory");
+    n->kind = kind;
+    return n;
+}
+
+static JsonNode *json_from_handle(int64_t h) {
+    if (h == 0) std_panicf("Std::Json: null handle");
+    return (JsonNode *)(intptr_t)h;
+}
+
+static int64_t json_to_handle(JsonNode *n) {
+    return (int64_t)(intptr_t)n;
+}
+
+typedef struct {
+    const char *data;
+    int64_t len;
+    int64_t pos;
+    int depth;
+    char err[256];
+} JsonParser;
+
+static void jp_error(JsonParser *p, const char *msg) {
+    if (p->err[0] == '\0') {
+        snprintf(p->err, sizeof(p->err), "JSON error at byte %" PRId64 ": %s", p->pos, msg);
+    }
+}
+
+static void jp_skip_ws(JsonParser *p) {
+    while (p->pos < p->len) {
+        char c = p->data[p->pos];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') p->pos++;
+        else break;
+    }
+}
+
+static JsonNode *jp_value(JsonParser *p);
+
+static void utf8_append(char *buf, size_t *len, uint32_t cp) {
+    if (cp <= 0x7F) {
+        buf[(*len)++] = (char)cp;
+    } else if (cp <= 0x7FF) {
+        buf[(*len)++] = (char)(0xC0 | (cp >> 6));
+        buf[(*len)++] = (char)(0x80 | (cp & 0x3F));
+    } else if (cp <= 0xFFFF) {
+        buf[(*len)++] = (char)(0xE0 | (cp >> 12));
+        buf[(*len)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[(*len)++] = (char)(0x80 | (cp & 0x3F));
+    } else {
+        buf[(*len)++] = (char)(0xF0 | (cp >> 18));
+        buf[(*len)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+        buf[(*len)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        buf[(*len)++] = (char)(0x80 | (cp & 0x3F));
+    }
+}
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void *jp_string(JsonParser *p) {
+    if (p->pos >= p->len || p->data[p->pos] != '"') {
+        jp_error(p, "expected string");
+        return NULL;
+    }
+    p->pos++;
+    size_t cap = 32;
+    size_t len = 0;
+    char *buf = malloc(cap);
+    if (buf == NULL) std_panicf("Std::Json: out of memory");
+    while (p->pos < p->len) {
+        unsigned char c = (unsigned char)p->data[p->pos++];
+        if (c == '"') {
+            void *s = tash_str_new(buf, (int64_t)len);
+            free(buf);
+            return s;
+        }
+        if (c < 0x20) {
+            free(buf);
+            jp_error(p, "unescaped control character in string");
+            return NULL;
+        }
+        if (len + 8 >= cap) {
+            cap *= 2;
+            buf = realloc(buf, cap);
+            if (buf == NULL) abort();
+        }
+        if (c != '\\') {
+            buf[len++] = (char)c;
+            continue;
+        }
+        if (p->pos >= p->len) {
+            free(buf);
+            jp_error(p, "unterminated escape sequence");
+            return NULL;
+        }
+        char esc = p->data[p->pos++];
+        switch (esc) {
+            case '"': buf[len++] = '"'; break;
+            case '\\': buf[len++] = '\\'; break;
+            case '/': buf[len++] = '/'; break;
+            case 'b': buf[len++] = '\b'; break;
+            case 'f': buf[len++] = '\f'; break;
+            case 'n': buf[len++] = '\n'; break;
+            case 'r': buf[len++] = '\r'; break;
+            case 't': buf[len++] = '\t'; break;
+            case 'u': {
+                if (p->pos + 4 > p->len) {
+                    free(buf);
+                    jp_error(p, "short unicode escape");
+                    return NULL;
+                }
+                uint32_t cp = 0;
+                for (int i = 0; i < 4; i++) {
+                    int d = hex_digit(p->data[p->pos + i]);
+                    if (d < 0) {
+                        free(buf);
+                        jp_error(p, "invalid unicode escape");
+                        return NULL;
+                    }
+                    cp = (cp << 4) | (uint32_t)d;
+                }
+                p->pos += 4;
+                if (cp >= 0xD800 && cp <= 0xDBFF && p->pos + 6 <= p->len &&
+                    p->data[p->pos] == '\\' && p->data[p->pos + 1] == 'u') {
+                    uint32_t lo = 0;
+                    int ok = 1;
+                    for (int i = 0; i < 4; i++) {
+                        int d = hex_digit(p->data[p->pos + 2 + i]);
+                        if (d < 0) { ok = 0; break; }
+                        lo = (lo << 4) | (uint32_t)d;
+                    }
+                    if (ok && lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        p->pos += 6;
+                    }
+                }
+                utf8_append(buf, &len, cp);
+                break;
+            }
+            default:
+                free(buf);
+                jp_error(p, "invalid escape sequence");
+                return NULL;
+        }
+    }
+    free(buf);
+    jp_error(p, "unterminated string");
+    return NULL;
+}
+
+static JsonNode *jp_number(JsonParser *p) {
+    int64_t start = p->pos;
+    int is_float = 0;
+    if (p->pos < p->len && p->data[p->pos] == '-') p->pos++;
+    if (p->pos >= p->len || !isdigit((unsigned char)p->data[p->pos])) {
+        jp_error(p, "invalid number");
+        return NULL;
+    }
+    if (p->data[p->pos] == '0') {
+        p->pos++;
+    } else {
+        while (p->pos < p->len && isdigit((unsigned char)p->data[p->pos])) p->pos++;
+    }
+    if (p->pos < p->len && p->data[p->pos] == '.') {
+        is_float = 1;
+        p->pos++;
+        if (p->pos >= p->len || !isdigit((unsigned char)p->data[p->pos])) {
+            jp_error(p, "invalid fraction");
+            return NULL;
+        }
+        while (p->pos < p->len && isdigit((unsigned char)p->data[p->pos])) p->pos++;
+    }
+    if (p->pos < p->len && (p->data[p->pos] == 'e' || p->data[p->pos] == 'E')) {
+        is_float = 1;
+        p->pos++;
+        if (p->pos < p->len && (p->data[p->pos] == '+' || p->data[p->pos] == '-')) p->pos++;
+        if (p->pos >= p->len || !isdigit((unsigned char)p->data[p->pos])) {
+            jp_error(p, "invalid exponent");
+            return NULL;
+        }
+        while (p->pos < p->len && isdigit((unsigned char)p->data[p->pos])) p->pos++;
+    }
+    int64_t nlen = p->pos - start;
+    if (!is_float) {
+        char stackbuf[64];
+        char *tmp = nlen < (int64_t)sizeof(stackbuf) ? stackbuf : malloc((size_t)nlen + 1);
+        if (tmp == NULL) abort();
+        memcpy(tmp, p->data + start, (size_t)nlen);
+        tmp[nlen] = '\0';
+        errno = 0;
+        char *end = NULL;
+        long long iv = strtoll(tmp, &end, 10);
+        int overflow = (errno == ERANGE || end != tmp + nlen);
+        if (tmp != stackbuf) free(tmp);
+        if (!overflow) {
+            JsonNode *n = json_node(JSON_INT);
+            n->ival = (int64_t)iv;
+            return n;
+        }
+    }
+    char *tmp = malloc((size_t)nlen + 1);
+    if (tmp == NULL) abort();
+    memcpy(tmp, p->data + start, (size_t)nlen);
+    tmp[nlen] = '\0';
+    double fv = strtod(tmp, NULL);
+    free(tmp);
+    JsonNode *n = json_node(JSON_FLOAT);
+    n->fval = fv;
+    return n;
+}
+
+static int json_array_grow(JsonNode *n) {
+    if (n->count < n->cap) return 1;
+    int newcap = n->cap ? n->cap * 2 : 4;
+    JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
+    if (items == NULL) return 0;
+    n->items = items;
+    n->cap = newcap;
+    return 1;
+}
+
+static int json_object_grow(JsonNode *n) {
+    if (n->count < n->cap) return 1;
+    int newcap = n->cap ? n->cap * 2 : 4;
+    JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
+    if (items == NULL) return 0;
+    void **keys = GC_REALLOC(n->keys, sizeof(void *) * (size_t)newcap);
+    if (keys == NULL) return 0;
+    n->items = items;
+    n->keys = keys;
+    n->cap = newcap;
+    return 1;
+}
+
+static JsonNode *jp_array(JsonParser *p) {
+    p->pos++;
+    JsonNode *n = json_node(JSON_ARRAY);
+    jp_skip_ws(p);
+    if (p->pos < p->len && p->data[p->pos] == ']') {
+        p->pos++;
+        return n;
+    }
+    for (;;) {
+        jp_skip_ws(p);
+        JsonNode *item = jp_value(p);
+        if (item == NULL) return NULL;
+        if (!json_array_grow(n)) {
+            jp_error(p, "out of memory");
+            return NULL;
+        }
+        n->items[n->count++] = item;
+        jp_skip_ws(p);
+        if (p->pos >= p->len) {
+            jp_error(p, "unterminated array");
+            return NULL;
+        }
+        char c = p->data[p->pos++];
+        if (c == ']') return n;
+        if (c != ',') {
+            p->pos--;
+            jp_error(p, "expected ',' or ']' in array");
+            return NULL;
+        }
+    }
+}
+
+static JsonNode *jp_object(JsonParser *p) {
+    p->pos++;
+    JsonNode *n = json_node(JSON_OBJECT);
+    jp_skip_ws(p);
+    if (p->pos < p->len && p->data[p->pos] == '}') {
+        p->pos++;
+        return n;
+    }
+    for (;;) {
+        jp_skip_ws(p);
+        void *key = jp_string(p);
+        if (key == NULL) return NULL;
+        jp_skip_ws(p);
+        if (p->pos >= p->len || p->data[p->pos] != ':') {
+            jp_error(p, "expected ':' after object key");
+            return NULL;
+        }
+        p->pos++;
+        jp_skip_ws(p);
+        JsonNode *item = jp_value(p);
+        if (item == NULL) return NULL;
+        if (!json_object_grow(n)) {
+            jp_error(p, "out of memory");
+            return NULL;
+        }
+        n->keys[n->count] = key;
+        n->items[n->count] = item;
+        n->count++;
+        jp_skip_ws(p);
+        if (p->pos >= p->len) {
+            jp_error(p, "unterminated object");
+            return NULL;
+        }
+        char c = p->data[p->pos++];
+        if (c == '}') return n;
+        if (c != ',') {
+            p->pos--;
+            jp_error(p, "expected ',' or '}' in object");
+            return NULL;
+        }
+    }
+}
+
+static JsonNode *jp_value(JsonParser *p) {
+    jp_skip_ws(p);
+    if (p->depth > 512) {
+        jp_error(p, "nesting too deep");
+        return NULL;
+    }
+    if (p->pos >= p->len) {
+        jp_error(p, "unexpected end of input");
+        return NULL;
+    }
+    char c = p->data[p->pos];
+    if (c == '"') {
+        void *s = jp_string(p);
+        if (s == NULL) return NULL;
+        JsonNode *n = json_node(JSON_STRING);
+        n->sval = s;
+        return n;
+    }
+    if (c == '-' || isdigit((unsigned char)c)) return jp_number(p);
+    if (c == '[') {
+        p->depth++;
+        JsonNode *n = jp_array(p);
+        p->depth--;
+        return n;
+    }
+    if (c == '{') {
+        p->depth++;
+        JsonNode *n = jp_object(p);
+        p->depth--;
+        return n;
+    }
+    if (p->pos + 4 <= p->len && memcmp(p->data + p->pos, "true", 4) == 0) {
+        p->pos += 4;
+        JsonNode *n = json_node(JSON_BOOL);
+        n->bval = 1;
+        return n;
+    }
+    if (p->pos + 5 <= p->len && memcmp(p->data + p->pos, "false", 5) == 0) {
+        p->pos += 5;
+        JsonNode *n = json_node(JSON_BOOL);
+        n->bval = 0;
+        return n;
+    }
+    if (p->pos + 4 <= p->len && memcmp(p->data + p->pos, "null", 4) == 0) {
+        p->pos += 4;
+        return json_node(JSON_NULL);
+    }
+    jp_error(p, "unexpected character");
+    return NULL;
+}
+
+void *tash_json_parse(void *s) {
+    JsonParser p;
+    memset(&p, 0, sizeof(p));
+    p.data = str_data(s);
+    p.len = str_len(s);
+    JsonNode *n = jp_value(&p);
+    if (n != NULL) {
+        jp_skip_ws(&p);
+        if (p.pos != p.len) {
+            jp_error(&p, "trailing characters");
+            n = NULL;
+        }
+    }
+    if (n == NULL) {
+        return res_err_c(p.err[0] ? p.err : "invalid JSON");
+    }
+    return res_ok_int(json_to_handle(n));
+}
+
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} JsonBuf;
+
+static void jb_write(JsonBuf *b, const char *s, size_t n) {
+    if (b->len + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 64;
+        while (cap < b->len + n + 1) cap *= 2;
+        b->data = realloc(b->data, cap);
+        if (b->data == NULL) abort();
+        b->cap = cap;
+    }
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void jb_putc(JsonBuf *b, char c) {
+    jb_write(b, &c, 1);
+}
+
+static void jb_puts(JsonBuf *b, const char *s) {
+    jb_write(b, s, strlen(s));
+}
+
+static void jb_string(JsonBuf *b, void *str) {
+    const char *s = str_data(str);
+    int64_t len = str_len(str);
+    jb_putc(b, '"');
+    for (int64_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        switch (c) {
+            case '"': jb_puts(b, "\\\""); break;
+            case '\\': jb_puts(b, "\\\\"); break;
+            case '\b': jb_puts(b, "\\b"); break;
+            case '\f': jb_puts(b, "\\f"); break;
+            case '\n': jb_puts(b, "\\n"); break;
+            case '\r': jb_puts(b, "\\r"); break;
+            case '\t': jb_puts(b, "\\t"); break;
+            default:
+                if (c < 0x20) {
+                    char tmp[8];
+                    snprintf(tmp, sizeof(tmp), "\\u%04x", c);
+                    jb_puts(b, tmp);
+                } else {
+                    jb_putc(b, (char)c);
+                }
+        }
+    }
+    jb_putc(b, '"');
+}
+
+static void json_write_value(JsonBuf *b, JsonNode *n, int depth) {
+    if (depth > 512) std_panicf("Std::Json: nesting too deep");
+    switch (n->kind) {
+        case JSON_NULL: jb_puts(b, "null"); break;
+        case JSON_BOOL: jb_puts(b, n->bval ? "true" : "false"); break;
+        case JSON_INT: {
+            char tmp[32];
+            snprintf(tmp, sizeof(tmp), "%" PRId64, n->ival);
+            jb_puts(b, tmp);
+            break;
+        }
+        case JSON_FLOAT: {
+            char tmp[64];
+            if (n->fval != n->fval || n->fval == (double)INFINITY || n->fval == -(double)INFINITY) {
+                jb_puts(b, "null");
+            } else {
+                snprintf(tmp, sizeof(tmp), "%.17g", n->fval);
+                jb_puts(b, tmp);
+            }
+            break;
+        }
+        case JSON_STRING:
+            jb_string(b, n->sval);
+            break;
+        case JSON_ARRAY:
+            jb_putc(b, '[');
+            for (int i = 0; i < n->count; i++) {
+                if (i > 0) jb_putc(b, ',');
+                json_write_value(b, n->items[i], depth + 1);
+            }
+            jb_putc(b, ']');
+            break;
+        case JSON_OBJECT:
+            jb_putc(b, '{');
+            for (int i = 0; i < n->count; i++) {
+                if (i > 0) jb_putc(b, ',');
+                jb_string(b, n->keys[i]);
+                jb_putc(b, ':');
+                json_write_value(b, n->items[i], depth + 1);
+            }
+            jb_putc(b, '}');
+            break;
+        default:
+            std_panicf("Std::Json: invalid node kind");
+    }
+}
+
+void *tash_json_stringify(int64_t value) {
+    JsonNode *n = json_from_handle(value);
+    JsonBuf b;
+    memset(&b, 0, sizeof(b));
+    json_write_value(&b, n, 0);
+    void *s = tash_str_new(b.data, (int64_t)b.len);
+    free(b.data);
+    return s;
+}
+
+int64_t tash_json_kind(int64_t value) {
+    return json_from_handle(value)->kind;
+}
+
+static int8_t json_is_kind(int64_t value, int kind) {
+    JsonNode *n = json_from_handle(value);
+    return n->kind == kind ? 1 : 0;
+}
+
+int8_t tash_json_is_null(int64_t value) { return json_is_kind(value, JSON_NULL); }
+int8_t tash_json_is_bool(int64_t value) { return json_is_kind(value, JSON_BOOL); }
+int8_t tash_json_is_int(int64_t value) { return json_is_kind(value, JSON_INT); }
+int8_t tash_json_is_float(int64_t value) { return json_is_kind(value, JSON_FLOAT); }
+int8_t tash_json_is_string(int64_t value) { return json_is_kind(value, JSON_STRING); }
+int8_t tash_json_is_array(int64_t value) { return json_is_kind(value, JSON_ARRAY); }
+int8_t tash_json_is_object(int64_t value) { return json_is_kind(value, JSON_OBJECT); }
+
+int8_t tash_json_as_bool(int64_t value) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_BOOL) std_panicf("Std::Json.as_bool: value is not a bool");
+    return (int8_t)n->bval;
+}
+
+int64_t tash_json_as_int(int64_t value) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_INT) std_panicf("Std::Json.as_int: value is not an integer");
+    return n->ival;
+}
+
+double tash_json_as_float(int64_t value) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind == JSON_FLOAT) return n->fval;
+    if (n->kind == JSON_INT) return (double)n->ival;
+    std_panicf("Std::Json.as_float: value is not a number");
+    return 0.0;
+}
+
+void *tash_json_as_string(int64_t value) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_STRING || n->sval == NULL) std_panicf("Std::Json.as_string: value is not a string");
+    return n->sval;
+}
+
+int64_t tash_json_array_len(int64_t value) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_ARRAY) std_panicf("Std::Json.array_len: value is not an array");
+    return n->count;
+}
+
+int64_t tash_json_array_get(int64_t value, int64_t index) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_ARRAY) std_panicf("Std::Json.array_get: value is not an array");
+    if (index < 0 || index >= n->count) std_panicf("Std::Json.array_get: index out of bounds");
+    return json_to_handle(n->items[index]);
+}
+
+int64_t tash_json_object_len(int64_t value) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_len: value is not an object");
+    return n->count;
+}
+
+void *tash_json_object_key(int64_t value, int64_t index) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_key: value is not an object");
+    if (index < 0 || index >= n->count) std_panicf("Std::Json.object_key: index out of bounds");
+    return n->keys[index];
+}
+
+int64_t tash_json_object_value(int64_t value, int64_t index) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_value: value is not an object");
+    if (index < 0 || index >= n->count) std_panicf("Std::Json.object_value: index out of bounds");
+    return json_to_handle(n->items[index]);
+}
+
+void *tash_json_get(int64_t value, void *key) {
+    JsonNode *n = json_from_handle(value);
+    if (n->kind != JSON_OBJECT) std_panicf("Std::Json.get: value is not an object");
+    for (int i = 0; i < n->count; i++) {
+        if (tash_str_eq(n->keys[i], key)) {
+            return tash_result_new(0, json_to_handle(n->items[i]));
+        }
+    }
+    return tash_result_new(1, 0);
+}
+
+int64_t tash_json_null(void) { return json_to_handle(json_node(JSON_NULL)); }
+
+int64_t tash_json_from_bool(int8_t value) {
+    JsonNode *n = json_node(JSON_BOOL);
+    n->bval = value != 0;
+    return json_to_handle(n);
+}
+
+int64_t tash_json_from_int(int64_t value) {
+    JsonNode *n = json_node(JSON_INT);
+    n->ival = value;
+    return json_to_handle(n);
+}
+
+int64_t tash_json_from_float(double value) {
+    JsonNode *n = json_node(JSON_FLOAT);
+    n->fval = value;
+    return json_to_handle(n);
+}
+
+int64_t tash_json_from_string(void *value) {
+    JsonNode *n = json_node(JSON_STRING);
+    n->sval = value;
+    return json_to_handle(n);
+}
+
+int64_t tash_json_array_new(void) { return json_to_handle(json_node(JSON_ARRAY)); }
+
+void tash_json_array_push(int64_t array, int64_t item) {
+    JsonNode *n = json_from_handle(array);
+    if (n->kind != JSON_ARRAY) std_panicf("Std::Json.array_push: value is not an array");
+    if (!json_array_grow(n)) std_panicf("Std::Json.array_push: out of memory");
+    n->items[n->count++] = json_from_handle(item);
+}
+
+int64_t tash_json_object_new(void) { return json_to_handle(json_node(JSON_OBJECT)); }
+
+void tash_json_object_set(int64_t object, void *key, int64_t item) {
+    JsonNode *n = json_from_handle(object);
+    if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_set: value is not an object");
+    JsonNode *v = json_from_handle(item);
+    for (int i = 0; i < n->count; i++) {
+        if (tash_str_eq(n->keys[i], key)) {
+            n->items[i] = v;
+            return;
+        }
+    }
+    if (!json_object_grow(n)) std_panicf("Std::Json.object_set: out of memory");
+    n->keys[n->count] = key;
+    n->items[n->count] = v;
+    n->count++;
+}
+
+void *tash_json_escape(void *s) {
+    JsonBuf b;
+    memset(&b, 0, sizeof(b));
+    jb_string(&b, s);
+    void *out = tash_str_new(b.data + 1, (int64_t)(b.len > 1 ? b.len - 2 : 0));
+    free(b.data);
+    return out;
+}
+
+/* ================================================================== */
+/* SQLite                                                             */
+/* ================================================================== */
+
+#define SQLITE_RESULT_MAGIC 0x53514C52u
+
+typedef struct SqliteResult {
+    uint32_t magic;
+    int rows;
+    int cols;
+    void **cells;      /* TashString* or NULL for SQL NULL */
+    unsigned char *nulls;
+} SqliteResult;
+
+void *tash_sqlite_open(void *path) {
+    sqlite3 *db = NULL;
+    const char *p = str_data(path);
+    int rc = sqlite3_open_v2(p, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
+    if (rc != SQLITE_OK) {
+        const char *msg = db ? sqlite3_errmsg(db) : "cannot open database";
+        void *err = tash_str_new(msg, (int64_t)strlen(msg));
+        if (db) sqlite3_close(db);
+        return res_err_str(err);
+    }
+    return res_ok_int((int64_t)(intptr_t)db);
+}
+
+void tash_sqlite_close(int64_t db) {
+    if (db != 0) sqlite3_close((sqlite3 *)(intptr_t)db);
+}
+
+void *tash_sqlite_exec(int64_t db, void *sql) {
+    if (db == 0) return res_err_c("Std::Sqlite.exec: invalid database handle");
+    char *errmsg = NULL;
+    int rc = sqlite3_exec((sqlite3 *)(intptr_t)db, str_data(sql), NULL, NULL, &errmsg);
+    if (rc != SQLITE_OK) {
+        const char *msg = errmsg ? errmsg : sqlite3_errmsg((sqlite3 *)(intptr_t)db);
+        void *err = tash_str_new(msg, (int64_t)strlen(msg));
+        if (errmsg) sqlite3_free(errmsg);
+        return res_err_str(err);
+    }
+    if (errmsg) sqlite3_free(errmsg);
+    return res_ok_int((int64_t)sqlite3_changes((sqlite3 *)(intptr_t)db));
+}
+
+void *tash_sqlite_query(int64_t db, void *sql) {
+    if (db == 0) return res_err_c("Std::Sqlite.query: invalid database handle");
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2((sqlite3 *)(intptr_t)db, str_data(sql), -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        const char *msg = sqlite3_errmsg((sqlite3 *)(intptr_t)db);
+        return res_err_c(msg);
+    }
+    SqliteResult *res = (SqliteResult *)GC_MALLOC(sizeof(SqliteResult));
+    if (res == NULL) std_panicf("Std::Sqlite.query: out of memory");
+    res->magic = SQLITE_RESULT_MAGIC;
+    res->cols = sqlite3_column_count(stmt);
+    int cap = 16;
+    int total = cap * (res->cols > 0 ? res->cols : 1);
+    res->cells = (void **)GC_MALLOC(sizeof(void *) * (size_t)total);
+    res->nulls = (unsigned char *)GC_MALLOC((size_t)total);
+    if (res->cells == NULL || res->nulls == NULL) std_panicf("Std::Sqlite.query: out of memory");
+    res->rows = 0;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        if (res->rows >= cap) {
+            int old_total = total;
+            cap *= 2;
+            total = cap * (res->cols > 0 ? res->cols : 1);
+            void **newcells = GC_REALLOC(res->cells, sizeof(void *) * (size_t)total);
+            unsigned char *newnulls = GC_REALLOC(res->nulls, (size_t)total);
+            if (newcells == NULL || newnulls == NULL) std_panicf("Std::Sqlite.query: out of memory");
+            res->cells = newcells;
+            res->nulls = newnulls;
+            memset(res->cells + old_total, 0, sizeof(void *) * (size_t)(total - old_total));
+            memset(res->nulls + old_total, 0, (size_t)(total - old_total));
+        }
+        for (int c = 0; c < res->cols; c++) {
+            int idx = res->rows * res->cols + c;
+            if (sqlite3_column_type(stmt, c) == SQLITE_NULL) {
+                res->nulls[idx] = 1;
+                res->cells[idx] = NULL;
+            } else {
+                const unsigned char *txt = sqlite3_column_text(stmt, c);
+                int n = sqlite3_column_bytes(stmt, c);
+                res->cells[idx] = tash_str_new(txt ? (const char *)txt : "", n);
+            }
+        }
+        res->rows++;
+    }
+    if (rc != SQLITE_DONE) {
+        const char *msg = sqlite3_errmsg((sqlite3 *)(intptr_t)db);
+        sqlite3_finalize(stmt);
+        return res_err_c(msg);
+    }
+    sqlite3_finalize(stmt);
+    return res_ok_int((int64_t)(intptr_t)res);
+}
+
+static SqliteResult *sqlite_result(int64_t h) {
+    SqliteResult *r = (SqliteResult *)(intptr_t)h;
+    if (r == NULL || r->magic != SQLITE_RESULT_MAGIC) {
+        std_panicf("Std::Sqlite: invalid result handle");
+    }
+    return r;
+}
+
+int64_t tash_sqlite_rows(int64_t result) {
+    return sqlite_result(result)->rows;
+}
+
+int64_t tash_sqlite_cols(int64_t result) {
+    return sqlite_result(result)->cols;
+}
+
+static int sqlite_cell_index(SqliteResult *r, int64_t row, int64_t col) {
+    if (row < 0 || row >= r->rows || col < 0 || col >= r->cols) {
+        std_panicf("Std::Sqlite: cell index out of bounds");
+    }
+    return (int)(row * r->cols + col);
+}
+
+void *tash_sqlite_get(int64_t result, int64_t row, int64_t col) {
+    SqliteResult *r = sqlite_result(result);
+    int idx = sqlite_cell_index(r, row, col);
+    if (r->nulls[idx]) return tash_str_new("", 0);
+    return r->cells[idx];
+}
+
+int64_t tash_sqlite_get_int(int64_t result, int64_t row, int64_t col) {
+    SqliteResult *r = sqlite_result(result);
+    int idx = sqlite_cell_index(r, row, col);
+    if (r->nulls[idx]) return 0;
+    const char *s = str_data(r->cells[idx]);
+    char *end = NULL;
+    long long v = strtoll(s, &end, 10);
+    if (end == s) return 0;
+    return (int64_t)v;
+}
+
+int8_t tash_sqlite_is_null(int64_t result, int64_t row, int64_t col) {
+    SqliteResult *r = sqlite_result(result);
+    int idx = sqlite_cell_index(r, row, col);
+    return r->nulls[idx] ? 1 : 0;
+}
+
+void tash_sqlite_free_result(int64_t result) {
+    SqliteResult *r = (SqliteResult *)(intptr_t)result;
+    if (r != NULL && r->magic == SQLITE_RESULT_MAGIC) {
+        r->magic = 0;
+        GC_FREE(r);
+    }
+}
+
+/* ================================================================== */
+/* Redis (RESP2)                                                      */
+/* ================================================================== */
+
+static int redis_send_all(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, buf + off, len - off, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        off += (size_t)n;
+    }
+    return 0;
+}
+
+static int redis_send_command(int fd, int argc, const char **argv, const size_t *lens) {
+    size_t cap = 64;
+    for (int i = 0; i < argc; i++) cap += lens[i] + 32;
+    char *buf = malloc(cap);
+    if (buf == NULL) abort();
+    size_t off = 0;
+    off += (size_t)snprintf(buf + off, cap - off, "*%d\r\n", argc);
+    for (int i = 0; i < argc; i++) {
+        off += (size_t)snprintf(buf + off, cap - off, "$%zu\r\n", lens[i]);
+        memcpy(buf + off, argv[i], lens[i]);
+        off += lens[i];
+        buf[off++] = '\r';
+        buf[off++] = '\n';
+    }
+    int rc = redis_send_all(fd, buf, off);
+    free(buf);
+    return rc;
+}
+
+static int redis_read_byte(int fd, char *out) {
+    for (;;) {
+        ssize_t n = recv(fd, out, 1, 0);
+        if (n == 1) return 0;
+        if (n < 0 && errno == EINTR) continue;
+        return -1;
+    }
+}
+
+static int redis_read_line(int fd, char **out, size_t *outlen) {
+    size_t cap = 64, len = 0;
+    char *buf = malloc(cap);
+    if (buf == NULL) abort();
+    for (;;) {
+        char c;
+        if (redis_read_byte(fd, &c) != 0) {
+            free(buf);
+            return -1;
+        }
+        if (c == '\n') {
+            if (len > 0 && buf[len - 1] == '\r') len--;
+            buf[len] = '\0';
+            *out = buf;
+            *outlen = len;
+            return 0;
+        }
+        if (len + 2 > cap) {
+            cap *= 2;
+            buf = realloc(buf, cap);
+            if (buf == NULL) abort();
+        }
+        buf[len++] = c;
+    }
+}
+
+typedef struct {
+    int type; /* 0 string, 1 int, 2 nil, 3 error */
+    void *str;
+    int64_t ival;
+} RedisReply;
+
+static int redis_read_reply(int fd, RedisReply *r) {
+    memset(r, 0, sizeof(*r));
+    char prefix;
+    if (redis_read_byte(fd, &prefix) != 0) return -1;
+    if (prefix == '+') {
+        char *line = NULL;
+        size_t len = 0;
+        if (redis_read_line(fd, &line, &len) != 0) return -1;
+        r->type = 0;
+        r->str = tash_str_new(line, (int64_t)len);
+        free(line);
+        return 0;
+    }
+    if (prefix == '-') {
+        char *line = NULL;
+        size_t len = 0;
+        if (redis_read_line(fd, &line, &len) != 0) return -1;
+        r->type = 3;
+        r->str = tash_str_new(line, (int64_t)len);
+        free(line);
+        return 0;
+    }
+    if (prefix == ':') {
+        char *line = NULL;
+        size_t len = 0;
+        if (redis_read_line(fd, &line, &len) != 0) return -1;
+        r->type = 1;
+        r->ival = strtoll(line, NULL, 10);
+        free(line);
+        return 0;
+    }
+    if (prefix == '$') {
+        char *line = NULL;
+        size_t len = 0;
+        if (redis_read_line(fd, &line, &len) != 0) return -1;
+        long long n = strtoll(line, NULL, 10);
+        free(line);
+        if (n < 0) {
+            r->type = 2;
+            return 0;
+        }
+        if (n > 64 * 1024 * 1024) return -1;
+        char *buf = malloc((size_t)n + 1);
+        if (buf == NULL) abort();
+        size_t off = 0;
+        while (off < (size_t)n) {
+            ssize_t got = recv(fd, buf + off, (size_t)n - off, 0);
+            if (got < 0) {
+                if (errno == EINTR) continue;
+                free(buf);
+                return -1;
+            }
+            if (got == 0) {
+                free(buf);
+                return -1;
+            }
+            off += (size_t)got;
+        }
+        char crlf[2];
+        if (redis_read_byte(fd, &crlf[0]) != 0 || redis_read_byte(fd, &crlf[1]) != 0) {
+            free(buf);
+            return -1;
+        }
+        r->type = 0;
+        r->str = tash_str_new(buf, n);
+        free(buf);
+        return 0;
+    }
+    r->type = 3;
+    r->str = tash_str_new("unsupported RESP reply (arrays are not supported)",
+                          (int64_t)strlen("unsupported RESP reply (arrays are not supported)"));
+    return 0;
+}
+
+static void *redis_result_from_reply(int fd) {
+    RedisReply r;
+    if (redis_read_reply(fd, &r) != 0) return res_err_c("Std::Redis: incomplete or invalid reply");
+    if (r.type == 3) return res_err_str(r.str);
+    if (r.type == 1) return res_ok_int(r.ival);
+    if (r.type == 2) return res_ok_str(tash_str_new("", 0));
+    return res_ok_str(r.str);
+}
+
+void *tash_redis_connect(void *host, int64_t port) {
+    if (port <= 0 || port > 65535) return res_err_c("Std::Redis.connect: invalid port");
+    signal(SIGPIPE, SIG_IGN);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%" PRId64, port);
+    struct addrinfo *ai = NULL;
+    int rc = getaddrinfo(str_data(host), portbuf, &hints, &ai);
+    if (rc != 0) return res_err_c(gai_strerror(rc));
+    int fd = -1;
+    for (struct addrinfo *p = ai; p != NULL; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(ai);
+    if (fd < 0) return res_err_c("Std::Redis.connect: connection failed");
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    return res_ok_int((int64_t)fd);
+}
+
+void tash_redis_close(int64_t conn) {
+    if (conn > 0) close((int)conn);
+}
+
+void *tash_redis_cmd(int64_t conn, void *command) {
+    if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
+    const char *cmd = str_data(command);
+    int64_t len = str_len(command);
+    const char *argv[128];
+    size_t lens[128];
+    int argc = 0;
+    int64_t i = 0;
+    while (i < len) {
+        while (i < len && cmd[i] == ' ') i++;
+        if (i >= len) break;
+        if (argc >= 128) return res_err_c("Std::Redis.cmd: too many arguments");
+        int64_t start = i;
+        while (i < len && cmd[i] != ' ') i++;
+        argv[argc] = cmd + start;
+        lens[argc] = (size_t)(i - start);
+        argc++;
+    }
+    if (argc == 0) return res_err_c("Std::Redis.cmd: empty command");
+    if (redis_send_command((int)conn, argc, argv, lens) != 0) {
+        return res_err_c("Std::Redis.cmd: write failed");
+    }
+    return redis_result_from_reply((int)conn);
+}
+
+void *tash_redis_get(int64_t conn, void *key) {
+    if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
+    const char *argv[2] = { "GET", str_data(key) };
+    size_t lens[2] = { 3, (size_t)str_len(key) };
+    if (redis_send_command((int)conn, 2, argv, lens) != 0) return res_err_c("Std::Redis.get: write failed");
+    RedisReply r;
+    if (redis_read_reply((int)conn, &r) != 0) return res_err_c("Std::Redis.get: read failed");
+    if (r.type == 3) return res_err_str(r.str);
+    if (r.type == 2) return res_ok_str(tash_str_new("", 0));
+    if (r.type == 1) return res_ok_str(tash_str_new("", 0));
+    return res_ok_str(r.str);
+}
+
+void *tash_redis_set(int64_t conn, void *key, void *value) {
+    if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
+    const char *argv[3] = { "SET", str_data(key), str_data(value) };
+    size_t lens[3] = { 3, (size_t)str_len(key), (size_t)str_len(value) };
+    if (redis_send_command((int)conn, 3, argv, lens) != 0) return res_err_c("Std::Redis.set: write failed");
+    RedisReply r;
+    if (redis_read_reply((int)conn, &r) != 0) return res_err_c("Std::Redis.set: read failed");
+    if (r.type == 3) return res_err_str(r.str);
+    if (r.type == 0) return res_ok_str(r.str);
+    return res_ok_str(tash_str_new("OK", 2));
+}
+
+void *tash_redis_del(int64_t conn, void *key) {
+    if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
+    const char *argv[2] = { "DEL", str_data(key) };
+    size_t lens[2] = { 3, (size_t)str_len(key) };
+    if (redis_send_command((int)conn, 2, argv, lens) != 0) return res_err_c("Std::Redis.del: write failed");
+    RedisReply r;
+    if (redis_read_reply((int)conn, &r) != 0) return res_err_c("Std::Redis.del: read failed");
+    if (r.type == 3) return res_err_str(r.str);
+    if (r.type == 1) return res_ok_int(r.ival);
+    return res_ok_int(0);
+}
+
+/* ================================================================== */
+/* HTTP server (nonblocking epoll, keep-alive, static routes)         */
+/* ================================================================== */
+
+#define HTTP_MAGIC 0x54415348u
+#define HTTP_RBUF_SIZE 8192
+
+typedef void (*HttpCtxHandlerFn)(void *ctx);
+
+typedef struct TashStrView {
+    int64_t len;
+    const char *data;
+} TashStrView;
+
+typedef struct HttpConn {
+    int fd;
+    char rbuf[HTTP_RBUF_SIZE];
+    char small_resp[1024];
+    size_t rlen;
+    const char *resp;
+    size_t resp_len;
+    size_t resp_off;
+    int keep_alive;
+    int want_write;
+    char *owned_resp;
+    struct HttpConn *next;
+} HttpConn;
+
+typedef struct HttpServer {
+    uint32_t magic;
+    int listen_fd;
+    void *empty_str;
+    void *default_content_type;
+    HttpCtxHandlerFn ctx_handler;
+} HttpServer;
+
+typedef struct HttpWorker {
+    HttpServer *server;
+    int epfd;
+    HttpConn *conns;
+} HttpWorker;
+
+static HttpServer *http_server(int64_t handle) {
+    HttpServer *s = (HttpServer *)(intptr_t)handle;
+    if (s == NULL || s->magic != HTTP_MAGIC) std_panicf("Std::Http: invalid server handle");
+    return s;
+}
+
+static const char *http_reason(int status) {
+    switch (status) {
+        case 200: return "OK";
+        case 201: return "Created";
+        case 204: return "No Content";
+        case 301: return "Moved Permanently";
+        case 302: return "Found";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 500: return "Internal Server Error";
+        default: return "OK";
+    }
+}
+
+static size_t http_append_str(char *dst, size_t off, const char *s, size_t n) {
+    memcpy(dst + off, s, n);
+    return off + n;
+}
+
+static size_t http_append_i64(char *dst, size_t off, int64_t value) {
+    char tmp[24];
+    size_t n = 0;
+    uint64_t v;
+    if (value < 0) {
+        dst[off++] = '-';
+        v = (uint64_t)(-(value + 1)) + 1;
+    } else {
+        v = (uint64_t)value;
+    }
+    do {
+        tmp[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v != 0);
+    while (n > 0) dst[off++] = tmp[--n];
+    return off;
+}
+
+static char *http_build_response_into(int status, void *content_type, void *body,
+                                      char *small, size_t small_cap, size_t *out_len, char **owned) {
+    const char *ct = str_data(content_type);
+    size_t ctlen = (size_t)str_len(content_type);
+    const char *bd = str_data(body);
+    size_t bdlen = (size_t)str_len(body);
+    char header[1024];
+    size_t hlen = 0;
+    hlen = http_append_str(header, hlen, "HTTP/1.1 ", 9);
+    hlen = http_append_i64(header, hlen, status);
+    header[hlen++] = ' ';
+    const char *reason = http_reason(status);
+    size_t rlen = strlen(reason);
+    hlen = http_append_str(header, hlen, reason, rlen);
+    hlen = http_append_str(header, hlen, "\r\nContent-Type: ", 16);
+    hlen = http_append_str(header, hlen, ct, ctlen);
+    hlen = http_append_str(header, hlen, "\r\nContent-Length: ", 18);
+    hlen = http_append_i64(header, hlen, (int64_t)bdlen);
+    hlen = http_append_str(header, hlen, "\r\nConnection: keep-alive\r\n\r\n", 28);
+    if (hlen > sizeof(header)) abort();
+    size_t total = hlen + bdlen;
+    char *out;
+    if (total <= small_cap) {
+        out = small;
+        *owned = NULL;
+    } else {
+        out = malloc(total);
+        if (out == NULL) abort();
+        *owned = out;
+    }
+    memcpy(out, header, hlen);
+    if (bdlen > 0) memcpy(out + hlen, bd, bdlen);
+    *out_len = total;
+    return out;
+}
+
+static int http_bind_listener(const char *label, const char *hostname, int64_t port) {
+    if (port <= 0 || port > 65535) std_panicf("Std::Http.%s: invalid port", label);
+    signal(SIGPIPE, SIG_IGN);
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%" PRId64, port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *ai = NULL;
+    int rc = getaddrinfo(hostname[0] ? hostname : NULL, portbuf, &hints, &ai);
+    if (rc != 0) std_panicf("Std::Http.%s: %s", label, gai_strerror(rc));
+    int fd = -1;
+    for (struct addrinfo *p = ai; p != NULL; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype | SOCK_NONBLOCK | SOCK_CLOEXEC, p->ai_protocol);
+        if (fd < 0) continue;
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_REUSEPORT
+        setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+#endif
+        if (bind(fd, p->ai_addr, p->ai_addrlen) == 0 && listen(fd, 4096) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(ai);
+    if (fd < 0) std_panicf("Std::Http.%s: cannot bind %s:%" PRId64 ": %s",
+                           label, hostname, port, strerror(errno));
+    return fd;
+}
+
+static HttpServer *http_server_alloc(void) {
+    HttpServer *s = (HttpServer *)calloc(1, sizeof(HttpServer));
+    if (s == NULL) abort();
+    s->magic = HTTP_MAGIC;
+    s->listen_fd = -1;
+    s->empty_str = tash_str_new("", 0);
+    s->default_content_type = tash_str_new("text/plain", 10);
+    return s;
+}
+
+int64_t tash_http_server_with_handler(void *handler) {
+    HttpServer *s = http_server_alloc();
+    union { void *obj; HttpCtxHandlerFn fn; } hf;
+    hf.obj = handler;
+    s->ctx_handler = hf.fn;
+    return (int64_t)(intptr_t)s;
+}
+
+void *tash_http_bind_tcp(int64_t server, int64_t port) {
+    HttpServer *s = http_server(server);
+    if (s->listen_fd >= 0) std_panicf("Std::Http::Server#bind_tcp: already bound");
+    s->listen_fd = http_bind_listener("bind_tcp", "127.0.0.1", port);
+    char buf[64];
+    int n = snprintf(buf, sizeof(buf), "127.0.0.1:%" PRId64, port);
+    if (n < 0) n = 0;
+    return tash_str_new(buf, n);
+}
+
+static char *find_header_end(char *buf, size_t len) {
+    if (len < 4) return NULL;
+    for (size_t i = 0; i + 3 < len; i++) {
+        if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+            return buf + i;
+        }
+    }
+    return NULL;
+}
+
+static int contains_ci(const char *hay, size_t hlen, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0) return 1;
+    if (nlen > hlen) return 0;
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        size_t j = 0;
+        while (j < nlen && tolower((unsigned char)hay[i + j]) == tolower((unsigned char)needle[j])) j++;
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
+static void conn_remove(HttpWorker *w, HttpConn *c) {
+    HttpConn **pp = &w->conns;
+    while (*pp != NULL) {
+        if (*pp == c) {
+            *pp = c->next;
+            break;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static void conn_close(HttpWorker *w, HttpConn *c) {
+    epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
+    close(c->fd);
+    conn_remove(w, c);
+    if (c->owned_resp != NULL) free(c->owned_resp);
+    free(c);
+}
+
+static void http_scan_headers(const char *headers, size_t hlen, int *keep_alive, int *has_body) {
+    size_t pos = 0;
+    while (pos < hlen) {
+        size_t end = pos;
+        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
+        size_t len = end - pos;
+        if (len >= 11 && strncasecmp(headers + pos, "connection:", 11) == 0) {
+            const char *v = headers + pos + 11;
+            size_t vlen = len - 11;
+            if (contains_ci(v, vlen, "close")) *keep_alive = 0;
+            else if (contains_ci(v, vlen, "keep-alive")) *keep_alive = 1;
+        } else if (len >= 15 && strncasecmp(headers + pos, "content-length:", 15) == 0) {
+            size_t i = 15;
+            while (i < len && (headers[pos + i] == ' ' || headers[pos + i] == '\t')) i++;
+            int64_t val = 0;
+            while (i < len && headers[pos + i] >= '0' && headers[pos + i] <= '9') {
+                val = val * 10 + (headers[pos + i] - '0');
+                i++;
+            }
+            if (val > 0) *has_body = 1;
+        }
+        pos = end + 2;
+    }
+}
+
+typedef struct TashHttpReqData {
+    void *method;
+    void *path;
+    void *query;
+    void *body;
+} TashHttpReqData;
+
+typedef struct TashHttpCtxData {
+    void *request;
+    void *response;
+} TashHttpCtxData;
+
+typedef struct TashHttpResData {
+    int64_t status;
+    void *content_type;
+    void *body;
+} TashHttpResData;
+
+static int http_parse_request(HttpWorker *w, HttpConn *c) {
+    HttpServer *s = w->server;
+    char *end = find_header_end(c->rbuf, c->rlen);
+    if (end == NULL) return 0;
+    size_t hlen = (size_t)(end - c->rbuf) + 4;
+    char *line_end = NULL;
+    for (size_t i = 0; i + 1 < hlen; i++) {
+        if (c->rbuf[i] == '\r' && c->rbuf[i + 1] == '\n') {
+            line_end = c->rbuf + i;
+            break;
+        }
+    }
+    if (line_end == NULL) {
+        conn_close(w, c);
+        return -1;
+    }
+    char *sp1 = memchr(c->rbuf, ' ', (size_t)(line_end - c->rbuf));
+    if (sp1 == NULL) {
+        conn_close(w, c);
+        return -1;
+    }
+    char *sp2 = memchr(sp1 + 1, ' ', (size_t)(line_end - (sp1 + 1)));
+    if (sp2 == NULL) {
+        conn_close(w, c);
+        return -1;
+    }
+    size_t mlen = (size_t)(sp1 - c->rbuf);
+    size_t plen = (size_t)(sp2 - (sp1 + 1));
+    char method[16];
+    if (mlen == 0 || mlen >= sizeof(method) || plen == 0 || plen >= 4096) {
+        conn_close(w, c);
+        return -1;
+    }
+    memcpy(method, c->rbuf, mlen);
+    method[mlen] = '\0';
+    char path[4096];
+    const char *query = "";
+    size_t query_len = 0;
+    size_t path_len = plen;
+    char *qmark = memchr(sp1 + 1, '?', plen);
+    if (qmark != NULL) {
+        path_len = (size_t)(qmark - (sp1 + 1));
+        query = qmark + 1;
+        query_len = plen - path_len - 1;
+    }
+    memcpy(path, sp1 + 1, path_len);
+    path[path_len] = '\0';
+    int http10 = (strncasecmp(sp2 + 1, "HTTP/1.0", 8) == 0);
+    int keep_alive = !http10;
+    int has_body = 0;
+    http_scan_headers(c->rbuf, hlen, &keep_alive, &has_body);
+    if (has_body) {
+        /* Static responses do not consume request bodies; close after replying. */
+        keep_alive = 0;
+    }
+    if (s->ctx_handler != NULL) {
+        TashHttpReqData req;
+        TashHttpResData res;
+        TashStrView method_v = { (int64_t)mlen, method };
+        TashStrView path_v = { (int64_t)path_len, path };
+        TashStrView query_v = { (int64_t)query_len, query };
+        req.method = &method_v;
+        req.path = &path_v;
+        req.query = &query_v;
+        req.body = s->empty_str;
+        res.status = 200;
+        res.content_type = s->default_content_type;
+        res.body = s->empty_str;
+        TashHttpCtxData ctx;
+        ctx.request = &req;
+        ctx.response = &res;
+        s->ctx_handler(&ctx);
+        if (res.status <= 0) res.status = 200;
+        if (res.content_type == NULL) res.content_type = s->default_content_type;
+        if (res.body == NULL) res.body = s->empty_str;
+        size_t dyn_len = 0;
+        char *new_owned = NULL;
+        char *dyn = http_build_response_into((int)res.status, res.content_type, res.body,
+                                            c->small_resp, sizeof(c->small_resp),
+                                            &dyn_len, &new_owned);
+        if (c->owned_resp != NULL) free(c->owned_resp);
+        c->owned_resp = new_owned;
+        c->resp = dyn;
+        c->resp_len = dyn_len;
+    } else {
+        conn_close(w, c);
+        return -1;
+    }
+    c->resp_off = 0;
+    c->keep_alive = keep_alive;
+    size_t remain = c->rlen - hlen;
+    if (remain > 0) memmove(c->rbuf, c->rbuf + hlen, remain);
+    c->rlen = remain;
+    return 1;
+}
+
+static int http_handle_conn(HttpWorker *w, HttpConn *c, _Atomic int64_t *completed, int64_t max_requests, atomic_int *stop) {
+    for (;;) {
+        if (c->resp != NULL) {
+            while (c->resp_off < c->resp_len) {
+                ssize_t n = send(c->fd, c->resp + c->resp_off, c->resp_len - c->resp_off, MSG_NOSIGNAL);
+                if (n > 0) {
+                    c->resp_off += (size_t)n;
+                    continue;
+                }
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    if (!c->want_write) {
+                        c->want_write = 1;
+                        struct epoll_event ev;
+                        memset(&ev, 0, sizeof(ev));
+                        ev.events = EPOLLOUT;
+                        ev.data.ptr = c;
+                        epoll_ctl(w->epfd, EPOLL_CTL_MOD, c->fd, &ev);
+                    }
+                    return 1;
+                }
+                conn_close(w, c);
+                return 0;
+            }
+            int64_t done = atomic_fetch_add(completed, 1) + 1;
+            if (max_requests > 0 && done >= max_requests) {
+                atomic_store(stop, 1);
+                conn_close(w, c);
+                return 0;
+            }
+            if (!c->keep_alive) {
+                conn_close(w, c);
+                return 0;
+            }
+            if (c->owned_resp != NULL) {
+                free(c->owned_resp);
+                c->owned_resp = NULL;
+            }
+            c->resp = NULL;
+            c->resp_len = 0;
+            c->resp_off = 0;
+            if (c->want_write) {
+                c->want_write = 0;
+                struct epoll_event ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.events = EPOLLIN;
+                ev.data.ptr = c;
+                epoll_ctl(w->epfd, EPOLL_CTL_MOD, c->fd, &ev);
+            }
+            if (c->rlen == 0) return 1;
+            continue;
+        }
+        if (c->rlen > 0) {
+            int rc = http_parse_request(w, c);
+            if (rc < 0) return 0;
+            if (rc > 0) continue;
+        }
+        if (c->want_write) {
+            c->want_write = 0;
+            struct epoll_event ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.events = EPOLLIN;
+            ev.data.ptr = c;
+            epoll_ctl(w->epfd, EPOLL_CTL_MOD, c->fd, &ev);
+        }
+        return 1;
+    }
+}
+
+typedef struct HttpRunShared {
+    _Atomic int64_t completed;
+    atomic_int stop;
+    int64_t max_requests;
+} HttpRunShared;
+
+static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
+    HttpServer *s = w->server;
+    struct epoll_event events[128];
+    if ((w->epfd = epoll_create1(EPOLL_CLOEXEC)) < 0) {
+        std_panicf("Std::Http.run: epoll_create1 failed: %s", strerror(errno));
+    }
+    struct epoll_event lev;
+    memset(&lev, 0, sizeof(lev));
+    lev.events = EPOLLIN;
+#ifdef EPOLLEXCLUSIVE
+    lev.events |= EPOLLEXCLUSIVE;
+#endif
+    lev.data.ptr = s;
+    if (epoll_ctl(w->epfd, EPOLL_CTL_ADD, s->listen_fd, &lev) != 0) {
+#ifdef EPOLLEXCLUSIVE
+        lev.events = EPOLLIN;
+        lev.data.ptr = s;
+        if (epoll_ctl(w->epfd, EPOLL_CTL_ADD, s->listen_fd, &lev) != 0) {
+            std_panicf("Std::Http.run: epoll_ctl failed: %s", strerror(errno));
+        }
+#else
+        std_panicf("Std::Http.run: epoll_ctl failed: %s", strerror(errno));
+#endif
+    }
+    int timeout = shared->max_requests > 0 ? 50 : -1;
+    while (!atomic_load(&shared->stop)) {
+        int n = epoll_wait(w->epfd, events, 128, timeout);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        for (int i = 0; i < n; i++) {
+            if (events[i].data.ptr == s) {
+                for (;;) {
+                    int cfd = accept4(s->listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                    if (cfd < 0) {
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    int one = 1;
+                    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+                    HttpConn *c = (HttpConn *)calloc(1, sizeof(HttpConn));
+                    if (c == NULL) {
+                        close(cfd);
+                        continue;
+                    }
+                    c->fd = cfd;
+                    c->next = w->conns;
+                    w->conns = c;
+                    struct epoll_event ev;
+                    memset(&ev, 0, sizeof(ev));
+                    ev.events = EPOLLIN;
+                    ev.data.ptr = c;
+                    if (epoll_ctl(w->epfd, EPOLL_CTL_ADD, cfd, &ev) != 0) {
+                        conn_close(w, c);
+                    }
+                }
+                continue;
+            }
+            HttpConn *c = (HttpConn *)events[i].data.ptr;
+            if ((events[i].events & (EPOLLERR | EPOLLHUP)) != 0) {
+                conn_close(w, c);
+                continue;
+            }
+            int alive = 1;
+            if ((events[i].events & EPOLLIN) != 0 && c->resp == NULL) {
+                if (c->rlen >= sizeof(c->rbuf)) {
+                    conn_close(w, c);
+                    alive = 0;
+                } else {
+                    ssize_t got = recv(c->fd, c->rbuf + c->rlen, sizeof(c->rbuf) - c->rlen, 0);
+                    if (got > 0) {
+                        c->rlen += (size_t)got;
+                    } else if (got == 0) {
+                        conn_close(w, c);
+                        alive = 0;
+                    } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                        conn_close(w, c);
+                        alive = 0;
+                    }
+                }
+            }
+            if (!alive) continue;
+            if (http_handle_conn(w, c, &shared->completed, shared->max_requests, &shared->stop) == 0) {
+                if (atomic_load(&shared->stop)) break;
+                continue;
+            }
+            if (atomic_load(&shared->stop)) break;
+        }
+    }
+    while (w->conns != NULL) conn_close(w, w->conns);
+    if (w->epfd >= 0) close(w->epfd);
+}
+
+typedef struct HttpWorkerArg {
+    HttpWorker worker;
+    HttpRunShared *shared;
+} HttpWorkerArg;
+
+static void *http_worker_thread(void *arg) {
+    HttpWorkerArg *a = (HttpWorkerArg *)arg;
+    http_worker_run(&a->worker, a->shared);
+    return NULL;
+}
+
+void tash_http_run(int64_t server, int64_t max_requests) {
+    HttpServer *s = http_server(server);
+    long nworkers = sysconf(_SC_NPROCESSORS_ONLN);
+    if (nworkers < 1) nworkers = 1;
+    if (nworkers > 8) nworkers = 8;
+    const char *env = getenv("TASH_HTTP_WORKERS");
+    if (env != NULL && atoi(env) > 0) nworkers = atoi(env);
+    if (nworkers > 64) nworkers = 64;
+    HttpRunShared shared;
+    atomic_init(&shared.completed, 0);
+    atomic_init(&shared.stop, 0);
+    shared.max_requests = max_requests;
+    if (nworkers == 1) {
+        HttpWorker w;
+        memset(&w, 0, sizeof(w));
+        w.server = s;
+        http_worker_run(&w, &shared);
+        return;
+    }
+    HttpWorkerArg *args = (HttpWorkerArg *)calloc((size_t)nworkers, sizeof(HttpWorkerArg));
+    pthread_t *threads = (pthread_t *)calloc((size_t)nworkers, sizeof(pthread_t));
+    if (args == NULL || threads == NULL) abort();
+    int started = 0;
+    for (long i = 0; i < nworkers; i++) {
+        memset(&args[i], 0, sizeof(args[i]));
+        args[i].worker.server = s;
+        args[i].worker.epfd = -1;
+        args[i].shared = &shared;
+        if (GC_pthread_create(&threads[i], NULL, http_worker_thread, &args[i]) != 0) {
+            break;
+        }
+        started++;
+    }
+    if (started == 0) {
+        HttpWorker w;
+        memset(&w, 0, sizeof(w));
+        w.server = s;
+        http_worker_run(&w, &shared);
+    } else {
+        for (int i = 0; i < started; i++) pthread_join(threads[i], NULL);
+    }
+    free(args);
+    free(threads);
+}
+
+void tash_http_close(int64_t server) {
+    HttpServer *s = (HttpServer *)(intptr_t)server;
+    if (s == NULL || s->magic != HTTP_MAGIC) return;
+    if (s->listen_fd >= 0) close(s->listen_fd);
+    s->magic = 0;
+    free(s);
+}

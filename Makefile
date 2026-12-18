@@ -3,7 +3,7 @@ CFLAGS ?= -O2 -std=c11 -Wall -Wextra
 
 COMPILER_SRCS := compiler/tashc_main.c compiler/parser.c compiler/lexer.c compiler/util.c compiler/codegen.c
 
-all: build/tashc build/chips build/tash-lsp build/runtime.o
+all: build/tashc build/chips build/tash-lsp build/runtime.o build/std_runtime.o
 
 build:
 	mkdir -p build
@@ -23,10 +23,14 @@ build/tash-lsp: tools/tash_lsp.c | build
 build/runtime.o: runtime/runtime.c runtime/runtime.h | build
 	$(CC) $(CFLAGS) -Iruntime -c runtime/runtime.c -o $@
 
+build/std_runtime.o: runtime/std_runtime.c runtime/runtime.h | build
+	$(CC) $(CFLAGS) -pthread -Iruntime -c runtime/std_runtime.c -o $@
+
 test: all
 	bash tests/run_tests.sh
 	bash tests/run_chips_tests.sh
 	bash tests/run_std_tests.sh
+	bash tests/run_extended_std_tests.sh
 	bash tests/run_tooling_tests.sh
 
 clean:
