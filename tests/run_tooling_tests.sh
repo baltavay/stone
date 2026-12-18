@@ -54,6 +54,16 @@ else
     fail_test "multi-file-diagnostic: $MULTI"
 fi
 
+printf 'puts "ok"\n' > "$TMP/good.tash"
+TIMING=$("$ROOT/build/tashc" --check "$TMP/good.tash" 2>&1 || true)
+JSON_TIMING=$("$ROOT/build/tashc" --check --json-diagnostics "$TMP/good.tash" 2>&1 || true)
+if [[ "$TIMING" == *"Finished check in "* ]] && \
+   [[ "$JSON_TIMING" != *"Finished check"* ]]; then
+    pass_test "completion-timing"
+else
+    fail_test "completion-timing: $TIMING / $JSON_TIMING"
+fi
+
 send() {
     local m="$1"
     printf 'Content-Length: %d\r\n\r\n%s' "${#m}" "$m"

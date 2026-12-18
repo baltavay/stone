@@ -127,9 +127,11 @@ make                     # build/tashc, build/chips, build/tash-lsp, runtime obj
 ./build/tashc --check examples/hello.tash                    # type-check only, no link
 ./build/tashc --check --json-diagnostics bad.tash            # machine-readable diagnostics
 make test
-
-bash bench/hello_web.sh  # build release hello world, verify, run oha (5s, c=16, JSON)
+bash bench/hello_web.sh                                      # release hello world + oha benchmark
 ```
+
+Successful `tashc` builds print a Cargo-style status line to stderr, for example
+`Finished release build [optimized] in 0.79s` (suppressed with `--json-diagnostics`).
 
 Top-level statements are the script entry point (exit 0), like Crystal/Ruby. If a program
 has no top-level statements, an explicit `def main : Int` is used and its return value is

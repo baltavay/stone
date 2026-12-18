@@ -10,7 +10,20 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+
+static double monotonic_seconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static void print_finished(const char *label, double start, bool json_diag) {
+    if (json_diag) return;
+    double elapsed = monotonic_seconds() - start;
+    fprintf(stderr, "Finished %s in %.2fs\n", label, elapsed);
+}
 
 static char *read_entire_file(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -268,6 +281,7 @@ int main(int argc, char **argv) {
         usage();
         return 2;
     }
+    double compile_start = monotonic_seconds();
     if (!output) {
         output = emit_c ? (release ? "a.c" : "a.c") : "a.out";
     }
@@ -285,6 +299,7 @@ int main(int argc, char **argv) {
         snprintf(tmp_obj, sizeof(tmp_obj), "/tmp/tashc_check_%ld.o", (long)getpid());
         compile_program(&prog, tmp_obj, false);
         unlink(tmp_obj);
+        print_finished("check", compile_start, json_diag);
         return 0;
     }
 
@@ -292,6 +307,7 @@ int main(int argc, char **argv) {
     if (emit_c) {
         compile_program(&prog, output, true);
         free(root);
+        print_finished("C emit", compile_start, json_diag);
         return 0;
     }
 
@@ -327,5 +343,6 @@ int main(int argc, char **argv) {
         free(std_runtime_o);
     }
     free(root);
+    print_finished(release ? "release build [optimized]" : "native build", compile_start, json_diag);
     return 0;
 }
