@@ -11,6 +11,7 @@ typedef struct Parser {
     int count;
     int pos;
     const char *file;
+    bool no_do_block;
 } Parser;
 
 static Token *cur(Parser *p) { return &p->tokens[p->pos]; }
@@ -204,6 +205,8 @@ static DefDecl *parse_def(Parser *p, bool inside_module);
 static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit);
 static StmtList parse_block(Parser *p, const char **stops, int stop_count);
 
+static bool is_parser_keyword(const char *s);
+
 static Expr *make_not(Expr *inner) {
     Expr *e = new_expr(EX_UNARY, inner->line);
     e->u.unary.op = xstrdup("!");
@@ -211,12 +214,38 @@ static Expr *make_not(Expr *inner) {
     return e;
 }
 
+static bool can_start_bare_arg(Parser *p) {
+    Token *t = cur(p);
+    if (t->kind == TK_STRING || t->kind == TK_INT || t->kind == TK_FLOAT || t->kind == TK_AT) return true;
+    return t->kind == TK_IDENT && !is_parser_keyword(t->text) && strcmp(t->text, "yield") != 0;
+}
+
+static void parse_bare_args_into(Parser *p, Expr ***out_args, int *out_argc) {
+    Expr **args = NULL;
+    int argc = 0, cap = 0;
+    for (;;) {
+        if (argc == cap) {
+            cap = cap ? cap * 2 : 4;
+            args = xrealloc(args, sizeof(Expr *) * (size_t)cap);
+        }
+        args[argc++] = parse_expression(p);
+        if (cur(p)->kind == TK_COMMA) {
+            advance(p);
+            skip_newlines(p);
+            continue;
+        }
+        break;
+    }
+    *out_args = args;
+    *out_argc = argc;
+}
+
 static bool is_parser_keyword(const char *s) {
     static const char *const kws[] = {
         "do", "if", "unless", "while", "until", "end", "else", "elsif", "when", "in",
         "then", "and", "or", "not", "case", "begin", "return", "break", "continue",
         "next", "redo", "module", "def", "require", "alias", "extend", "include",
-        "for", "loop", NULL
+        "for", "loop", "yield", NULL
     };
     for (int i = 0; kws[i] != NULL; i++) {
         if (strcmp(s, kws[i]) == 0) return true;
@@ -269,28 +298,10 @@ static Expr *parse_ident_expr(Parser *p, Token *t) {
         e->u.call.argc = argc;
         return e;
     }
-    if (cur(p)->line == t->line && (cur(p)->kind == TK_STRING || cur(p)->kind == TK_INT ||
-                                    cur(p)->kind == TK_FLOAT || cur(p)->kind == TK_AT ||
-                                    (cur(p)->kind == TK_IDENT && !is_parser_keyword(cur(p)->text)))) {
+    if (cur(p)->line == t->line && can_start_bare_arg(p)) {
         Expr *e = new_expr(EX_CALL, t->line);
         e->u.call.name = t->text;
-        int argc = 0, cap = 0;
-        Expr **args = NULL;
-        for (;;) {
-            if (argc == cap) {
-                cap = cap ? cap * 2 : 4;
-                args = xrealloc(args, sizeof(Expr *) * (size_t)cap);
-            }
-            args[argc++] = parse_expression(p);
-            if (cur(p)->kind == TK_COMMA) {
-                advance(p);
-                skip_newlines(p);
-                continue;
-            }
-            break;
-        }
-        e->u.call.args = args;
-        e->u.call.argc = argc;
+        parse_bare_args_into(p, &e->u.call.args, &e->u.call.argc);
         return e;
     }
     Expr *e = new_expr(EX_IDENT, t->line);
@@ -337,6 +348,7 @@ static Expr *parse_string_token(Parser *p, Token *t) {
             sp.count = sub->count;
             sp.pos = 0;
             sp.file = p->file;
+            sp.no_do_block = false;
             skip_newlines(&sp);
             Expr *inner = parse_expression(&sp);
             skip_newlines(&sp);
@@ -396,6 +408,19 @@ static Expr *parse_primary(Parser *p) {
                 e->u.try_expr.expr = parse_unary(p);
                 return e;
             }
+            if (strcmp(t->text, "yield") == 0) {
+                advance(p);
+                Expr *e = new_expr(EX_YIELD, t->line);
+                if (cur(p)->kind == TK_LPAREN) {
+                    parse_args_into(p, &e->u.yield_expr.args, &e->u.yield_expr.argc);
+                } else if (cur(p)->line == t->line && can_start_bare_arg(p)) {
+                    parse_bare_args_into(p, &e->u.yield_expr.args, &e->u.yield_expr.argc);
+                } else {
+                    e->u.yield_expr.args = NULL;
+                    e->u.yield_expr.argc = 0;
+                }
+                return e;
+            }
             advance(p);
             return parse_ident_expr(p, t);
         }
@@ -417,6 +442,33 @@ static Expr *parse_primary(Parser *p) {
         default:
             perr(p, "unexpected token %s '%s' in expression", token_kind_name(t->kind), t->text);
     }
+}
+
+static Expr *attach_block(Parser *p, Expr *e) {
+    if (p->no_do_block || !is_kw(p, "do", 0)) return e;
+    Expr *b = new_expr(EX_BLOCK_CALL, e->line);
+    if (e->kind == EX_MEMBER) {
+        if (is_iter_method_name(e->u.member.name)) return e;
+        b->u.block_call.recv = e->u.member.obj;
+        b->u.block_call.method = e->u.member.name;
+        b->u.block_call.args = e->u.member.args;
+        b->u.block_call.argc = e->u.member.argc;
+    } else if (e->kind == EX_CALL) {
+        b->u.block_call.recv = NULL;
+        b->u.block_call.method = e->u.call.name;
+        b->u.block_call.args = e->u.call.args;
+        b->u.block_call.argc = e->u.call.argc;
+    } else if (e->kind == EX_IDENT) {
+        b->u.block_call.recv = NULL;
+        b->u.block_call.method = e->u.ident.name;
+        b->u.block_call.args = NULL;
+        b->u.block_call.argc = 0;
+    } else {
+        return e;
+    }
+    parse_do_block_tail(p, &b->u.block_call.params, &b->u.block_call.param_count,
+                        &b->u.block_call.body);
+    return b;
 }
 
 static Expr *parse_postfix(Parser *p) {
@@ -453,20 +505,8 @@ static Expr *parse_postfix(Parser *p) {
             m->u.member.parens = false;
         }
         e = m;
-        if (e->kind == EX_MEMBER && is_kw(p, "do", 0) &&
-            !is_iter_method_name(e->u.member.name)) {
-            Expr *b = new_expr(EX_BLOCK_CALL, e->line);
-            parse_do_block_tail(p, &b->u.block_call.params, &b->u.block_call.param_count,
-                                &b->u.block_call.body);
-            b->u.block_call.recv = e->u.member.obj;
-            b->u.block_call.method = e->u.member.name;
-            b->u.block_call.args = e->u.member.args;
-            b->u.block_call.argc = e->u.member.argc;
-            e = b;
-            break;
-        }
     }
-    return e;
+    return attach_block(p, e);
 }
 
 static Expr *parse_unary(Parser *p) {
@@ -696,7 +736,10 @@ static Expr *parse_if_expr(Parser *p, bool is_unless) {
 static Stmt *parse_while(Parser *p) {
     int line = cur(p)->line;
     expect_kw(p, "while");
+    bool saved = p->no_do_block;
+    p->no_do_block = true;
     Expr *cond = parse_expression(p);
+    p->no_do_block = saved;
     accept_kw(p, "do");
     skip_newlines(p);
     const char *stops[] = {"end"};
@@ -712,7 +755,10 @@ static Stmt *parse_while(Parser *p) {
 static Stmt *parse_until(Parser *p) {
     int line = cur(p)->line;
     expect_kw(p, "until");
+    bool saved = p->no_do_block;
+    p->no_do_block = true;
     Expr *cond = parse_expression(p);
+    p->no_do_block = saved;
     accept_kw(p, "do");
     skip_newlines(p);
     const char *stops[] = {"end"};
@@ -745,6 +791,8 @@ static Stmt *parse_for(Parser *p) {
     expect_kw(p, "in");
     bool paren = cur(p)->kind == TK_LPAREN;
     if (paren) advance(p);
+    bool saved = p->no_do_block;
+    p->no_do_block = true;
     Expr *start = parse_expression(p);
     bool inclusive;
     if (cur(p)->kind == TK_RANGE_INCL || cur(p)->kind == TK_RANGE_EXCL) {
@@ -755,6 +803,7 @@ static Stmt *parse_for(Parser *p) {
     }
     Expr *end = parse_expression(p);
     if (paren) expect(p, TK_RPAREN, "')' after for range");
+    p->no_do_block = saved;
     accept_kw(p, "do");
     skip_newlines(p);
     const char *stops[] = {"end"};
@@ -1229,6 +1278,7 @@ ParsedUnit *parse_source(const char *source, const char *file) {
     p.count = tl->count;
     p.pos = 0;
     p.file = file;
+    p.no_do_block = false;
     ParsedUnit *unit = xcalloc(1, sizeof(ParsedUnit));
     skip_newlines(&p);
     while (!at_eof(&p)) {

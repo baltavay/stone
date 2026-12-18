@@ -83,10 +83,11 @@ The compiler itself is written in C11 (`compiler/`), vendored tinygen
 - Statement modifiers: any statement may be followed by `if cond`, `unless cond`,
   `while cond`, or `until cond`.
 
-There are no general blocks, lambdas/closures, hashes, arrays, indexing, `nil`, `print`, or C
-casts in v0. Integer receiver iterator blocks (`.times`/`.upto`/`.downto`/`.step ... do |i|`)
-are special statement forms, not general block values. There are no `.each`, `{}` blocks, or
-Range values outside `for`.
+There are no first-class lambdas/closures, hashes, arrays, indexing, `nil`, `print`, or C
+casts in v0. Synchronous `do ... end` blocks with `yield`, block parameters, return values,
+and outer-local capture are supported for functions and module methods; `.times`/`.upto`/
+`.downto`/`.step ... do |i|` remain integer iterator statement forms. There are no `.each`,
+`{}` blocks, stored `Proc` values, or Range values outside `for`.
 
 ---
 
@@ -565,6 +566,33 @@ x : Outer::Thing = t
 - Type methods have no `self` or `@field` access; they may call `Module.new`, other type
   methods, and ordinary functions.
 
+### Blocks and `yield`
+- Any user function, instance method, type method, extended method, or block-taking
+  `Module.new` initializer can be called with a trailing `do |params| ... end` block.
+  Parentheses and parentheses-free call forms both work:
+  ```tash
+  def with_value(x : Int) : Int
+    yield x * 2
+  end
+
+  r = with_value(3) do |v|
+    puts v
+    v + 1
+  end
+  ```
+- `yield expr` / `yield(expr)` invokes the block synchronously. `yield` is an expression; its
+  value is the block’s last expression/assignment result. Void blocks can just run
+  statements. Block parameter types are inferred from the first `yield` argument types;
+  later yields must agree. A block may declare fewer parameters than the yield passes;
+  declaring more is a compile error.
+- Blocks capture outer local variables by value into a GC env and copy mutations back after
+  the call; multiple yields see each other’s mutations. Captured `self`/`@fields` work when
+  the block is defined inside an instance method. Blocks compile inline into a specialized
+  copy of the callee per call site; blocks are not first-class values and cannot be stored.
+- Current limits: `yield`/`return` inside a block, generic functions/methods with blocks,
+  and escaping/async blocks are not supported. Function code using `yield` is only emitted
+  when called with a block; calling it without one is a compile error.
+
 ### Mixins and `include`
 
 - `include M` adds `M`'s instance methods to the including module at compile time. A module
@@ -763,8 +791,8 @@ end
   errors outside loops. `break` exits; `continue`/`next` starts the next iteration (for
   counted loops this still advances/checks the bound); `redo` repeats the current iteration
   without re-evaluating a `while`/`until` condition or advancing a counted loop.
-- General `.each`/iterator blocks, `{}` blocks, Range values outside `for`, and closures are
-  not in v0.
+- `.each`/other non-integer iterator blocks, `{}` blocks, Range values outside `for`, and
+  first-class closure values are not supported in v0.
 
 ### Case / switch
 
@@ -1010,6 +1038,7 @@ statement    := "if" expr body { "elsif" expr body } [ "else" body ] "end"
                 "do" [ "|" IDENT "|" ] body "end"
               | "case" [ expr ] { "when" expr { "," expr } body } [ "else" body ] "end"
               | "return" [ expr ]
+              | "yield" [ "(" args? ")" | bare_args ]
               | "break" | "continue" | "next" | "redo"
               | "puts" expr                       # no-paren builtin form
               | IDENT ":" type_name "=" expr      # explicit local
@@ -1020,6 +1049,7 @@ expr         := expr "?" expr ":" expr | binary expression over unary / postfix 
 primary      := INT | FLOAT | STRING
               | "true" | "false" | "self"
               | qname | IDENT "(" args? ")" | IDENT bare_args
+              | "yield" [ "(" args? ")" | bare_args ]
               | "@" IDENT
               | "(" expr ")"
               | "if" expr body { "elsif" expr body } [ "else" body ] "end"
@@ -1029,6 +1059,7 @@ primary      := INT | FLOAT | STRING
               | "Ok" "(" expr ")" | "Err" "(" expr ")" | "Some" "(" expr ")" | "None"
 postfix      := primary { "::" IDENT | "." IDENT "(" args? ")" | "." IDENT }
 bare_args    := (literal | IDENT | "@" IDENT) { "," expr }   # same line
+do_block     := call_expr "do" [ "|" IDENT { "," IDENT } "|" ] body "end"
 ```
 
 Keywords are contextual identifiers; newlines are significant outside parentheses.
@@ -1056,8 +1087,10 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   `require "std/<module>"` with compiler-root resolution.
 - Built-in `String` methods (`length`/`size`, `byte_at`, `substring`, `contains`,
   `starts_with`, `ends_with`, `index_of`).
-- Crystal-style HTTP handler blocks (`Std::Http::Server.new do |context| ... end`) compiled
-  to C callbacks; static string literals emitted as zero-allocation NUL-terminated constants.
+- Generic synchronous blocks (`call do |x| ... end`, `yield`, block parameters/return values,
+  outer-local capture with mutation copy-back, captured `self`/fields, block-taking
+  `Module.new` initializers), plus Crystal-style HTTP handler blocks compiled to C callbacks;
+  static string literals emitted as zero-allocation NUL-terminated constants.
 - HTTP worker threads registered with Boehm GC (`GC_pthread_create`); request/query strings
   are stack views and small responses reuse a per-connection buffer to avoid per-request
   allocations.
@@ -1125,7 +1158,7 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - **Object model:** field default initializers, module reopening/partial declarations,
   visibility (`private`), abstract/protocol declarations checked at definition rather than
   call, exhaustive union case checking diagnostics, explicit interface/vtable values.
-- **Expressions/runtime:** general blocks/closures/procs, `.each` iteration and collection
+- **Expressions/runtime:** first-class closures/procs/stored blocks, `.each` iteration and collection
   types, optional arguments/keyword args, `print`/format, `to_s` protocol, exceptions
   (`raise`/`rescue`/`ensure`), threading/fibers, async/event loop runtime.
 - **Tooling:** richer package resolution/semver constraints, multi-file module

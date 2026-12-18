@@ -1,0 +1,91 @@
+def with_value(x : Int) : Int
+  yield x * 2
+end
+
+def with_two(a : Int, b : Int) : Int
+  yield a, b
+end
+
+def wrap : Int
+  yield
+end
+
+module Builder
+  total : Int
+
+  def initialize
+    @total = 0
+    yield self
+  end
+
+  def add(v : Int) : Void
+    @total = @total + v
+  end
+
+  def total_value : Int
+    @total
+  end
+end
+
+module Box
+  value : Int
+
+  def initialize(@value : Int)
+  end
+
+  def with_each : Int
+    yield @value
+  end
+end
+
+module Dsl
+  def self.section(title : String) : Void
+    puts "begin #{title}"
+    yield
+    puts "end #{title}"
+  end
+
+  def self.twice : Void
+    yield
+    yield
+  end
+end
+
+extend Dsl
+
+r = with_value(3) do |v|
+  puts v
+  v + 1
+end
+puts r
+
+puts with_two(3, 4) do |x, y|
+  x * y
+end
+
+section "Hello" do
+  puts "inside"
+end
+
+n = 0
+twice do
+  n = n + 2
+end
+puts n
+
+puts Box.new(10).with_each do |v|
+  v + 5
+end
+
+puts wrap do
+  inner = 5
+  wrap do
+    inner + 1
+  end
+end
+
+b = Builder.new do |builder|
+  builder.add 5
+  builder.add 7
+end
+puts b.total_value

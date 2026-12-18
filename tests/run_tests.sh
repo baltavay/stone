@@ -95,6 +95,9 @@ compile_and_check namespaces-release "$ROOT/tests/cases/namespaces.tash" "$NS_OU
 EXTEND_OUT=$'hi Bob\nhi Bob\n42\nhi Ann\nshout hey'
 compile_and_check extend-dsl-native "$ROOT/tests/cases/extend_dsl.tash" "$EXTEND_OUT" native
 compile_and_check extend-dsl-release "$ROOT/tests/cases/extend_dsl.tash" "$EXTEND_OUT" release
+BLOCKS_OUT=$'6\n7\n12\nbegin Hello\ninside\nend Hello\n4\n15\n6\n12'
+compile_and_check blocks-native "$ROOT/tests/cases/blocks.tash" "$BLOCKS_OUT" native
+compile_and_check blocks-release "$ROOT/tests/cases/blocks.tash" "$BLOCKS_OUT" release
 
 compile_and_expect_error bad-constraint "$ROOT/tests/cases/bad_constraint.tash" \
     "constraint violation: Int64 does not include Named"
@@ -123,7 +126,13 @@ compile_and_expect_error bad-redo "$ROOT/tests/cases/bad_redo.tash" \
 compile_and_expect_error bad-case-value-subject "$ROOT/tests/cases/bad_case_value_subject.tash" \
     "case subject type M is not supported for value patterns"
 compile_and_expect_error bad-do-block "$ROOT/tests/cases/bad_do_block.tash" \
-    "unsupported 'do' block"
+    "block call receiver has type Int64, expected a module value"
+compile_and_expect_error bad-yield-outside "$ROOT/tests/cases/bad_yield_outside.tash" \
+    "'yield' outside a block call"
+compile_and_expect_error bad-block-missing "$ROOT/tests/cases/bad_block_missing.tash" \
+    "uses 'yield' but was called without a block"
+compile_and_expect_error bad-block-params "$ROOT/tests/cases/bad_block_params.tash" \
+    "block expects 3 parameter(s), but yield passes 2"
 compile_and_expect_error bad-ok-context "$ROOT/tests/cases/bad_ok_context.tash" \
     "Ok requires an expected Result(T, E) type context"
 compile_and_expect_error bad-some-context "$ROOT/tests/cases/bad_some_context.tash" \

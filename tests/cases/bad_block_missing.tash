@@ -1,0 +1,5 @@
+def needs_block : Void
+  yield
+end
+
+needs_block()

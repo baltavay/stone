@@ -1,0 +1,7 @@
+def two_args : Void
+  yield 1, 2
+end
+
+two_args do |a, b, c|
+  puts a + b + c
+end

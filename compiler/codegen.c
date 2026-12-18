@@ -173,6 +173,26 @@ typedef enum FuncKind {
     FK_SCRIPT
 } FuncKind;
 
+typedef struct BlockCapture {
+    char *name;
+    Type type;
+} BlockCapture;
+
+typedef struct BlockSpec {
+    char **params;
+    int param_count;
+    StmtList *body;
+    BlockCapture *captures;
+    int capture_count;
+    Type *yield_types;
+    bool types_set;
+    ModuleDecl *caller_module;
+    bool caller_has_self;
+    int self_slot;
+    char *caller_scope;
+    int line;
+} BlockSpec;
+
 typedef struct FuncSpec {
     char *key;
     tyg_sym sym;
@@ -185,6 +205,8 @@ typedef struct FuncSpec {
     Type *param_types;
     int param_count;
     bool is_main;
+    bool has_env;
+    BlockSpec *block;
     int state; /* 1 queued, 2 emitting, 3 done */
 } FuncSpec;
 
@@ -521,7 +543,12 @@ static void ivar_walk_expr(ModuleDecl *m, Expr *e, bool allow_fields) {
             for (int a = 0; a < e->u.block_call.argc; a++) {
                 ivar_walk_expr(m, e->u.block_call.args[a], allow_fields);
             }
-            ivar_walk_stmt_list(m, &e->u.block_call.body, false);
+            ivar_walk_stmt_list(m, &e->u.block_call.body, allow_fields);
+            break;
+        case EX_YIELD:
+            for (int a = 0; a < e->u.yield_expr.argc; a++) {
+                ivar_walk_expr(m, e->u.yield_expr.args[a], allow_fields);
+            }
             break;
         case EX_IDENT:
         case EX_INT:
@@ -954,6 +981,10 @@ typedef struct Ctx {
     tyg_local self_local;
     Type return_type;
     Subst subst;
+    BlockSpec *block;
+    tyg_val block_env;
+    bool has_env;
+    bool is_block_body;
     Var *vars;
     int var_count;
     int var_cap;
@@ -1059,7 +1090,8 @@ static bool is_numeric(Type t) { return is_int(t) || is_float(t); }
 static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected);
 static CVal compile_expr_raw(Ctx *ctx, Expr *e);
 static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDecl *module,
-                          FuncKind kind, Subst *subst, Type ret, Type *params, int param_count, bool is_main);
+                          FuncKind kind, Subst *subst, Type ret, Type *params, int param_count,
+                          bool is_main, bool has_env);
 static void compile_stmt(Ctx *ctx, Stmt *s);
 static void compile_stmt_list(Ctx *ctx, StmtList *list);
 static tyg_val encode_payload(Ctx *ctx, CVal v);
@@ -1073,6 +1105,14 @@ static CVal compile_if_value(Ctx *ctx, IfBranch *branches, int branch_count,
 static CVal compile_case_value(Ctx *ctx, Expr *subject, CaseWhen *whens, int when_count,
                                StmtList *else_body, bool has_else, Type *expected, int line);
 static CVal compile_block_value(Ctx *ctx, StmtList *body, Type *expected, int line);
+static CVal compile_block_body(Ctx *ctx, StmtList *body, Type *expected, int line);
+static CVal compile_yield(Ctx *ctx, Expr *e, Type *expected);
+static CVal compile_block_call(Ctx *ctx, Expr *e);
+static BlockSpec *build_block_spec(Ctx *ctx, Expr *e);
+static FuncSpec *ensure_block_top_spec(Ctx *ctx, DefDecl *f, BlockSpec *block);
+static FuncSpec *ensure_block_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me, BlockSpec *block, bool init);
+static FuncSpec *ensure_block_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *te, BlockSpec *block);
+static bool def_contains_yield(DefDecl *d);
 
 static tyg_val encode_payload(Ctx *ctx, CVal v) {
     switch (v.type.kind) {
@@ -1125,6 +1165,7 @@ static CVal coerce_value(Ctx *ctx, CVal v, Type target, int line) {
 
 static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected) {
     if (e->kind == EX_TRY) return compile_try(ctx, e, expected);
+    if (e->kind == EX_YIELD) return compile_yield(ctx, e, expected);
     if (e->kind == EX_CALL &&
         (strcmp(e->u.call.name, "Ok") == 0 || strcmp(e->u.call.name, "Err") == 0 ||
          strcmp(e->u.call.name, "Some") == 0)) {
@@ -1357,6 +1398,18 @@ static CVal call_spec(Ctx *ctx, FuncSpec *spec, tyg_val *args, int argc) {
     tyg_arg *targs = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_arg));
     for (int i = 0; i < argc; i++) targs[i] = tyg_arg_val(args[i]);
     tyg_val rv = tyg_call(ctx->p, spec->sig, tyg_direct(spec->sym), targs, argc, NULL, NULL);
+    free(targs);
+    CVal r;
+    r.type = spec->ret_type;
+    r.val = spec->ret_type.kind == TY_VOID ? 0 : rv;
+    return r;
+}
+
+static CVal call_spec_env(Ctx *ctx, FuncSpec *spec, tyg_val *args, int argc, tyg_val env) {
+    tyg_arg *targs = xcalloc((size_t)(argc + 1), sizeof(tyg_arg));
+    for (int i = 0; i < argc; i++) targs[i] = tyg_arg_val(args[i]);
+    targs[argc] = tyg_arg_val(env);
+    tyg_val rv = tyg_call(ctx->p, spec->sig, tyg_direct(spec->sym), targs, argc + 1, NULL, NULL);
     free(targs);
     CVal r;
     r.type = spec->ret_type;
@@ -1935,7 +1988,431 @@ static CVal call_extended_instance(Ctx *ctx, ModuleDecl *m, const char *name,
     return call_instance_method(ctx, m, ptr, name, args, argc, line);
 }
 
-static CVal compile_block_expr(Ctx *ctx, Expr *e) {
+typedef struct NameList {
+    char **items;
+    int count;
+    int cap;
+} NameList;
+
+static void name_list_add(NameList *nl, const char *name) {
+    for (int i = 0; i < nl->count; i++) {
+        if (strcmp(nl->items[i], name) == 0) return;
+    }
+    if (nl->count == nl->cap) {
+        nl->cap = nl->cap ? nl->cap * 2 : 8;
+        nl->items = xrealloc(nl->items, sizeof(char *) * (size_t)nl->cap);
+    }
+    nl->items[nl->count++] = xstrdup(name);
+}
+
+static void collect_names_expr(NameList *nl, Expr *e);
+static void collect_names_stmt_list(NameList *nl, StmtList *list);
+
+static void collect_names_stmt(NameList *nl, Stmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+        case ST_EXPR: collect_names_expr(nl, s->u.expr_stmt.expr); break;
+        case ST_ASSIGN:
+            collect_names_expr(nl, s->u.assign.target);
+            collect_names_expr(nl, s->u.assign.value);
+            break;
+        case ST_RETURN:
+            if (s->u.ret.has_value) collect_names_expr(nl, s->u.ret.value);
+            break;
+        case ST_IF:
+            for (int i = 0; i < s->u.if_stmt.branch_count; i++) {
+                collect_names_expr(nl, s->u.if_stmt.branches[i].cond);
+                collect_names_stmt_list(nl, &s->u.if_stmt.branches[i].body);
+            }
+            if (s->u.if_stmt.has_else) collect_names_stmt_list(nl, &s->u.if_stmt.else_body);
+            break;
+        case ST_WHILE:
+            collect_names_expr(nl, s->u.while_stmt.cond);
+            collect_names_stmt_list(nl, &s->u.while_stmt.body);
+            break;
+        case ST_DO_WHILE:
+            collect_names_expr(nl, s->u.do_while_stmt.cond);
+            collect_names_stmt_list(nl, &s->u.do_while_stmt.body);
+            break;
+        case ST_LOOP: collect_names_stmt_list(nl, &s->u.loop_stmt.body); break;
+        case ST_FOR_RANGE:
+            collect_names_expr(nl, s->u.for_stmt.start);
+            collect_names_expr(nl, s->u.for_stmt.end);
+            collect_names_stmt_list(nl, &s->u.for_stmt.body);
+            break;
+        case ST_ITER:
+            collect_names_expr(nl, s->u.iter_stmt.recv);
+            for (int i = 0; i < s->u.iter_stmt.argc; i++) collect_names_expr(nl, s->u.iter_stmt.args[i]);
+            collect_names_stmt_list(nl, &s->u.iter_stmt.body);
+            break;
+        case ST_CASE:
+            collect_names_expr(nl, s->u.case_stmt.subject);
+            for (int w = 0; w < s->u.case_stmt.when_count; w++) {
+                for (int p = 0; p < s->u.case_stmt.whens[w].pattern_count; p++) {
+                    collect_names_expr(nl, s->u.case_stmt.whens[w].patterns[p].expr);
+                }
+                collect_names_stmt_list(nl, &s->u.case_stmt.whens[w].body);
+            }
+            if (s->u.case_stmt.has_else) collect_names_stmt_list(nl, &s->u.case_stmt.else_body);
+            break;
+        case ST_BREAK:
+        case ST_CONTINUE:
+        case ST_REDO:
+            break;
+    }
+}
+
+static void collect_names_stmt_list(NameList *nl, StmtList *list) {
+    for (int i = 0; i < list->count; i++) collect_names_stmt(nl, list->items[i]);
+}
+
+static void collect_names_expr(NameList *nl, Expr *e) {
+    if (!e) return;
+    switch (e->kind) {
+        case EX_IDENT: name_list_add(nl, e->u.ident.name); break;
+        case EX_STRING:
+            for (int i = 0; i < e->u.str_lit.count; i++) {
+                if (e->u.str_lit.parts[i].is_expr) collect_names_expr(nl, e->u.str_lit.parts[i].expr);
+            }
+            break;
+        case EX_UNARY: collect_names_expr(nl, e->u.unary.expr); break;
+        case EX_BINARY:
+            collect_names_expr(nl, e->u.binary.left);
+            collect_names_expr(nl, e->u.binary.right);
+            break;
+        case EX_CALL:
+            for (int i = 0; i < e->u.call.argc; i++) collect_names_expr(nl, e->u.call.args[i]);
+            break;
+        case EX_MEMBER:
+            collect_names_expr(nl, e->u.member.obj);
+            for (int i = 0; i < e->u.member.argc; i++) collect_names_expr(nl, e->u.member.args[i]);
+            break;
+        case EX_TERNARY:
+            collect_names_expr(nl, e->u.ternary.cond);
+            collect_names_expr(nl, e->u.ternary.then_expr);
+            collect_names_expr(nl, e->u.ternary.else_expr);
+            break;
+        case EX_IF:
+            for (int i = 0; i < e->u.if_expr.branch_count; i++) {
+                collect_names_expr(nl, e->u.if_expr.branches[i].cond);
+                collect_names_stmt_list(nl, &e->u.if_expr.branches[i].body);
+            }
+            if (e->u.if_expr.has_else) collect_names_stmt_list(nl, &e->u.if_expr.else_body);
+            break;
+        case EX_CASE:
+            collect_names_expr(nl, e->u.case_expr.subject);
+            for (int w = 0; w < e->u.case_expr.when_count; w++) {
+                for (int p = 0; p < e->u.case_expr.whens[w].pattern_count; p++) {
+                    collect_names_expr(nl, e->u.case_expr.whens[w].patterns[p].expr);
+                }
+                collect_names_stmt_list(nl, &e->u.case_expr.whens[w].body);
+            }
+            if (e->u.case_expr.has_else) collect_names_stmt_list(nl, &e->u.case_expr.else_body);
+            break;
+        case EX_TRY: collect_names_expr(nl, e->u.try_expr.expr); break;
+        case EX_BLOCK_CALL:
+            collect_names_expr(nl, e->u.block_call.recv);
+            for (int i = 0; i < e->u.block_call.argc; i++) collect_names_expr(nl, e->u.block_call.args[i]);
+            collect_names_stmt_list(nl, &e->u.block_call.body);
+            break;
+        case EX_YIELD:
+            for (int i = 0; i < e->u.yield_expr.argc; i++) collect_names_expr(nl, e->u.yield_expr.args[i]);
+            break;
+        case EX_INT:
+        case EX_FLOAT:
+        case EX_BOOL:
+        case EX_SELF:
+        case EX_FIELD:
+            break;
+    }
+}
+
+static bool block_param_contains(char **params, int count, const char *name) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(params[i], name) == 0) return true;
+    }
+    return false;
+}
+
+static BlockSpec *build_block_spec(Ctx *ctx, Expr *e) {
+    BlockSpec *b = xcalloc(1, sizeof(BlockSpec));
+    b->params = e->u.block_call.params;
+    b->param_count = e->u.block_call.param_count;
+    b->body = &e->u.block_call.body;
+    b->line = e->line;
+    b->caller_module = ctx->module;
+    b->caller_has_self = ctx->has_self;
+    b->caller_scope = ctx->c->scope ? xstrdup(ctx->c->scope) : NULL;
+    NameList nl;
+    memset(&nl, 0, sizeof(nl));
+    collect_names_stmt_list(&nl, b->body);
+    for (int i = 0; i < nl.count; i++) {
+        if (block_param_contains(b->params, b->param_count, nl.items[i])) continue;
+        Var *v = ctx_find_var(ctx, nl.items[i]);
+        if (!v) continue;
+        b->captures = xrealloc(b->captures, sizeof(BlockCapture) * (size_t)(b->capture_count + 1));
+        b->captures[b->capture_count].name = xstrdup(nl.items[i]);
+        b->captures[b->capture_count].type = v->type;
+        b->capture_count++;
+    }
+    b->self_slot = ctx->has_self ? b->capture_count : -1;
+    return b;
+}
+
+static tyg_val prepare_block_env(Ctx *ctx, BlockSpec *b) {
+    int slots = b->capture_count + (b->caller_has_self ? 1 : 0);
+    if (slots == 0) return tyg_null(ctx->p);
+    tyg_val size = iconst(ctx, TYG_I64, (int64_t)slots * 8);
+    tyg_val a[1] = { size };
+    tyg_val envp = runtime_call(ctx, "tash_alloc", a, 1);
+    tyg_local envl = new_local(ctx);
+    store_local(ctx, envl, TYG_PTR, envp);
+    for (int i = 0; i < b->capture_count; i++) {
+        Var *v = ctx_find_var(ctx, b->captures[i].name);
+        if (!v) fatal("internal: block capture '%s' not found", b->captures[i].name);
+        tyg_val val = v->has_local ? load_local(ctx, v->local, scalar_for_type(v->type)) : v->direct;
+        tyg_store(ctx->p, tyg_at_val(envp, (int64_t)i * 8), val);
+    }
+    if (b->caller_has_self) {
+        tyg_val selfv = current_self_ptr(ctx, b->line);
+        tyg_store(ctx->p, tyg_at_val(envp, (int64_t)b->self_slot * 8), selfv);
+    }
+    return load_local(ctx, envl, TYG_PTR);
+}
+
+static void finish_block_env(Ctx *ctx, BlockSpec *b, tyg_val envp) {
+    if (b->capture_count == 0) return;
+    for (int i = 0; i < b->capture_count; i++) {
+        Var *v = ctx_find_var(ctx, b->captures[i].name);
+        if (!v || !v->has_local) continue;
+        tyg_val val = tyg_load(ctx->p, scalar_for_type(v->type), tyg_at_val(envp, (int64_t)i * 8));
+        store_local(ctx, v->local, scalar_for_type(v->type), val);
+    }
+}
+
+static CVal invoke_block_spec(Ctx *ctx, FuncSpec *spec, tyg_val *prefix, int prefix_count,
+                              Expr **args, int argc, BlockSpec *block, int line) {
+    if (argc != spec->param_count) {
+        fatal_line(line, "block call expects %d argument(s), got %d", spec->param_count, argc);
+    }
+    tyg_val *vals = xcalloc((size_t)(prefix_count + argc + 1), sizeof(tyg_val));
+    for (int i = 0; i < prefix_count; i++) vals[i] = prefix[i];
+    for (int i = 0; i < argc; i++) {
+        CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
+        vals[prefix_count + i] = v.val;
+    }
+    tyg_val env = prepare_block_env(ctx, block);
+    CVal r = call_spec_env(ctx, spec, vals, prefix_count + argc, env);
+    finish_block_env(ctx, block, env);
+    free(vals);
+    return r;
+}
+
+static CVal compile_yield(Ctx *ctx, Expr *e, Type *expected) {
+    BlockSpec *b = ctx->block;
+    if (!b) fatal_line(e->line, "'yield' outside a block call");
+    if (ctx->is_block_body) fatal_line(e->line, "'yield' inside a block is not supported");
+    int argc = e->u.yield_expr.argc;
+    tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
+    Type *types = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(Type));
+    for (int i = 0; i < argc; i++) {
+        CVal v = compile_expr(ctx, e->u.yield_expr.args[i], NULL);
+        vals[i] = v.val;
+        types[i] = v.type;
+    }
+    if (b->param_count > argc) {
+        fatal_line(e->line, "block expects %d parameter(s), but yield passes %d", b->param_count, argc);
+    }
+    if (b->param_count > 0) {
+        if (!b->types_set) {
+            b->yield_types = xcalloc((size_t)b->param_count, sizeof(Type));
+            for (int i = 0; i < b->param_count; i++) b->yield_types[i] = types[i];
+            b->types_set = true;
+        } else {
+            for (int i = 0; i < b->param_count; i++) {
+                if (!type_eq(b->yield_types[i], types[i])) {
+                    fatal_line(e->line, "block parameter type mismatch: expected %s, got %s",
+                               type_str(b->yield_types[i]), type_str(types[i]));
+                }
+            }
+        }
+    }
+    Ctx bctx;
+    memset(&bctx, 0, sizeof(bctx));
+    bctx.c = ctx->c;
+    bctx.p = ctx->p;
+    bctx.module = b->caller_module;
+    bctx.has_self = b->caller_has_self;
+    bctx.return_type = ty_void();
+    bctx.subst = ctx->subst;
+    bctx.is_block_body = true;
+    tyg_local *capture_locs = NULL;
+    if (b->capture_count > 0) capture_locs = xcalloc((size_t)b->capture_count, sizeof(tyg_local));
+    for (int i = 0; i < b->capture_count; i++) {
+        Type ct = b->captures[i].type;
+        tyg_val loaded = tyg_load(ctx->p, scalar_for_type(ct), tyg_at_val(ctx->block_env, (int64_t)i * 8));
+        tyg_local loc = new_local(&bctx);
+        store_local(&bctx, loc, scalar_for_type(ct), loaded);
+        capture_locs[i] = loc;
+        Var v;
+        v.name = b->captures[i].name;
+        v.type = ct;
+        v.has_local = true;
+        v.local = loc;
+        v.direct = 0;
+        ctx_push_var(&bctx, v);
+    }
+    if (b->caller_has_self && b->self_slot >= 0) {
+        tyg_val selfv = tyg_load(ctx->p, TYG_PTR, tyg_at_val(ctx->block_env, (int64_t)b->self_slot * 8));
+        bctx.self_local = new_local(&bctx);
+        store_local(&bctx, bctx.self_local, TYG_PTR, selfv);
+    } else {
+        bctx.has_self = false;
+    }
+    for (int i = 0; i < b->param_count; i++) {
+        Type pt = b->yield_types[i];
+        tyg_local loc = new_local(&bctx);
+        store_local(&bctx, loc, scalar_for_type(pt), vals[i]);
+        Var v;
+        v.name = b->params[i];
+        v.type = pt;
+        v.has_local = true;
+        v.local = loc;
+        v.direct = 0;
+        ctx_push_var(&bctx, v);
+    }
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = b->caller_scope;
+    CVal result = compile_block_body(&bctx, b->body, expected, e->line);
+    ctx->c->scope = saved_scope;
+    for (int i = 0; i < b->capture_count; i++) {
+        Type ct = b->captures[i].type;
+        tyg_val val = load_local(&bctx, capture_locs[i], scalar_for_type(ct));
+        tyg_store(ctx->p, tyg_at_val(ctx->block_env, (int64_t)i * 8), val);
+    }
+    free(capture_locs);
+    free(vals);
+    free(types);
+    if (expected != NULL) {
+        if (expected->kind == TY_VOID) return cval(0, ty_void());
+        if (result.type.kind != TY_VOID) result = coerce_value(ctx, result, *expected, e->line);
+    }
+    return result;
+}
+
+static bool expr_has_yield(Expr *e);
+static bool stmt_list_has_yield(StmtList *l);
+
+static bool stmt_has_yield(Stmt *s) {
+    if (!s) return false;
+    switch (s->kind) {
+        case ST_EXPR: return expr_has_yield(s->u.expr_stmt.expr);
+        case ST_ASSIGN:
+            return expr_has_yield(s->u.assign.target) || expr_has_yield(s->u.assign.value);
+        case ST_RETURN: return s->u.ret.has_value && expr_has_yield(s->u.ret.value);
+        case ST_IF:
+            for (int i = 0; i < s->u.if_stmt.branch_count; i++) {
+                if (expr_has_yield(s->u.if_stmt.branches[i].cond) ||
+                    stmt_list_has_yield(&s->u.if_stmt.branches[i].body)) return true;
+            }
+            return s->u.if_stmt.has_else && stmt_list_has_yield(&s->u.if_stmt.else_body);
+        case ST_WHILE:
+            return expr_has_yield(s->u.while_stmt.cond) || stmt_list_has_yield(&s->u.while_stmt.body);
+        case ST_DO_WHILE:
+            return expr_has_yield(s->u.do_while_stmt.cond) || stmt_list_has_yield(&s->u.do_while_stmt.body);
+        case ST_LOOP: return stmt_list_has_yield(&s->u.loop_stmt.body);
+        case ST_FOR_RANGE:
+            return expr_has_yield(s->u.for_stmt.start) || expr_has_yield(s->u.for_stmt.end) ||
+                   stmt_list_has_yield(&s->u.for_stmt.body);
+        case ST_ITER:
+            if (expr_has_yield(s->u.iter_stmt.recv)) return true;
+            for (int i = 0; i < s->u.iter_stmt.argc; i++) {
+                if (expr_has_yield(s->u.iter_stmt.args[i])) return true;
+            }
+            return stmt_list_has_yield(&s->u.iter_stmt.body);
+        case ST_CASE:
+            if (expr_has_yield(s->u.case_stmt.subject)) return true;
+            for (int w = 0; w < s->u.case_stmt.when_count; w++) {
+                for (int p = 0; p < s->u.case_stmt.whens[w].pattern_count; p++) {
+                    if (expr_has_yield(s->u.case_stmt.whens[w].patterns[p].expr)) return true;
+                }
+                if (stmt_list_has_yield(&s->u.case_stmt.whens[w].body)) return true;
+            }
+            return s->u.case_stmt.has_else && stmt_list_has_yield(&s->u.case_stmt.else_body);
+        case ST_BREAK:
+        case ST_CONTINUE:
+        case ST_REDO:
+            return false;
+    }
+    return false;
+}
+
+static bool stmt_list_has_yield(StmtList *l) {
+    for (int i = 0; i < l->count; i++) {
+        if (stmt_has_yield(l->items[i])) return true;
+    }
+    return false;
+}
+
+static bool expr_has_yield(Expr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+        case EX_YIELD: return true;
+        case EX_STRING:
+            for (int i = 0; i < e->u.str_lit.count; i++) {
+                if (e->u.str_lit.parts[i].is_expr && expr_has_yield(e->u.str_lit.parts[i].expr)) return true;
+            }
+            return false;
+        case EX_UNARY: return expr_has_yield(e->u.unary.expr);
+        case EX_BINARY: return expr_has_yield(e->u.binary.left) || expr_has_yield(e->u.binary.right);
+        case EX_CALL:
+            for (int i = 0; i < e->u.call.argc; i++) if (expr_has_yield(e->u.call.args[i])) return true;
+            return false;
+        case EX_MEMBER:
+            if (expr_has_yield(e->u.member.obj)) return true;
+            for (int i = 0; i < e->u.member.argc; i++) if (expr_has_yield(e->u.member.args[i])) return true;
+            return false;
+        case EX_TERNARY:
+            return expr_has_yield(e->u.ternary.cond) || expr_has_yield(e->u.ternary.then_expr) ||
+                   expr_has_yield(e->u.ternary.else_expr);
+        case EX_IF:
+            for (int i = 0; i < e->u.if_expr.branch_count; i++) {
+                if (expr_has_yield(e->u.if_expr.branches[i].cond) ||
+                    stmt_list_has_yield(&e->u.if_expr.branches[i].body)) return true;
+            }
+            return e->u.if_expr.has_else && stmt_list_has_yield(&e->u.if_expr.else_body);
+        case EX_CASE:
+            if (expr_has_yield(e->u.case_expr.subject)) return true;
+            for (int w = 0; w < e->u.case_expr.when_count; w++) {
+                for (int p = 0; p < e->u.case_expr.whens[w].pattern_count; p++) {
+                    if (expr_has_yield(e->u.case_expr.whens[w].patterns[p].expr)) return true;
+                }
+                if (stmt_list_has_yield(&e->u.case_expr.whens[w].body)) return true;
+            }
+            return e->u.case_expr.has_else && stmt_list_has_yield(&e->u.case_expr.else_body);
+        case EX_TRY: return expr_has_yield(e->u.try_expr.expr);
+        case EX_BLOCK_CALL:
+            if (expr_has_yield(e->u.block_call.recv)) return true;
+            for (int i = 0; i < e->u.block_call.argc; i++) {
+                if (expr_has_yield(e->u.block_call.args[i])) return true;
+            }
+            return stmt_list_has_yield(&e->u.block_call.body);
+        case EX_IDENT:
+        case EX_INT:
+        case EX_FLOAT:
+        case EX_BOOL:
+        case EX_SELF:
+        case EX_FIELD:
+            return false;
+    }
+    return false;
+}
+
+static bool def_contains_yield(DefDecl *d) {
+    return d && stmt_list_has_yield(&d->body);
+}
+
+static CVal compile_http_block_expr(Ctx *ctx, Expr *e) {
     if (strcmp(e->u.block_call.method, "new") != 0) {
         fatal_line(e->line, "unsupported 'do' block on '%s' (use Std::Http::Server.new do |context| ... end)",
                    e->u.block_call.method);
@@ -1966,7 +2443,7 @@ static CVal compile_block_expr(Ctx *ctx, Expr *e) {
     h->params[0].type_name = "Std::Http::Context";
     h->body = e->u.block_call.body;
     Type ptype = resolve_type(ctx->c, "Std::Http::Context", NULL, e->line);
-    FuncSpec *spec = new_spec(ctx->c, key, h, NULL, FK_FUNCTION, NULL, ty_void(), &ptype, 1, false);
+    FuncSpec *spec = new_spec(ctx->c, key, h, NULL, FK_FUNCTION, NULL, ty_void(), &ptype, 1, false, false);
     if (tyg_symbol_prototype(ctx->c->m, spec->sym, spec->sig) != 0) {
         tinygen_die(ctx->c, "context handler prototype");
     }
@@ -1980,6 +2457,99 @@ static CVal compile_block_expr(Ctx *ctx, Expr *e) {
     if (fi < 0) fatal_line(e->line, "module '%s' has no handle field", m->name);
     store_field_to_ptr(ctx, ptr, m, fi, cval(handle, ty_int64()));
     return cval(ptr, ty_module(m->name));
+}
+
+static CVal compile_block_call(Ctx *ctx, Expr *e) {
+    const char *name = e->u.block_call.method;
+    Expr **args = e->u.block_call.args;
+    int argc = e->u.block_call.argc;
+    if (e->u.block_call.recv != NULL && e->u.block_call.recv->kind == EX_IDENT &&
+        strcmp(e->u.block_call.recv->u.ident.name, "Std::Http::Server") == 0 &&
+        strcmp(name, "new") == 0) {
+        return compile_http_block_expr(ctx, e);
+    }
+    BlockSpec *block = build_block_spec(ctx, e);
+    if (e->u.block_call.recv == NULL) {
+        DefDecl *f = program_find_function(ctx->c->prog, name);
+        if (f != NULL) {
+            if (f->forall_count > 0) fatal_line(e->line, "generic functions with blocks are not supported");
+            FuncSpec *spec = ensure_block_top_spec(ctx, f, block);
+            return invoke_block_spec(ctx, spec, NULL, 0, args, argc, block, e->line);
+        }
+        if (ctx->has_self) {
+            MethodEntry *me = find_resolved_method(ctx->module, name);
+            if (me != NULL) {
+                if (me->decl->forall_count > 0) fatal_line(e->line, "generic methods with blocks are not supported");
+                FuncSpec *spec = ensure_block_method_spec(ctx, ctx->module, me, block, false);
+                tyg_val selfv = current_self_ptr(ctx, e->line);
+                tyg_val prefix[1] = { selfv };
+                return invoke_block_spec(ctx, spec, prefix, 1, args, argc, block, e->line);
+            }
+        }
+        if (ctx->module == NULL) {
+            ModuleDecl *ext = NULL;
+            bool is_type = false;
+            if (find_extended_method(ctx->c, name, e->line, &ext, &is_type)) {
+                resolve_module(ctx->c, ext);
+                if (is_type) {
+                    MethodEntry *te = find_resolved_type_method(ext, name);
+                    if (te->decl->forall_count > 0) fatal_line(e->line, "generic type methods with blocks are not supported");
+                    FuncSpec *spec = ensure_block_type_method_spec(ctx, ext, te, block);
+                    return invoke_block_spec(ctx, spec, NULL, 0, args, argc, block, e->line);
+                }
+                MethodEntry *me = find_resolved_method(ext, name);
+                if (me->decl->forall_count > 0) fatal_line(e->line, "generic methods with blocks are not supported");
+                FuncSpec *spec = ensure_block_method_spec(ctx, ext, me, block, false);
+                tyg_val sizev = iconst(ctx, TYG_I64, ext->struct_size);
+                tyg_val alloc_args[1] = { sizev };
+                tyg_val selfv = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+                tyg_val prefix[1] = { selfv };
+                return invoke_block_spec(ctx, spec, prefix, 1, args, argc, block, e->line);
+            }
+        }
+        fatal_line(e->line, "unknown function '%s'", name);
+    }
+    Expr *recv = e->u.block_call.recv;
+    if (recv->kind == EX_IDENT && ctx_find_var(ctx, recv->u.ident.name) == NULL) {
+        const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;
+        ModuleDecl *m = find_module_scoped(ctx->c->prog, scope, recv->u.ident.name);
+        if (m != NULL) {
+            resolve_module(ctx->c, m);
+            if (strcmp(name, "new") == 0) {
+                MethodEntry *init = find_resolved_method(m, "initialize");
+                if (!init || !def_contains_yield(init->decl)) {
+                    fatal_line(e->line, "module '%s' has no block-taking initialize", m->name);
+                }
+                if (init->decl->forall_count > 0) fatal_line(e->line, "generic initialize is not supported");
+                FuncSpec *spec = ensure_block_method_spec(ctx, m, init, block, true);
+                tyg_local tmp = new_local(ctx);
+                tyg_val sizev = iconst(ctx, TYG_I64, m->struct_size);
+                tyg_val alloc_args[1] = { sizev };
+                tyg_val ptr = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+                store_local(ctx, tmp, TYG_PTR, ptr);
+                tyg_val prefix[1] = { load_local(ctx, tmp, TYG_PTR) };
+                (void)invoke_block_spec(ctx, spec, prefix, 1, args, argc, block, e->line);
+                return cval(load_local(ctx, tmp, TYG_PTR), ty_module(m->name));
+            }
+            MethodEntry *te = find_resolved_type_method(m, name);
+            if (te == NULL) fatal_line(e->line, "module '%s' has no type method '%s'", m->name, name);
+            if (te->decl->forall_count > 0) fatal_line(e->line, "generic type methods with blocks are not supported");
+            FuncSpec *spec = ensure_block_type_method_spec(ctx, m, te, block);
+            return invoke_block_spec(ctx, spec, NULL, 0, args, argc, block, e->line);
+        }
+    }
+    CVal base = compile_expr_raw(ctx, recv);
+    if (base.type.kind != TY_MODULE) {
+        fatal_line(e->line, "block call receiver has type %s, expected a module value", type_str(base.type));
+    }
+    ModuleDecl *m = program_find_module(ctx->c->prog, base.type.name);
+    if (!m) fatal_line(e->line, "unknown module type '%s'", base.type.name);
+    MethodEntry *me = find_resolved_method(m, name);
+    if (!me) fatal_line(e->line, "module '%s' has no method '%s'", m->name, name);
+    if (me->decl->forall_count > 0) fatal_line(e->line, "generic methods with blocks are not supported");
+    FuncSpec *spec = ensure_block_method_spec(ctx, m, me, block, false);
+    tyg_val prefix[1] = { base.val };
+    return invoke_block_spec(ctx, spec, prefix, 1, args, argc, block, e->line);
 }
 
 static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
@@ -2034,7 +2604,9 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
         case EX_TRY:
             return compile_try(ctx, e, NULL);
         case EX_BLOCK_CALL:
-            return compile_block_expr(ctx, e);
+            return compile_block_call(ctx, e);
+        case EX_YIELD:
+            return compile_yield(ctx, e, NULL);
     }
     fatal_line(e->line, "internal: unhandled expression");
 }
@@ -2125,6 +2697,9 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
 }
 
 static void compile_return(Ctx *ctx, Stmt *s) {
+    if (ctx->is_block_body) {
+        fatal_line(s->line, "'return' inside a block is not supported");
+    }
     if (ctx->is_script) {
         if (s->u.ret.has_value) fatal_line(s->line, "top-level return cannot return a value");
         tyg_ret(ctx->p, iconst(ctx, TYG_I64, 0));
@@ -2913,6 +3488,25 @@ static void compile_stmt(Ctx *ctx, Stmt *s) {
     }
 }
 
+static CVal compile_block_body(Ctx *ctx, StmtList *body, Type *expected, int line) {
+    if (body->count == 0) {
+        if (expected != NULL && expected->kind != TY_VOID) {
+            fatal_line(line, "block must produce a value of type %s", type_str(*expected));
+        }
+        return cval(0, ty_void());
+    }
+    Stmt *last = body->items[body->count - 1];
+    bool value_last = last->kind == ST_EXPR || last->kind == ST_ASSIGN ||
+                      (last->kind == ST_IF && last->u.if_stmt.has_else) ||
+                      (last->kind == ST_CASE && last->u.case_stmt.has_else) ||
+                      (expected != NULL && expected->kind != TY_VOID);
+    if (!value_last) {
+        compile_stmt_list(ctx, body);
+        return cval(0, ty_void());
+    }
+    return compile_block_value(ctx, body, expected, line);
+}
+
 static void compile_stmt_list(Ctx *ctx, StmtList *list) {
     for (int i = 0; i < list->count; i++) {
         if (tyg_block_terminated(ctx->p)) break;
@@ -2932,7 +3526,8 @@ static FuncSpec *find_spec(Compiler *c, const char *key) {
 }
 
 static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDecl *module,
-                          FuncKind kind, Subst *subst, Type ret, Type *params, int param_count, bool is_main) {
+                          FuncKind kind, Subst *subst, Type ret, Type *params, int param_count,
+                          bool is_main, bool has_env) {
     FuncSpec *existing = find_spec(c, key);
     if (existing) return existing;
     FuncSpec *spec = xcalloc(1, sizeof(FuncSpec));
@@ -2948,6 +3543,7 @@ static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDec
         memcpy(spec->param_types, params, sizeof(Type) * (size_t)param_count);
     }
     spec->is_main = is_main;
+    spec->has_env = has_env;
 
     char *safe_key = xasprintf("%s", key);
     for (char *p = safe_key; *p; p++) {
@@ -2960,10 +3556,11 @@ static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDec
     spec->sym = sym;
 
     int has_self = (kind == FK_METHOD || kind == FK_INIT) ? 1 : 0;
-    const tyg_type **sig_params = xcalloc((size_t)(param_count + has_self + 1), sizeof(tyg_type *));
+    const tyg_type **sig_params = xcalloc((size_t)(param_count + has_self + 2), sizeof(tyg_type *));
     int n = 0;
     if (has_self) sig_params[n++] = c->scalar[TYG_PTR];
     for (int i = 0; i < param_count; i++) sig_params[n++] = tyg_scalar_type(c, params[i]);
+    if (has_env) sig_params[n++] = c->scalar[TYG_PTR];
     const tyg_type *ret_t = tyg_scalar_type(c, ret);
     tyg_sig *sig = tyg_sig_new(c->m, ret_t, sig_params, n, 0);
     free(sig_params);
@@ -3025,7 +3622,7 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
         params[i] = resolve_type(ctx->c, f->params[i].type_name, subst, f->line);
         if (params[i].kind == TY_VOID) fatal_line(f->line, "parameter '%s' cannot be Void", f->params[i].name);
     }
-    FuncSpec *spec = new_spec(ctx->c, key, f, NULL, FK_FUNCTION, subst, ret, params, pc, is_main);
+    FuncSpec *spec = new_spec(ctx->c, key, f, NULL, FK_FUNCTION, subst, ret, params, pc, is_main, false);
     ctx->c->scope = saved_scope;
     free(params);
     free(key);
@@ -3062,7 +3659,7 @@ static FuncSpec *ensure_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me) {
             }
         }
     }
-    FuncSpec *spec = new_spec(ctx->c, key, d, m, kind, NULL, ret, params, pc, false);
+    FuncSpec *spec = new_spec(ctx->c, key, d, m, kind, NULL, ret, params, pc, false, false);
     ctx->c->scope = saved_scope;
     free(params);
     free(key);
@@ -3086,7 +3683,82 @@ static FuncSpec *ensure_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *t
         params[i] = resolve_type(ctx->c, d->params[i].type_name, NULL, d->line);
         if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
     }
-    FuncSpec *spec = new_spec(ctx->c, key, d, m, FK_TYPE_METHOD, NULL, ret, params, pc, false);
+    FuncSpec *spec = new_spec(ctx->c, key, d, m, FK_TYPE_METHOD, NULL, ret, params, pc, false, false);
+    ctx->c->scope = saved_scope;
+    free(params);
+    free(key);
+    return spec;
+}
+
+static FuncSpec *ensure_block_top_spec(Ctx *ctx, DefDecl *f, BlockSpec *block) {
+    if (f->forall_count > 0) fatal_line(f->line, "generic functions with blocks are not supported");
+    char *key = xasprintf("tash_blk_%d", ctx->c->anon_counter++);
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = NULL;
+    Type ret = f->return_type ? resolve_type(ctx->c, f->return_type, NULL, f->line) : ty_void();
+    int pc = f->param_count;
+    Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
+    for (int i = 0; i < pc; i++) {
+        params[i] = resolve_type(ctx->c, f->params[i].type_name, NULL, f->line);
+        if (params[i].kind == TY_VOID) fatal_line(f->line, "parameter '%s' cannot be Void", f->params[i].name);
+    }
+    FuncSpec *spec = new_spec(ctx->c, key, f, NULL, FK_FUNCTION, NULL, ret, params, pc, false, true);
+    spec->block = block;
+    ctx->c->scope = saved_scope;
+    free(params);
+    free(key);
+    return spec;
+}
+
+static FuncSpec *ensure_block_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me,
+                                          BlockSpec *block, bool init) {
+    DefDecl *d = me->decl;
+    if (d->forall_count > 0) fatal_line(d->line, "generic methods with blocks are not supported");
+    char *key = xasprintf("tash_blk_%d", ctx->c->anon_counter++);
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = m->name;
+    Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
+    FuncKind kind = init ? FK_INIT : FK_METHOD;
+    if (init && d->return_type != NULL) fatal_line(d->line, "initialize must not declare a return type");
+    int pc = d->param_count;
+    Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
+    for (int i = 0; i < pc; i++) {
+        params[i] = resolve_type(ctx->c, d->params[i].type_name, NULL, d->line);
+        if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
+        if (d->params[i].ivar) {
+            int fi = field_index(m, d->params[i].name);
+            if (fi < 0) fatal_line(d->line, "module '%s' has no field '@%s'", m->name, d->params[i].name);
+            Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, d->line);
+            if (!type_eq(ft, params[i])) {
+                fatal_line(d->line, "parameter '@%s' type %s does not match field type %s",
+                           d->params[i].name, type_str(params[i]), type_str(ft));
+            }
+        }
+    }
+    FuncSpec *spec = new_spec(ctx->c, key, d, m, kind, NULL, ret, params, pc, false, true);
+    spec->block = block;
+    ctx->c->scope = saved_scope;
+    free(params);
+    free(key);
+    return spec;
+}
+
+static FuncSpec *ensure_block_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *te,
+                                               BlockSpec *block) {
+    DefDecl *d = te->decl;
+    if (d->forall_count > 0) fatal_line(d->line, "generic type methods with blocks are not supported");
+    char *key = xasprintf("tash_blk_%d", ctx->c->anon_counter++);
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = m->name;
+    Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
+    int pc = d->param_count;
+    Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
+    for (int i = 0; i < pc; i++) {
+        params[i] = resolve_type(ctx->c, d->params[i].type_name, NULL, d->line);
+        if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
+    }
+    FuncSpec *spec = new_spec(ctx->c, key, d, m, FK_TYPE_METHOD, NULL, ret, params, pc, false, true);
+    spec->block = block;
     ctx->c->scope = saved_scope;
     free(params);
     free(key);
@@ -3138,6 +3810,14 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
             tyg_val selfp = load_local(&ctx, ctx.self_local, TYG_PTR);
             store_field_to_ptr(&ctx, selfp, m, fi, cval(pv, pt));
         }
+    }
+    if (spec->has_env) {
+        ctx.has_env = true;
+        ctx.block_env = tyg_param(p, pidx++);
+    }
+    ctx.block = spec->block;
+    if (spec->kind != FK_SCRIPT && spec->block == NULL && def_contains_yield(d)) {
+        fatal_line(d->line, "function '%s' uses 'yield' but was called without a block", d->name);
     }
 
     int n = d->body.count;
@@ -3254,7 +3934,7 @@ void compile_program(Program *prog, const char *out_path, bool emit_c) {
         script->name = xstrdup("<script>");
         script->body = prog->script;
         script->line = prog->script.items[0]->line;
-        (void)new_spec(&c, "tash_main", script, NULL, FK_SCRIPT, NULL, ty_int64(), NULL, 0, true);
+        (void)new_spec(&c, "tash_main", script, NULL, FK_SCRIPT, NULL, ty_int64(), NULL, 0, true, false);
     } else {
         if (!main_fn) fatal("program has no top-level statements and no 'def main'");
         if (main_fn->forall_count > 0) fatal_line(main_fn->line, "main cannot be generic");
@@ -3266,17 +3946,21 @@ void compile_program(Program *prog, const char *out_path, bool emit_c) {
      * modules may be mixins whose methods only make sense in including modules. */
     for (int i = 0; i < prog->function_count; i++) {
         DefDecl *f = prog->functions[i];
-        if (f->forall_count == 0) (void)ensure_top_function(&bootstrap, f, NULL);
+        if (f->forall_count == 0 && !def_contains_yield(f)) (void)ensure_top_function(&bootstrap, f, NULL);
     }
     for (int i = 0; i < prog->module_count; i++) {
         ModuleDecl *m = prog->modules[i];
         if (m->field_count > 0) {
             for (int j = 0; j < m->resolved_method_count; j++) {
-                (void)ensure_method_spec(&bootstrap, m, &m->resolved_methods[j]);
+                if (!def_contains_yield(m->resolved_methods[j].decl)) {
+                    (void)ensure_method_spec(&bootstrap, m, &m->resolved_methods[j]);
+                }
             }
         }
         for (int j = 0; j < m->resolved_type_method_count; j++) {
-            (void)ensure_type_method_spec(&bootstrap, m, &m->resolved_type_methods[j]);
+            if (!def_contains_yield(m->resolved_type_methods[j].decl)) {
+                (void)ensure_type_method_spec(&bootstrap, m, &m->resolved_type_methods[j]);
+            }
         }
     }
 

@@ -20,6 +20,10 @@ Full Ruby-style control flow:
 Error handling: `Result(T, E)`/`Option(T)` with `Ok`/`Err`/`Some`/`None`, predicates and
 unwrapping methods, `try` propagation, and fatal `panic`.
 
+DSL-friendly syntax: top-level `extend Module` + parentheses-free calls (`greet "Bob", 2`),
+and synchronous `do |x| ... end` blocks with `yield`, block parameters, return values,
+outer-local capture, and block-taking `Module.new` initializers.
+
 Namespaces: nested modules (`module Outer; module Inner ... end; end` or
 `module Outer::Inner`) with `Outer::Inner.member` access and lexical name resolution.
 
