@@ -280,7 +280,7 @@ Available modules:
 | `Std::Math` | `abs`, `min`, `max`, `clamp`, `sign`, `is_even`, `is_odd`, `gcd`, `lcm`, `pow`, `abs_float`, `min_float`, `max_float` |
 | `Std::String` | `concat`, `equals`, `repeat` |
 | `Std::Assert` | `assert`, `fail`, `eq_int`, `eq_int32`, `eq_float`, `eq_bool`, `eq_string` |
-| `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape` |
+| `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape`, `merge` |
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`) and `response` (`status`, `content_type`, `body`, `print`) |
@@ -384,13 +384,22 @@ server.listen
 ### Web/string helper intrinsics
 
 - `Std::Buf` builds large HTML/strings efficiently: `new()`, `append(buf, s)`,
-  `append_int(buf, n)`, `to_string(buf)`.
+  `append_int(buf, n)`, `append_escaped(buf, s)`, `append_attr(buf, name, value)`,
+  `to_string(buf)`. `append_escaped` and `append_attr` write directly into the buffer
+  without intermediate strings.
 - `Std::Html.escape(s)` escapes HTML text/attributes (`& < > " '`).
 - `Std::Url.decode`, `Std::Url.encode`, and `Std::Url.query_get(query, key)` decode paths,
   form-encode query values, and read the first matching query parameter.
 - `Std::Env.get(name)` / `Std::Env.get_int(name, fallback)` read environment variables.
 - `Std::Json.merge(base, overlay)` recursively overlays JSON objects/arrays (used for widget
   translations); `Std::Sqlite.quote(s)` returns a safely quoted SQL string literal.
+- Fast JSON getters (`get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`) avoid
+  allocating `Option` boxes for hot paths.
+- `Std::Cache` is an in-process TTL page cache: `get(key)`, `set(key, value)`,
+  `clear()`. Keys/values are immutable GC strings; cached hits return the stored string
+  directly. `Std::App.db()` opens one lazy `SQLITE_OPEN_NOMUTEX` connection per worker
+  thread for the configured database path (falling back to the shared handle), avoiding
+  SQLite mutex contention across HTTP workers.
 - String methods: `strip`, `downcase` (ASCII + Cyrillic), and `to_i`.
 - `Std::Auth.bcrypt_verify(password, hash)` verifies bcrypt hashes (`crypt_r`); requires
   linking `-lcrypt` (included by `tashc`).

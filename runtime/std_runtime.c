@@ -107,13 +107,63 @@ static void buf_reserve(TashBuf *b, size_t extra) {
     b->cap = cap;
 }
 
+static void buf_append_raw(TashBuf *b, const char *data, size_t n) {
+    if (n == 0) return;
+    buf_reserve(b, n);
+    memcpy(b->data + b->len, data, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static size_t html_escape_into(char *out, const char *in, size_t n) {
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        switch (c) {
+            case '&': memcpy(out + o, "&amp;", 5); o += 5; break;
+            case '<': memcpy(out + o, "&lt;", 4); o += 4; break;
+            case '>': memcpy(out + o, "&gt;", 4); o += 4; break;
+            case '"': memcpy(out + o, "&quot;", 6); o += 6; break;
+            case '\'': memcpy(out + o, "&#39;", 5); o += 5; break;
+            default: out[o++] = (char)c; break;
+        }
+    }
+    return o;
+}
+
 void tash_buf_append(int64_t handle, void *s) {
     TashBuf *b = buf_from_handle(handle);
     int64_t n = str_len(s);
     if (n <= 0) return;
-    buf_reserve(b, (size_t)n);
-    memcpy(b->data + b->len, str_data(s), (size_t)n);
-    b->len += (size_t)n;
+    buf_append_raw(b, str_data(s), (size_t)n);
+}
+
+void tash_buf_append_escaped(int64_t handle, void *s) {
+    TashBuf *b = buf_from_handle(handle);
+    int64_t n = str_len(s);
+    if (n <= 0) return;
+    const char *in = str_data(s);
+    buf_reserve(b, (size_t)n * 6);
+    b->len += html_escape_into(b->data + b->len, in, (size_t)n);
+    b->data[b->len] = '\0';
+}
+
+void tash_buf_append_attr(int64_t handle, void *name, void *value) {
+    TashBuf *b = buf_from_handle(handle);
+    int64_t nn = str_len(name);
+    int64_t vn = str_len(value);
+    buf_reserve(b, (size_t)nn + (size_t)vn * 6 + 4);
+    b->data[b->len++] = ' ';
+    if (nn > 0) {
+        memcpy(b->data + b->len, str_data(name), (size_t)nn);
+        b->len += (size_t)nn;
+    }
+    memcpy(b->data + b->len, "=\"", 2);
+    b->len += 2;
+    if (vn > 0) {
+        b->len += html_escape_into(b->data + b->len, str_data(value), (size_t)vn);
+    }
+    b->data[b->len++] = '"';
     b->data[b->len] = '\0';
 }
 
@@ -121,7 +171,7 @@ void tash_buf_append_int(int64_t handle, int64_t value) {
     char tmp[32];
     int n = snprintf(tmp, sizeof(tmp), "%" PRId64, value);
     if (n < 0) n = 0;
-    tash_buf_append(handle, tash_str_new(tmp, n));
+    buf_append_raw(buf_from_handle(handle), tmp, (size_t)n);
 }
 
 void *tash_buf_to_string(int64_t handle) {
@@ -133,22 +183,12 @@ void *tash_html_escape(void *s) {
     const char *in = str_data(s);
     int64_t n = str_len(s);
     size_t cap = (size_t)n * 6 + 1;
-    char *out = (char *)malloc(cap);
+    char stack_buf[1024];
+    char *out = cap <= sizeof(stack_buf) ? stack_buf : (char *)malloc(cap);
     if (out == NULL) std_panicf("Std::Html.escape: out of memory");
-    size_t o = 0;
-    for (int64_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)in[i];
-        switch (c) {
-            case '&': memcpy(out + o, "&amp;", 5); o += 5; break;
-            case '<': memcpy(out + o, "&lt;", 4); o += 4; break;
-            case '>': memcpy(out + o, "&gt;", 4); o += 4; break;
-            case '"': memcpy(out + o, "&quot;", 6); o += 6; break;
-            case '\'': memcpy(out + o, "&#39;", 5); o += 5; break;
-            default: out[o++] = (char)c; break;
-        }
-    }
+    size_t o = html_escape_into(out, in, (size_t)n);
     void *res = tash_str_new(out, (int64_t)o);
-    free(out);
+    if (out != stack_buf) free(out);
     return res;
 }
 
@@ -378,20 +418,123 @@ void *tash_env_get(void *name) {
 
 static int64_t g_app_db_handle = 0;
 static char g_app_public_root[4096] = "public";
+static char g_app_db_path[4096] = "";
+static _Thread_local sqlite3 *tls_app_db = NULL;
 
 void tash_app_configure(int64_t db, void *root) {
     g_app_db_handle = db;
+    g_app_db_path[0] = '\0';
+    if (db != 0) {
+        sqlite3 *main_db = (sqlite3 *)(intptr_t)db;
+        const char *filename = sqlite3_db_filename(main_db, "main");
+        if (filename != NULL && *filename != '\0') {
+            snprintf(g_app_db_path, sizeof(g_app_db_path), "%s", filename);
+        }
+    }
     const char *r = str_data(root);
     if (r == NULL || *r == '\0') r = "public";
     snprintf(g_app_public_root, sizeof(g_app_public_root), "%s", r);
 }
 
 int64_t tash_app_db(void) {
+    if (g_app_db_path[0] != '\0') {
+        if (tls_app_db == NULL) {
+            sqlite3 *opened = NULL;
+            int rc = sqlite3_open_v2(g_app_db_path, &opened,
+                                     SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX,
+                                     NULL);
+            if (rc == SQLITE_OK && opened != NULL) {
+                sqlite3_exec(opened,
+                    "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;"
+                    "PRAGMA foreign_keys=ON; PRAGMA mmap_size=134217728;",
+                    NULL, NULL, NULL);
+                tls_app_db = opened;
+            } else if (opened != NULL) {
+                sqlite3_close(opened);
+            }
+        }
+        if (tls_app_db != NULL) return (int64_t)(intptr_t)tls_app_db;
+    }
     return g_app_db_handle;
 }
 
 void *tash_app_root(void) {
     return tash_str_new(g_app_public_root, (int64_t)strlen(g_app_public_root));
+}
+
+/* In-process full-page cache for anonymous GET pages. Entries hold GC string
+ * pointers; the static cache array keeps them reachable. */
+#define TASH_CACHE_MAX 256
+#define TASH_CACHE_TTL 30
+
+typedef struct {
+    void *key;
+    void *value;
+    int64_t expires;
+} TashCacheEntry;
+
+static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static TashCacheEntry g_cache[TASH_CACHE_MAX];
+static int g_cache_next = 0;
+
+void *tash_cache_get(void *key) {
+    int64_t now = (int64_t)time(NULL);
+    void *found = NULL;
+    pthread_mutex_lock(&g_cache_lock);
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        TashCacheEntry *e = &g_cache[i];
+        if (e->key == NULL) continue;
+        if (e->expires < now) {
+            e->key = NULL;
+            e->value = NULL;
+            continue;
+        }
+        if (e->key == key || tash_str_eq(e->key, key)) {
+            found = e->value;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cache_lock);
+    return found != NULL ? found : tash_str_empty();
+}
+
+void tash_cache_set(void *key, void *value) {
+    if (key == NULL || value == NULL) return;
+    int64_t now = (int64_t)time(NULL);
+    pthread_mutex_lock(&g_cache_lock);
+    int slot = -1;
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        TashCacheEntry *e = &g_cache[i];
+        if (e->key == NULL || e->expires < now) {
+            if (slot < 0) slot = i;
+            continue;
+        }
+        if (e->key == key || tash_str_eq(e->key, key)) {
+            e->value = value;
+            e->expires = now + TASH_CACHE_TTL;
+            pthread_mutex_unlock(&g_cache_lock);
+            return;
+        }
+    }
+    if (slot < 0) {
+        slot = g_cache_next;
+        g_cache_next = (g_cache_next + 1) % TASH_CACHE_MAX;
+    }
+    g_cache[slot].key = key;
+    g_cache[slot].value = value;
+    g_cache[slot].expires = now + TASH_CACHE_TTL;
+    pthread_mutex_unlock(&g_cache_lock);
+}
+
+void tash_cache_clear(void) {
+    pthread_mutex_lock(&g_cache_lock);
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        g_cache[i].key = NULL;
+        g_cache[i].value = NULL;
+        g_cache[i].expires = 0;
+    }
+    g_cache_next = 0;
+    pthread_mutex_unlock(&g_cache_lock);
 }
 
 int64_t tash_env_int(void *name, int64_t fallback) {
@@ -1001,15 +1144,70 @@ int64_t tash_json_object_value(int64_t value, int64_t index) {
     return json_to_handle(n->items[index]);
 }
 
+static JsonNode *json_find_key(JsonNode *n, void *key) {
+    if (n == NULL || n->kind != JSON_OBJECT) return NULL;
+    for (int i = 0; i < n->count; i++) {
+        if (tash_str_eq(n->keys[i], key)) return n->items[i];
+    }
+    return NULL;
+}
+
 void *tash_json_get(int64_t value, void *key) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.get: value is not an object");
-    for (int i = 0; i < n->count; i++) {
-        if (tash_str_eq(n->keys[i], key)) {
-            return tash_result_new(0, json_to_handle(n->items[i]));
-        }
-    }
+    JsonNode *found = json_find_key(n, key);
+    if (found != NULL) return tash_result_new(0, json_to_handle(found));
     return tash_result_new(1, 0);
+}
+
+static JsonNode g_json_empty_object = { .kind = JSON_OBJECT };
+static JsonNode g_json_empty_array = { .kind = JSON_ARRAY };
+
+void *tash_json_get_str(int64_t value, void *key) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    JsonNode *found = json_find_key(n, key);
+    if (found != NULL && found->kind == JSON_STRING && found->sval != NULL) return found->sval;
+    return tash_str_empty();
+}
+
+int64_t tash_json_get_int(int64_t value, void *key, int64_t fallback) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    JsonNode *found = json_find_key(n, key);
+    if (found == NULL) return fallback;
+    if (found->kind == JSON_INT) return found->ival;
+    if (found->kind == JSON_STRING && found->sval != NULL) {
+        const char *s = str_data(found->sval);
+        char *end = NULL;
+        long long v = strtoll(s, &end, 10);
+        if (end != s) return (int64_t)v;
+    }
+    return fallback;
+}
+
+int8_t tash_json_get_bool(int64_t value, void *key, int8_t fallback) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    JsonNode *found = json_find_key(n, key);
+    if (found != NULL && found->kind == JSON_BOOL) return found->bval ? 1 : 0;
+    return fallback ? 1 : 0;
+}
+
+int64_t tash_json_get_obj(int64_t value, void *key) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    JsonNode *found = json_find_key(n, key);
+    if (found != NULL && found->kind == JSON_OBJECT) return json_to_handle(found);
+    return json_to_handle(&g_json_empty_object);
+}
+
+int64_t tash_json_get_arr(int64_t value, void *key) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    JsonNode *found = json_find_key(n, key);
+    if (found != NULL && found->kind == JSON_ARRAY) return json_to_handle(found);
+    return json_to_handle(&g_json_empty_array);
+}
+
+int8_t tash_json_has(int64_t value, void *key) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    return json_find_key(n, key) != NULL ? 1 : 0;
 }
 
 int64_t tash_json_null(void) { return json_to_handle(json_node(JSON_NULL)); }
@@ -1152,6 +1350,10 @@ void *tash_sqlite_open(void *path) {
         if (db) sqlite3_close(db);
         return res_err_str(err);
     }
+    sqlite3_exec(db,
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;"
+        "PRAGMA foreign_keys=ON; PRAGMA mmap_size=134217728;",
+        NULL, NULL, NULL);
     return res_ok_int((int64_t)(intptr_t)db);
 }
 

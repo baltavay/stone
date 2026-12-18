@@ -11,6 +11,12 @@ typedef struct TashString {
     char *data;
 } TashString;
 
+static TashString tash_empty_string = { 0, (char *)"" };
+
+void *tash_str_empty(void) {
+    return &tash_empty_string;
+}
+
 typedef struct TashUnionBox {
     int32_t tag;
     int32_t pad;
