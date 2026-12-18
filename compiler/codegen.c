@@ -697,6 +697,9 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_sm_starts_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
     { "tash_sm_ends_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
     { "tash_sm_index_of", TYG_I64, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_sm_strip", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_sm_downcase", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_sm_to_i", TYG_I64, 1, { TYG_PTR } },
     { "tash_json_parse", TYG_PTR, 1, { TYG_PTR } },
     { "tash_json_stringify", TYG_PTR, 1, { TYG_I64 } },
     { "tash_json_kind", TYG_I64, 1, { TYG_I64 } },
@@ -727,6 +730,20 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_json_object_new", TYG_I64, 0, { 0 } },
     { "tash_json_object_set", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
     { "tash_json_escape", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_json_merge", TYG_I64, 2, { TYG_I64, TYG_I64 } },
+    { "tash_buf_new", TYG_I64, 0, { 0 } },
+    { "tash_buf_append", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
+    { "tash_buf_append_int", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "tash_buf_to_string", TYG_PTR, 1, { TYG_I64 } },
+    { "tash_html_escape", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_url_decode", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_url_encode", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_url_query_get", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_env_get", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_env_int", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
+    { "tash_app_configure", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
+    { "tash_app_db", TYG_I64, 0, { 0 } },
+    { "tash_app_root", TYG_PTR, 0, { 0 } },
     { "tash_sqlite_open", TYG_PTR, 1, { TYG_PTR } },
     { "tash_sqlite_close", TYG_VOID, 1, { TYG_I64 } },
     { "tash_sqlite_exec", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
@@ -737,6 +754,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_sqlite_get_int", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_I64 } },
     { "tash_sqlite_is_null", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_I64 } },
     { "tash_sqlite_free_result", TYG_VOID, 1, { TYG_I64 } },
+    { "tash_sqlite_quote", TYG_PTR, 1, { TYG_PTR } },
     { "tash_redis_connect", TYG_PTR, 2, { TYG_PTR, TYG_I64 } },
     { "tash_redis_close", TYG_VOID, 1, { TYG_I64 } },
     { "tash_redis_cmd", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
@@ -747,6 +765,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_http_bind_tcp", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
     { "tash_http_run", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
     { "tash_http_close", TYG_VOID, 1, { TYG_I64 } },
+    { "tash_http_serve_static", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
 };
 
 typedef struct StdFunctionDef {
@@ -788,6 +807,7 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Json.object_new", "tash_json_object_new", "Int", 0, { 0 } },
     { "Std::Json.object_set", "tash_json_object_set", "Void", 3, { "Int", "String", "Int" } },
     { "Std::Json.escape", "tash_json_escape", "String", 1, { "String" } },
+    { "Std::Json.merge", "tash_json_merge", "Int", 2, { "Int", "Int" } },
     { "Std::Sqlite.open", "tash_sqlite_open", "Result(Int,String)", 1, { "String" } },
     { "Std::Sqlite.close", "tash_sqlite_close", "Void", 1, { "Int" } },
     { "Std::Sqlite.exec", "tash_sqlite_exec", "Result(Int,String)", 2, { "Int", "String" } },
@@ -798,6 +818,7 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Sqlite.get_int", "tash_sqlite_get_int", "Int", 3, { "Int", "Int", "Int" } },
     { "Std::Sqlite.is_null", "tash_sqlite_is_null", "Bool", 3, { "Int", "Int", "Int" } },
     { "Std::Sqlite.free_result", "tash_sqlite_free_result", "Void", 1, { "Int" } },
+    { "Std::Sqlite.quote", "tash_sqlite_quote", "String", 1, { "String" } },
     { "Std::Redis.connect", "tash_redis_connect", "Result(Int,String)", 2, { "String", "Int" } },
     { "Std::Redis.close", "tash_redis_close", "Void", 1, { "Int" } },
     { "Std::Redis.cmd", "tash_redis_cmd", "Result(String,String)", 2, { "Int", "String" } },
@@ -807,6 +828,20 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Http.bind_tcp", "tash_http_bind_tcp", "String", 2, { "Int", "Int" } },
     { "Std::Http.run", "tash_http_run", "Void", 2, { "Int", "Int" } },
     { "Std::Http.close", "tash_http_close", "Void", 1, { "Int" } },
+    { "Std::Http.serve_static", "tash_http_serve_static", "Bool", 3, { "Std::Http::Context", "String", "String" } },
+    { "Std::Buf.new", "tash_buf_new", "Int", 0, { 0 } },
+    { "Std::Buf.append", "tash_buf_append", "Void", 2, { "Int", "String" } },
+    { "Std::Buf.append_int", "tash_buf_append_int", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.to_string", "tash_buf_to_string", "String", 1, { "Int" } },
+    { "Std::Html.escape", "tash_html_escape", "String", 1, { "String" } },
+    { "Std::Url.decode", "tash_url_decode", "String", 1, { "String" } },
+    { "Std::Url.encode", "tash_url_encode", "String", 1, { "String" } },
+    { "Std::Url.query_get", "tash_url_query_get", "String", 2, { "String", "String" } },
+    { "Std::Env.get", "tash_env_get", "String", 1, { "String" } },
+    { "Std::Env.get_int", "tash_env_int", "Int", 2, { "String", "Int" } },
+    { "Std::App.configure", "tash_app_configure", "Void", 2, { "Int", "String" } },
+    { "Std::App.db", "tash_app_db", "Int", 0, { 0 } },
+    { "Std::App.root", "tash_app_root", "String", 0, { 0 } },
 };
 
 static const StdFunctionDef *find_std_function(const char *name) {
@@ -1734,6 +1769,21 @@ static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **
         CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
         tyg_val a[2] = { base.val, needle.val };
         return cval(runtime_call(ctx, "tash_sm_index_of", a, 2), ty_int64());
+    }
+    if (strcmp(name, "strip") == 0) {
+        if (argc != 0) fatal_line(line, "String#strip takes no arguments");
+        tyg_val a[1] = { base.val };
+        return cval(runtime_call(ctx, "tash_sm_strip", a, 1), ty_string());
+    }
+    if (strcmp(name, "downcase") == 0) {
+        if (argc != 0) fatal_line(line, "String#downcase takes no arguments");
+        tyg_val a[1] = { base.val };
+        return cval(runtime_call(ctx, "tash_sm_downcase", a, 1), ty_string());
+    }
+    if (strcmp(name, "to_i") == 0) {
+        if (argc != 0) fatal_line(line, "String#to_i takes no arguments");
+        tyg_val a[1] = { base.val };
+        return cval(runtime_call(ctx, "tash_sm_to_i", a, 1), ty_int64());
     }
     fatal_line(line, "String has no method '%s'", name);
     return cval(0, ty_void());

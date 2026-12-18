@@ -13,6 +13,7 @@ module Std::Http::Request
   path : String
   query : String
   body : String
+  locale : String
 end
 
 module Std::Http::Response

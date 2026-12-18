@@ -169,6 +169,69 @@ int8_t tash_sm_ends_with(void *s, void *needle) {
     return (n->len == 0 || memcmp(str->data + str->len - n->len, n->data, (size_t)n->len) == 0) ? 1 : 0;
 }
 
+void *tash_sm_strip(void *s) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || str->len == 0) return tash_str_new("", 0);
+    int64_t start = 0;
+    int64_t end = str->len;
+    while (start < end && (unsigned char)str->data[start] <= ' ') start++;
+    while (end > start && (unsigned char)str->data[end - 1] <= ' ') end--;
+    return tash_str_new(str->data + start, end - start);
+}
+
+void *tash_sm_downcase(void *s) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || str->len == 0) return tash_str_new("", 0);
+    void *out = tash_str_new(str->data, str->len);
+    TashString *o = (TashString *)out;
+    int64_t i = 0;
+    while (i < o->len) {
+        unsigned char c = (unsigned char)o->data[i];
+        if (c >= 'A' && c <= 'Z') {
+            o->data[i] = (char)(c + 32);
+            i++;
+        } else if (c == 0xD0 && i + 1 < o->len) {
+            unsigned char d = (unsigned char)o->data[i + 1];
+            if (d == 0x81) { o->data[i] = (char)0xD1; o->data[i + 1] = (char)0x91; }
+            else if (d >= 0x90 && d <= 0x9F) { o->data[i + 1] = (char)(d + 0x20); }
+            else if (d >= 0xA0 && d <= 0xAF) { o->data[i] = (char)0xD1; o->data[i + 1] = (char)(d - 0x20); }
+            i += 2;
+        } else if (c == 0xD1 && i + 1 < o->len) {
+            i += 2;
+        } else if (c == 0xD2 && i + 1 < o->len) {
+            unsigned char d = (unsigned char)o->data[i + 1];
+            if (d >= 0xA0 && d <= 0xAE) { o->data[i + 1] = (char)(d + 1); }
+            i += 2;
+        } else if (c == 0xD3 && i + 1 < o->len) {
+            unsigned char d = (unsigned char)o->data[i + 1];
+            if (d >= 0x80 && d <= 0xAE && d != 0x81) { o->data[i + 1] = (char)(d + 1); }
+            i += 2;
+        } else {
+            i++;
+        }
+    }
+    return out;
+}
+
+int64_t tash_sm_to_i(void *s) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || str->len == 0) return 0;
+    const char *p = str->data;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    int neg = 0;
+    if (*p == '-') { neg = 1; p++; }
+    else if (*p == '+') p++;
+    int64_t v = 0;
+    int any = 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (*p - '0');
+        p++;
+        any = 1;
+    }
+    if (!any) return 0;
+    return neg ? -v : v;
+}
+
 int64_t tash_sm_index_of(void *s, void *needle) {
     TashString *str = (TashString *)s;
     TashString *n = (TashString *)needle;

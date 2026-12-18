@@ -367,12 +367,30 @@ server.listen
   `"127.0.0.1:8080"`; `server.listen` blocks serving until terminated; `server.run(max_requests)`
   stops after N completed requests (useful for tests).
 - `context.request` fields: `method`, `path`, `query`, `body` (request bodies are not parsed
-  yet). `context.response` fields: `status` (default 200), `content_type` (default
-  `text/plain`), `body`, plus `print(text)` which appends to `body`.
+  yet), and `locale` (from the `locale` cookie, normalized to `ru`/`kg`/`en`).
+  `context.response` fields: `status` (default 200), `content_type` (default `text/plain`),
+  `body`, plus `print(text)` which appends to `body`.
+- `Std::Http.serve_static(context, root, path)` serves files below `root` for `/css/`,
+  `/js/`, `/assets/`, `/uploads/`, `/favicon.ico`, `/robots.txt`, and `/mix-manifest.json`;
+  it returns `true` after writing a 200 or 404 response, or `false` when the route is dynamic.
 - Routing is ordinary handler code: inspect `context.request.path`/`method` and set the
   response. There is no separate route table in the DSL.
 - Handler blocks are compiled to C callbacks; they cannot capture local variables from the
-  enclosing scope yet and may reference top-level functions/modules.
+  enclosing scope yet and may reference top-level functions/modules. Use
+  `Std::App.configure(db, root)` / `Std::App.db()` / `Std::App.root()` to pass shared
+  configuration into handlers without closures.
+
+### Web/string helper intrinsics
+
+- `Std::Buf` builds large HTML/strings efficiently: `new()`, `append(buf, s)`,
+  `append_int(buf, n)`, `to_string(buf)`.
+- `Std::Html.escape(s)` escapes HTML text/attributes (`& < > " '`).
+- `Std::Url.decode`, `Std::Url.encode`, and `Std::Url.query_get(query, key)` decode paths,
+  form-encode query values, and read the first matching query parameter.
+- `Std::Env.get(name)` / `Std::Env.get_int(name, fallback)` read environment variables.
+- `Std::Json.merge(base, overlay)` recursively overlays JSON objects/arrays (used for widget
+  translations); `Std::Sqlite.quote(s)` returns a safely quoted SQL string literal.
+- String methods: `strip`, `downcase` (ASCII + Cyrillic), and `to_i`.
 
 Run the hello-world server and benchmark:
 

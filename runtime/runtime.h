@@ -22,6 +22,9 @@ int8_t tash_sm_contains(void *s, void *needle);
 int8_t tash_sm_starts_with(void *s, void *needle);
 int8_t tash_sm_ends_with(void *s, void *needle);
 int64_t tash_sm_index_of(void *s, void *needle);
+void *tash_sm_strip(void *s);
+void *tash_sm_downcase(void *s);
+int64_t tash_sm_to_i(void *s);
 void *tash_int_to_str(int64_t value);
 void *tash_float_to_str(double value);
 void *tash_bool_to_str(int8_t value);
@@ -69,6 +72,22 @@ void tash_json_array_push(int64_t array, int64_t item);
 int64_t tash_json_object_new(void);
 void tash_json_object_set(int64_t object, void *key, int64_t item);
 void *tash_json_escape(void *s);
+int64_t tash_json_merge(int64_t base, int64_t overlay);
+
+/* Web/string-building helpers for std applications. */
+int64_t tash_buf_new(void);
+void tash_buf_append(int64_t buffer, void *s);
+void tash_buf_append_int(int64_t buffer, int64_t value);
+void *tash_buf_to_string(int64_t buffer);
+void *tash_html_escape(void *s);
+void *tash_url_decode(void *s);
+void *tash_url_encode(void *s);
+void *tash_url_query_get(void *query, void *key);
+void *tash_env_get(void *name);
+int64_t tash_env_int(void *name, int64_t fallback);
+void tash_app_configure(int64_t db, void *root);
+int64_t tash_app_db(void);
+void *tash_app_root(void);
 
 /* SQLite and Redis handles are opaque runtime objects passed as Int64. */
 void *tash_sqlite_open(void *path);
@@ -81,6 +100,7 @@ void *tash_sqlite_get(int64_t result, int64_t row, int64_t col);
 int64_t tash_sqlite_get_int(int64_t result, int64_t row, int64_t col);
 int8_t tash_sqlite_is_null(int64_t result, int64_t row, int64_t col);
 void tash_sqlite_free_result(int64_t result);
+void *tash_sqlite_quote(void *s);
 
 void *tash_redis_connect(void *host, int64_t port);
 void tash_redis_close(int64_t conn);
@@ -94,6 +114,7 @@ int64_t tash_http_server_with_handler(void *handler);
 void *tash_http_bind_tcp(int64_t server, int64_t port);
 void tash_http_run(int64_t server, int64_t max_requests);
 void tash_http_close(int64_t server);
+int8_t tash_http_serve_static(void *ctx, void *root, void *path);
 
 #ifdef __cplusplus
 }

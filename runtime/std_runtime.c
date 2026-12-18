@@ -26,6 +26,7 @@
 #include <strings.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -67,6 +68,198 @@ static void *res_err_c(const char *msg) {
 
 static void *res_ok_str(void *str) {
     return tash_result_new(0, (int64_t)(intptr_t)str);
+}
+
+/* ================================================================== */
+/* Web/string building helpers                                        */
+/* ================================================================== */
+
+typedef struct TashBuf {
+    char *data;
+    size_t len;
+    size_t cap;
+} TashBuf;
+
+int64_t tash_buf_new(void) {
+    TashBuf *b = (TashBuf *)GC_MALLOC(sizeof(TashBuf));
+    if (b == NULL) std_panicf("Std::Buf: out of memory");
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    return (int64_t)(intptr_t)b;
+}
+
+static TashBuf *buf_from_handle(int64_t h) {
+    if (h == 0) std_panicf("Std::Buf: invalid handle");
+    return (TashBuf *)(intptr_t)h;
+}
+
+static void buf_reserve(TashBuf *b, size_t extra) {
+    if (b->len + extra + 1 <= b->cap) return;
+    size_t cap = b->cap ? b->cap : 256;
+    while (cap < b->len + extra + 1) cap *= 2;
+    char *p = (char *)GC_REALLOC(b->data, cap);
+    if (p == NULL) std_panicf("Std::Buf: out of memory");
+    b->data = p;
+    b->cap = cap;
+}
+
+void tash_buf_append(int64_t handle, void *s) {
+    TashBuf *b = buf_from_handle(handle);
+    int64_t n = str_len(s);
+    if (n <= 0) return;
+    buf_reserve(b, (size_t)n);
+    memcpy(b->data + b->len, str_data(s), (size_t)n);
+    b->len += (size_t)n;
+    b->data[b->len] = '\0';
+}
+
+void tash_buf_append_int(int64_t handle, int64_t value) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%" PRId64, value);
+    if (n < 0) n = 0;
+    tash_buf_append(handle, tash_str_new(tmp, n));
+}
+
+void *tash_buf_to_string(int64_t handle) {
+    TashBuf *b = buf_from_handle(handle);
+    return tash_str_new(b->data ? b->data : "", (int64_t)b->len);
+}
+
+void *tash_html_escape(void *s) {
+    const char *in = str_data(s);
+    int64_t n = str_len(s);
+    size_t cap = (size_t)n * 6 + 1;
+    char *out = (char *)malloc(cap);
+    if (out == NULL) std_panicf("Std::Html.escape: out of memory");
+    size_t o = 0;
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        switch (c) {
+            case '&': memcpy(out + o, "&amp;", 5); o += 5; break;
+            case '<': memcpy(out + o, "&lt;", 4); o += 4; break;
+            case '>': memcpy(out + o, "&gt;", 4); o += 4; break;
+            case '"': memcpy(out + o, "&quot;", 6); o += 6; break;
+            case '\'': memcpy(out + o, "&#39;", 5); o += 5; break;
+            default: out[o++] = (char)c; break;
+        }
+    }
+    void *res = tash_str_new(out, (int64_t)o);
+    free(out);
+    return res;
+}
+
+static int hexval(int c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void *url_decode_impl(const char *in, size_t n, int plus_space) {
+    char *out = (char *)malloc(n + 1);
+    if (out == NULL) std_panicf("Std::Url.decode: out of memory");
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (in[i] == '%' && i + 2 < n) {
+            int hi = hexval((unsigned char)in[i + 1]);
+            int lo = hexval((unsigned char)in[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out[o++] = (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        if (plus_space && in[i] == '+') out[o++] = ' ';
+        else out[o++] = in[i];
+    }
+    void *res = tash_str_new(out, (int64_t)o);
+    free(out);
+    return res;
+}
+
+void *tash_url_decode(void *s) {
+    return url_decode_impl(str_data(s), (size_t)str_len(s), 0);
+}
+
+void *tash_url_encode(void *s) {
+    const char *in = str_data(s);
+    size_t n = (size_t)str_len(s);
+    char *out = (char *)malloc(n * 3 + 1);
+    if (out == NULL) std_panicf("Std::Url.encode: out of memory");
+    size_t o = 0;
+    static const char *hex = "0123456789ABCDEF";
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            out[o++] = (char)c;
+        } else {
+            out[o++] = '%';
+            out[o++] = hex[c >> 4];
+            out[o++] = hex[c & 15];
+        }
+    }
+    void *res = tash_str_new(out, (int64_t)o);
+    free(out);
+    return res;
+}
+
+void *tash_url_query_get(void *query, void *key) {
+    const char *q = str_data(query);
+    size_t qlen = (size_t)str_len(query);
+    const char *k = str_data(key);
+    size_t klen = (size_t)str_len(key);
+    size_t pos = 0;
+    while (pos <= qlen) {
+        size_t end = pos;
+        while (end < qlen && q[end] != '&') end++;
+        size_t eq = pos;
+        while (eq < end && q[eq] != '=') eq++;
+        void *dec_key = url_decode_impl(q + pos, eq - pos, 1);
+        if ((size_t)str_len(dec_key) == klen && memcmp(str_data(dec_key), k, klen) == 0) {
+            if (eq + 1 <= end) {
+                return url_decode_impl(q + eq + 1, end - (eq + 1), 1);
+            }
+            return tash_str_new("", 0);
+        }
+        if (end >= qlen) break;
+        pos = end + 1;
+    }
+    return tash_str_new("", 0);
+}
+
+void *tash_env_get(void *name) {
+    const char *v = getenv(str_data(name));
+    if (v == NULL) return tash_str_new("", 0);
+    return tash_str_new(v, (int64_t)strlen(v));
+}
+
+static int64_t g_app_db_handle = 0;
+static char g_app_public_root[4096] = "public";
+
+void tash_app_configure(int64_t db, void *root) {
+    g_app_db_handle = db;
+    const char *r = str_data(root);
+    if (r == NULL || *r == '\0') r = "public";
+    snprintf(g_app_public_root, sizeof(g_app_public_root), "%s", r);
+}
+
+int64_t tash_app_db(void) {
+    return g_app_db_handle;
+}
+
+void *tash_app_root(void) {
+    return tash_str_new(g_app_public_root, (int64_t)strlen(g_app_public_root));
+}
+
+int64_t tash_env_int(void *name, int64_t fallback) {
+    const char *v = getenv(str_data(name));
+    if (v == NULL || *v == '\0') return fallback;
+    char *end = NULL;
+    long long n = strtoll(v, &end, 10);
+    if (end == v) return fallback;
+    return (int64_t)n;
 }
 
 /* ================================================================== */
@@ -731,6 +924,60 @@ void tash_json_object_set(int64_t object, void *key, int64_t item) {
     n->count++;
 }
 
+static int json_blank(JsonNode *n) {
+    if (n == NULL) return 1;
+    if (n->kind == JSON_STRING) return str_len(n->sval) == 0;
+    if (n->kind == JSON_ARRAY) return n->count == 0;
+    if (n->kind == JSON_OBJECT) return n->count == 0;
+    return 0;
+}
+
+static JsonNode *json_merge_nodes(JsonNode *base, JsonNode *over) {
+    if (base != NULL && over != NULL && base->kind == JSON_OBJECT && over->kind == JSON_OBJECT) {
+        JsonNode *out = json_node(JSON_OBJECT);
+        for (int i = 0; i < base->count; i++) {
+            if (!json_object_grow(out)) break;
+            out->keys[out->count] = base->keys[i];
+            out->items[out->count] = base->items[i];
+            out->count++;
+        }
+        for (int i = 0; i < over->count; i++) {
+            if (json_blank(over->items[i])) continue;
+            int found = -1;
+            for (int j = 0; j < out->count; j++) {
+                if (tash_str_eq(out->keys[j], over->keys[i])) { found = j; break; }
+            }
+            if (found >= 0) out->items[found] = json_merge_nodes(out->items[found], over->items[i]);
+            else {
+                if (!json_object_grow(out)) break;
+                out->keys[out->count] = over->keys[i];
+                out->items[out->count] = over->items[i];
+                out->count++;
+            }
+        }
+        return out;
+    }
+    if (base != NULL && over != NULL && base->kind == JSON_ARRAY && over->kind == JSON_ARRAY) {
+        JsonNode *out = json_node(JSON_ARRAY);
+        for (int i = 0; i < over->count; i++) {
+            if (!json_array_grow(out)) break;
+            if (i < base->count) out->items[out->count++] = json_merge_nodes(base->items[i], over->items[i]);
+            else out->items[out->count++] = over->items[i];
+        }
+        return out;
+    }
+    return over;
+}
+
+int64_t tash_json_merge(int64_t base_h, int64_t over_h) {
+    JsonNode *base = json_from_handle(base_h);
+    JsonNode *over = json_from_handle(over_h);
+    if (base->kind != JSON_OBJECT) std_panicf("Std::Json.merge: base is not an object");
+    if (over->kind != JSON_OBJECT) std_panicf("Std::Json.merge: overlay is not an object");
+    JsonNode *out = json_merge_nodes(base, over);
+    return json_to_handle(out);
+}
+
 void *tash_json_escape(void *s) {
     JsonBuf b;
     memset(&b, 0, sizeof(b));
@@ -891,6 +1138,23 @@ void tash_sqlite_free_result(int64_t result) {
         r->magic = 0;
         GC_FREE(r);
     }
+}
+
+void *tash_sqlite_quote(void *s) {
+    const char *in = str_data(s);
+    size_t n = (size_t)str_len(s);
+    char *out = (char *)malloc(n * 2 + 3);
+    if (out == NULL) std_panicf("Std::Sqlite.quote: out of memory");
+    size_t o = 0;
+    out[o++] = '\'';
+    for (size_t i = 0; i < n; i++) {
+        if (in[i] == '\'') out[o++] = '\'';
+        out[o++] = in[i];
+    }
+    out[o++] = '\'';
+    void *res = tash_str_new(out, (int64_t)o);
+    free(out);
+    return res;
 }
 
 /* ================================================================== */
@@ -1397,11 +1661,43 @@ static void http_scan_headers(const char *headers, size_t hlen, int *keep_alive,
     }
 }
 
+static const char *http_cookie_locale(const char *headers, size_t hlen) {
+    size_t pos = 0;
+    while (pos < hlen) {
+        size_t end = pos;
+        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
+        size_t len = end - pos;
+        if (len >= 7 && strncasecmp(headers + pos, "cookie:", 7) == 0) {
+            const char *v = headers + pos + 7;
+            size_t vlen = len - 7;
+            size_t i = 0;
+            while (i < vlen) {
+                while (i < vlen && (v[i] == ' ' || v[i] == '\t' || v[i] == ';')) i++;
+                size_t start = i;
+                while (i < vlen && v[i] != ';') i++;
+                size_t flen = i - start;
+                if (flen >= 7 && strncasecmp(v + start, "locale=", 7) == 0) {
+                    const char *val = v + start + 7;
+                    size_t vl = flen - 7;
+                    while (vl > 0 && (val[vl - 1] == ' ' || val[vl - 1] == '\t')) vl--;
+                    if (vl == 2 && memcmp(val, "kg", 2) == 0) return "kg";
+                    if (vl == 2 && memcmp(val, "en", 2) == 0) return "en";
+                    if (vl == 2 && memcmp(val, "ru", 2) == 0) return "ru";
+                    return "ru";
+                }
+            }
+        }
+        pos = end + 2;
+    }
+    return "ru";
+}
+
 typedef struct TashHttpReqData {
     void *method;
     void *path;
     void *query;
     void *body;
+    void *locale;
 } TashHttpReqData;
 
 typedef struct TashHttpCtxData {
@@ -1414,6 +1710,91 @@ typedef struct TashHttpResData {
     void *content_type;
     void *body;
 } TashHttpResData;
+
+static const char *http_mime_for(const char *path) {
+    const char *ext = strrchr(path, '.');
+    if (ext == NULL) return "application/octet-stream";
+    if (strcasecmp(ext, ".css") == 0) return "text/css; charset=utf-8";
+    if (strcasecmp(ext, ".js") == 0) return "text/javascript; charset=utf-8";
+    if (strcasecmp(ext, ".json") == 0) return "application/json; charset=utf-8";
+    if (strcasecmp(ext, ".html") == 0 || strcasecmp(ext, ".htm") == 0) return "text/html; charset=utf-8";
+    if (strcasecmp(ext, ".txt") == 0) return "text/plain; charset=utf-8";
+    if (strcasecmp(ext, ".xml") == 0) return "application/xml; charset=utf-8";
+    if (strcasecmp(ext, ".png") == 0) return "image/png";
+    if (strcasecmp(ext, ".jpg") == 0 || strcasecmp(ext, ".jpeg") == 0) return "image/jpeg";
+    if (strcasecmp(ext, ".gif") == 0) return "image/gif";
+    if (strcasecmp(ext, ".webp") == 0) return "image/webp";
+    if (strcasecmp(ext, ".svg") == 0) return "image/svg+xml";
+    if (strcasecmp(ext, ".ico") == 0) return "image/x-icon";
+    if (strcasecmp(ext, ".pdf") == 0) return "application/pdf";
+    if (strcasecmp(ext, ".woff") == 0) return "font/woff";
+    if (strcasecmp(ext, ".woff2") == 0) return "font/woff2";
+    if (strcasecmp(ext, ".ttf") == 0) return "font/ttf";
+    if (strcasecmp(ext, ".mp4") == 0) return "video/mp4";
+    return "application/octet-stream";
+}
+
+static int http_is_static_path(const char *p) {
+    if (strncmp(p, "/css/", 5) == 0) return 1;
+    if (strncmp(p, "/js/", 4) == 0) return 1;
+    if (strncmp(p, "/assets/", 8) == 0) return 1;
+    if (strncmp(p, "/uploads/", 9) == 0) return 1;
+    if (strcmp(p, "/favicon.ico") == 0) return 1;
+    if (strcmp(p, "/robots.txt") == 0) return 1;
+    if (strcmp(p, "/mix-manifest.json") == 0) return 1;
+    return 0;
+}
+
+int8_t tash_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
+    const char *path = str_data(path_raw);
+    if (!http_is_static_path(path)) return 0;
+    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
+    if (ctx == NULL || ctx->response == NULL) return 0;
+    TashHttpResData *res = (TashHttpResData *)ctx->response;
+    res->status = 404;
+    res->content_type = tash_str_new("text/plain; charset=utf-8", 25);
+    res->body = tash_str_new("Not Found", 9);
+    if (strstr(path, "..") != NULL || strstr(path, "//") != NULL) return 1;
+    const char *root = str_data(root_raw);
+    size_t rlen = (size_t)str_len(root_raw);
+    size_t plen = strlen(path);
+    char *full = (char *)malloc(rlen + plen + 1);
+    if (full == NULL) return 1;
+    memcpy(full, root, rlen);
+    while (rlen > 0 && root[rlen - 1] == '/') rlen--;
+    memcpy(full + rlen, path, plen + 1);
+    int fd = open(full, O_RDONLY);
+    if (fd < 0) {
+        free(full);
+        return 1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        free(full);
+        return 1;
+    }
+    size_t size = (size_t)st.st_size;
+    char *buf = (char *)malloc(size > 0 ? size : 1);
+    if (buf == NULL) {
+        close(fd);
+        free(full);
+        return 1;
+    }
+    size_t got = 0;
+    while (got < size) {
+        ssize_t n = read(fd, buf + got, size - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    res->status = 200;
+    res->content_type = tash_str_new(http_mime_for(path), (int64_t)strlen(http_mime_for(path)));
+    res->body = tash_str_new(buf, (int64_t)got);
+    free(buf);
+    free(full);
+    return 1;
+}
 
 static int http_parse_request(HttpWorker *w, HttpConn *c) {
     HttpServer *s = w->server;
@@ -1476,10 +1857,13 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         TashStrView method_v = { (int64_t)mlen, method };
         TashStrView path_v = { (int64_t)path_len, path };
         TashStrView query_v = { (int64_t)query_len, query };
+        const char *locale_val = http_cookie_locale(c->rbuf, hlen);
+        TashStrView locale_v = { 2, locale_val };
         req.method = &method_v;
         req.path = &path_v;
         req.query = &query_v;
         req.body = s->empty_str;
+        req.locale = &locale_v;
         res.status = 200;
         res.content_type = s->default_content_type;
         res.body = s->empty_str;
