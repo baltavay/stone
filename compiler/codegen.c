@@ -744,6 +744,13 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_app_configure", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
     { "tash_app_db", TYG_I64, 0, { 0 } },
     { "tash_app_root", TYG_PTR, 0, { 0 } },
+    { "tash_bcrypt_verify", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_session_create", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
+    { "tash_session_user", TYG_I64, 1, { TYG_PTR } },
+    { "tash_session_destroy", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_fs_write", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_fs_remove", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_fs_mkdirs", TYG_PTR, 1, { TYG_PTR } },
     { "tash_sqlite_open", TYG_PTR, 1, { TYG_PTR } },
     { "tash_sqlite_close", TYG_VOID, 1, { TYG_I64 } },
     { "tash_sqlite_exec", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
@@ -842,6 +849,13 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::App.configure", "tash_app_configure", "Void", 2, { "Int", "String" } },
     { "Std::App.db", "tash_app_db", "Int", 0, { 0 } },
     { "Std::App.root", "tash_app_root", "String", 0, { 0 } },
+    { "Std::Auth.bcrypt_verify", "tash_bcrypt_verify", "Bool", 2, { "String", "String" } },
+    { "Std::Session.create", "tash_session_create", "String", 2, { "Int", "Int" } },
+    { "Std::Session.user_id", "tash_session_user", "Int", 1, { "String" } },
+    { "Std::Session.destroy", "tash_session_destroy", "Void", 1, { "String" } },
+    { "Std::Fs.write", "tash_fs_write", "Result(Int,String)", 2, { "String", "String" } },
+    { "Std::Fs.remove", "tash_fs_remove", "Result(Int,String)", 1, { "String" } },
+    { "Std::Fs.mkdirs", "tash_fs_mkdirs", "Result(Int,String)", 1, { "String" } },
 };
 
 static const StdFunctionDef *find_std_function(const char *name) {

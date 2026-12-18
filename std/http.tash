@@ -14,12 +14,15 @@ module Std::Http::Request
   query : String
   body : String
   locale : String
+  cookies : String
+  content_type : String
 end
 
 module Std::Http::Response
   status : Int
   content_type : String
   body : String
+  headers : String
 
   def print(text : String)
     @body = @body + text

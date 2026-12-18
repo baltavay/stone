@@ -5,6 +5,7 @@
 #include "runtime.h"
 
 #include <arpa/inet.h>
+#include <crypt.h>
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -28,6 +29,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/random.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ================================================================== */
@@ -227,6 +230,144 @@ void *tash_url_query_get(void *query, void *key) {
         pos = end + 1;
     }
     return tash_str_new("", 0);
+}
+
+/* ================================================================== */
+/* Auth/session/filesystem helpers                                    */
+/* ================================================================== */
+
+int8_t tash_bcrypt_verify(void *password, void *hash) {
+    if (password == NULL || hash == NULL) return 0;
+    struct crypt_data data;
+    memset(&data, 0, sizeof(data));
+    char *got = crypt_r(str_data(password), str_data(hash), &data);
+    if (got == NULL) return 0;
+    return strcmp(got, str_data(hash)) == 0 ? 1 : 0;
+}
+
+typedef struct TashSession {
+    char token[65];
+    int64_t user_id;
+    int64_t expires_at;
+    struct TashSession *next;
+} TashSession;
+
+static pthread_mutex_t g_session_lock = PTHREAD_MUTEX_INITIALIZER;
+static TashSession *g_sessions = NULL;
+
+static void session_fill_token(char *out, size_t len) {
+    unsigned char raw[32];
+    ssize_t got = 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    if (fd >= 0) {
+        got = read(fd, raw, sizeof(raw));
+        close(fd);
+    }
+    if (got < 16) {
+        uint64_t seed = (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
+        for (size_t i = 0; i < sizeof(raw); i++) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            raw[i] = (unsigned char)(seed >> 33);
+        }
+    }
+    static const char *hex = "0123456789abcdef";
+    size_t n = (len - 1) / 2;
+    if (n > sizeof(raw)) n = sizeof(raw);
+    for (size_t i = 0; i < n; i++) {
+        out[i * 2] = hex[raw[i] >> 4];
+        out[i * 2 + 1] = hex[raw[i] & 15];
+    }
+    out[n * 2] = '\0';
+}
+
+void *tash_session_create(int64_t user_id, int64_t ttl_seconds) {
+    TashSession *s = (TashSession *)GC_MALLOC(sizeof(TashSession));
+    if (s == NULL) std_panicf("Std::Session: out of memory");
+    session_fill_token(s->token, 33);
+    s->user_id = user_id;
+    s->expires_at = (int64_t)time(NULL) + (ttl_seconds > 0 ? ttl_seconds : 2592000);
+    pthread_mutex_lock(&g_session_lock);
+    s->next = g_sessions;
+    g_sessions = s;
+    pthread_mutex_unlock(&g_session_lock);
+    return tash_str_new(s->token, (int64_t)strlen(s->token));
+}
+
+int64_t tash_session_user(void *token) {
+    if (token == NULL) return 0;
+    const char *tok = str_data(token);
+    int64_t now = (int64_t)time(NULL);
+    int64_t uid = 0;
+    pthread_mutex_lock(&g_session_lock);
+    TashSession **pp = &g_sessions;
+    while (*pp != NULL) {
+        TashSession *s = *pp;
+        if (s->expires_at < now) {
+            *pp = s->next;
+            continue;
+        }
+        if (strcmp(s->token, tok) == 0) {
+            uid = s->user_id;
+            break;
+        }
+        pp = &s->next;
+    }
+    pthread_mutex_unlock(&g_session_lock);
+    return uid;
+}
+
+void tash_session_destroy(void *token) {
+    if (token == NULL) return;
+    const char *tok = str_data(token);
+    pthread_mutex_lock(&g_session_lock);
+    TashSession **pp = &g_sessions;
+    while (*pp != NULL) {
+        TashSession *s = *pp;
+        if (strcmp(s->token, tok) == 0) {
+            *pp = s->next;
+            break;
+        }
+        pp = &s->next;
+    }
+    pthread_mutex_unlock(&g_session_lock);
+}
+
+void *tash_fs_write(void *path, void *data) {
+    const char *p = str_data(path);
+    FILE *f = fopen(p, "wb");
+    if (f == NULL) return res_err_c(strerror(errno));
+    int64_t n = str_len(data);
+    if (n > 0 && fwrite(str_data(data), 1, (size_t)n, f) != (size_t)n) {
+        int err = errno;
+        fclose(f);
+        return res_err_c(strerror(err ? err : EIO));
+    }
+    if (fclose(f) != 0) return res_err_c(strerror(errno));
+    return res_ok_int(n);
+}
+
+void *tash_fs_remove(void *path) {
+    const char *p = str_data(path);
+    if (unlink(p) == 0) return res_ok_int(1);
+    if (errno == ENOENT) return res_ok_int(0);
+    return res_err_c(strerror(errno));
+}
+
+void *tash_fs_mkdirs(void *path) {
+    char buf[4096];
+    size_t n = (size_t)str_len(path);
+    if (n == 0 || n >= sizeof(buf)) return res_err_c("path too long");
+    memcpy(buf, str_data(path), n + 1);
+    while (n > 1 && buf[n - 1] == '/') buf[--n] = '\0';
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(buf, 0755) != 0 && errno != EEXIST) return res_err_c(strerror(errno));
+            *p = '/';
+        }
+    }
+    if (mkdir(buf, 0755) != 0 && errno != EEXIST) return res_err_c(strerror(errno));
+    return res_ok_int(1);
 }
 
 void *tash_env_get(void *name) {
@@ -1417,6 +1558,7 @@ void *tash_redis_del(int64_t conn, void *key) {
 
 #define HTTP_MAGIC 0x54415348u
 #define HTTP_RBUF_SIZE 8192
+#define HTTP_MAX_BODY (64 * 1024 * 1024)
 
 typedef void (*HttpCtxHandlerFn)(void *ctx);
 
@@ -1427,7 +1569,8 @@ typedef struct TashStrView {
 
 typedef struct HttpConn {
     int fd;
-    char rbuf[HTTP_RBUF_SIZE];
+    char *rbuf;
+    size_t rcap;
     char small_resp[1024];
     size_t rlen;
     const char *resp;
@@ -1466,11 +1609,17 @@ static const char *http_reason(int status) {
         case 204: return "No Content";
         case 301: return "Moved Permanently";
         case 302: return "Found";
+        case 303: return "See Other";
+        case 307: return "Temporary Redirect";
+        case 308: return "Permanent Redirect";
         case 400: return "Bad Request";
+        case 409: return "Conflict";
         case 401: return "Unauthorized";
         case 403: return "Forbidden";
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
+        case 413: return "Payload Too Large";
+        case 422: return "Unprocessable Entity";
         case 500: return "Internal Server Error";
         default: return "OK";
     }
@@ -1499,13 +1648,15 @@ static size_t http_append_i64(char *dst, size_t off, int64_t value) {
     return off;
 }
 
-static char *http_build_response_into(int status, void *content_type, void *body,
+static char *http_build_response_into(int status, void *content_type, void *body, void *extra_headers,
                                       char *small, size_t small_cap, size_t *out_len, char **owned) {
     const char *ct = str_data(content_type);
     size_t ctlen = (size_t)str_len(content_type);
     const char *bd = str_data(body);
     size_t bdlen = (size_t)str_len(body);
-    char header[1024];
+    const char *eh = str_data(extra_headers);
+    size_t ehlen = (size_t)str_len(extra_headers);
+    char header[8192];
     size_t hlen = 0;
     hlen = http_append_str(header, hlen, "HTTP/1.1 ", 9);
     hlen = http_append_i64(header, hlen, status);
@@ -1517,7 +1668,17 @@ static char *http_build_response_into(int status, void *content_type, void *body
     hlen = http_append_str(header, hlen, ct, ctlen);
     hlen = http_append_str(header, hlen, "\r\nContent-Length: ", 18);
     hlen = http_append_i64(header, hlen, (int64_t)bdlen);
-    hlen = http_append_str(header, hlen, "\r\nConnection: keep-alive\r\n\r\n", 28);
+    hlen = http_append_str(header, hlen, "\r\n", 2);
+    if (ehlen > 0) {
+        if (hlen + ehlen + 40 > sizeof(header)) abort();
+        hlen = http_append_str(header, hlen, eh, ehlen);
+        if (ehlen < 2 || eh[ehlen - 2] != '\r' || eh[ehlen - 1] != '\n') {
+            header[hlen++] = '\r';
+            header[hlen++] = '\n';
+        }
+    }
+    if (hlen + 40 > sizeof(header)) abort();
+    hlen = http_append_str(header, hlen, "Connection: keep-alive\r\n\r\n", 26);
     if (hlen > sizeof(header)) abort();
     size_t total = hlen + bdlen;
     char *out;
@@ -1633,6 +1794,7 @@ static void conn_close(HttpWorker *w, HttpConn *c) {
     close(c->fd);
     conn_remove(w, c);
     if (c->owned_resp != NULL) free(c->owned_resp);
+    if (c->rbuf != NULL) free(c->rbuf);
     free(c);
 }
 
@@ -1659,6 +1821,52 @@ static void http_scan_headers(const char *headers, size_t hlen, int *keep_alive,
         }
         pos = end + 2;
     }
+}
+
+static int64_t http_content_length(const char *headers, size_t hlen) {
+    size_t pos = 0;
+    while (pos < hlen) {
+        size_t end = pos;
+        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
+        size_t len = end - pos;
+        if (len >= 15 && strncasecmp(headers + pos, "content-length:", 15) == 0) {
+            size_t i = 15;
+            while (i < len && (headers[pos + i] == ' ' || headers[pos + i] == '\t')) i++;
+            int64_t val = 0;
+            int any = 0;
+            while (i < len && headers[pos + i] >= '0' && headers[pos + i] <= '9') {
+                val = val * 10 + (headers[pos + i] - '0');
+                i++;
+                any = 1;
+            }
+            return any ? val : 0;
+        }
+        pos = end + 2;
+    }
+    return 0;
+}
+
+static size_t http_header_copy(const char *headers, size_t hlen, const char *name, char *out, size_t cap) {
+    size_t nlen = strlen(name);
+    size_t pos = 0;
+    while (pos < hlen) {
+        size_t end = pos;
+        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
+        size_t len = end - pos;
+        if (len >= nlen + 1 && strncasecmp(headers + pos, name, nlen) == 0 && headers[pos + nlen] == ':') {
+            size_t i = nlen + 1;
+            while (i < len && (headers[pos + i] == ' ' || headers[pos + i] == '\t')) i++;
+            size_t vlen = len - i;
+            while (vlen > 0 && (headers[pos + i + vlen - 1] == ' ' || headers[pos + i + vlen - 1] == '\t')) vlen--;
+            if (vlen >= cap) vlen = cap - 1;
+            memcpy(out, headers + pos + i, vlen);
+            out[vlen] = '\0';
+            return vlen;
+        }
+        pos = end + 2;
+    }
+    if (cap > 0) out[0] = '\0';
+    return 0;
 }
 
 static const char *http_cookie_locale(const char *headers, size_t hlen) {
@@ -1698,6 +1906,8 @@ typedef struct TashHttpReqData {
     void *query;
     void *body;
     void *locale;
+    void *cookies;
+    void *content_type;
 } TashHttpReqData;
 
 typedef struct TashHttpCtxData {
@@ -1709,6 +1919,7 @@ typedef struct TashHttpResData {
     int64_t status;
     void *content_type;
     void *body;
+    void *headers;
 } TashHttpResData;
 
 static const char *http_mime_for(const char *path) {
@@ -1801,6 +2012,13 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     char *end = find_header_end(c->rbuf, c->rlen);
     if (end == NULL) return 0;
     size_t hlen = (size_t)(end - c->rbuf) + 4;
+    int64_t req_clen = http_content_length(c->rbuf, hlen);
+    if (req_clen < 0 || req_clen > HTTP_MAX_BODY) {
+        conn_close(w, c);
+        return -1;
+    }
+    size_t req_body_len = (size_t)req_clen;
+    if (c->rlen < hlen + req_body_len) return 0;
     char *line_end = NULL;
     for (size_t i = 0; i + 1 < hlen; i++) {
         if (c->rbuf[i] == '\r' && c->rbuf[i + 1] == '\n') {
@@ -1847,10 +2065,6 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     int keep_alive = !http10;
     int has_body = 0;
     http_scan_headers(c->rbuf, hlen, &keep_alive, &has_body);
-    if (has_body) {
-        /* Static responses do not consume request bodies; close after replying. */
-        keep_alive = 0;
-    }
     if (s->ctx_handler != NULL) {
         TashHttpReqData req;
         TashHttpResData res;
@@ -1859,14 +2073,24 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         TashStrView query_v = { (int64_t)query_len, query };
         const char *locale_val = http_cookie_locale(c->rbuf, hlen);
         TashStrView locale_v = { 2, locale_val };
+        char cookie_buf[4096];
+        size_t cookie_len = http_header_copy(c->rbuf, hlen, "cookie", cookie_buf, sizeof(cookie_buf));
+        TashStrView cookies_v = { (int64_t)cookie_len, cookie_buf };
+        char ctype_buf[512];
+        size_t ctype_len = http_header_copy(c->rbuf, hlen, "content-type", ctype_buf, sizeof(ctype_buf));
+        TashStrView ctype_v = { (int64_t)ctype_len, ctype_buf };
+        void *body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
         req.method = &method_v;
         req.path = &path_v;
         req.query = &query_v;
-        req.body = s->empty_str;
+        req.body = body_str;
         req.locale = &locale_v;
+        req.cookies = &cookies_v;
+        req.content_type = &ctype_v;
         res.status = 200;
         res.content_type = s->default_content_type;
         res.body = s->empty_str;
+        res.headers = s->empty_str;
         TashHttpCtxData ctx;
         ctx.request = &req;
         ctx.response = &res;
@@ -1874,9 +2098,10 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         if (res.status <= 0) res.status = 200;
         if (res.content_type == NULL) res.content_type = s->default_content_type;
         if (res.body == NULL) res.body = s->empty_str;
+        if (res.headers == NULL) res.headers = s->empty_str;
         size_t dyn_len = 0;
         char *new_owned = NULL;
-        char *dyn = http_build_response_into((int)res.status, res.content_type, res.body,
+        char *dyn = http_build_response_into((int)res.status, res.content_type, res.body, res.headers,
                                             c->small_resp, sizeof(c->small_resp),
                                             &dyn_len, &new_owned);
         if (c->owned_resp != NULL) free(c->owned_resp);
@@ -1889,8 +2114,9 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     }
     c->resp_off = 0;
     c->keep_alive = keep_alive;
-    size_t remain = c->rlen - hlen;
-    if (remain > 0) memmove(c->rbuf, c->rbuf + hlen, remain);
+    size_t consumed = hlen + req_body_len;
+    size_t remain = c->rlen - consumed;
+    if (remain > 0) memmove(c->rbuf, c->rbuf + consumed, remain);
     c->rlen = remain;
     return 1;
 }
@@ -2016,6 +2242,13 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
                         close(cfd);
                         continue;
                     }
+                    c->rbuf = (char *)malloc(HTTP_RBUF_SIZE);
+                    if (c->rbuf == NULL) {
+                        free(c);
+                        close(cfd);
+                        continue;
+                    }
+                    c->rcap = HTTP_RBUF_SIZE;
                     c->fd = cfd;
                     c->next = w->conns;
                     w->conns = c;
@@ -2036,11 +2269,25 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
             }
             int alive = 1;
             if ((events[i].events & EPOLLIN) != 0 && c->resp == NULL) {
-                if (c->rlen >= sizeof(c->rbuf)) {
-                    conn_close(w, c);
-                    alive = 0;
-                } else {
-                    ssize_t got = recv(c->fd, c->rbuf + c->rlen, sizeof(c->rbuf) - c->rlen, 0);
+                if (c->rlen >= c->rcap) {
+                    if (c->rcap >= HTTP_MAX_BODY + HTTP_RBUF_SIZE) {
+                        conn_close(w, c);
+                        alive = 0;
+                    } else {
+                        size_t ncap = c->rcap * 2;
+                        if (ncap > HTTP_MAX_BODY + HTTP_RBUF_SIZE) ncap = HTTP_MAX_BODY + HTTP_RBUF_SIZE;
+                        char *nb = (char *)realloc(c->rbuf, ncap);
+                        if (nb == NULL) {
+                            conn_close(w, c);
+                            alive = 0;
+                        } else {
+                            c->rbuf = nb;
+                            c->rcap = ncap;
+                        }
+                    }
+                }
+                if (alive) {
+                    ssize_t got = recv(c->fd, c->rbuf + c->rlen, c->rcap - c->rlen, 0);
                     if (got > 0) {
                         c->rlen += (size_t)got;
                     } else if (got == 0) {

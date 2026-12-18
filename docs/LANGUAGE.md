@@ -366,10 +366,11 @@ server.listen
 - `server.bind_tcp(port)` binds `127.0.0.1` and returns an address string such as
   `"127.0.0.1:8080"`; `server.listen` blocks serving until terminated; `server.run(max_requests)`
   stops after N completed requests (useful for tests).
-- `context.request` fields: `method`, `path`, `query`, `body` (request bodies are not parsed
-  yet), and `locale` (from the `locale` cookie, normalized to `ru`/`kg`/`en`).
-  `context.response` fields: `status` (default 200), `content_type` (default `text/plain`),
-  `body`, plus `print(text)` which appends to `body`.
+- `context.request` fields: `method`, `path`, `query`, `body` (raw POST body, up to 64 MB),
+  `locale` (from the `locale` cookie, normalized to `ru`/`kg`/`en`), `cookies` (raw `Cookie`
+  header), and `content_type`. `context.response` fields: `status` (default 200),
+  `content_type` (default `text/plain`), `body`, `headers` (raw extra response headers such
+  as `Location:` / `Set-Cookie:` lines), plus `print(text)` which appends to `body`.
 - `Std::Http.serve_static(context, root, path)` serves files below `root` for `/css/`,
   `/js/`, `/assets/`, `/uploads/`, `/favicon.ico`, `/robots.txt`, and `/mix-manifest.json`;
   it returns `true` after writing a 200 or 404 response, or `false` when the route is dynamic.
@@ -391,6 +392,13 @@ server.listen
 - `Std::Json.merge(base, overlay)` recursively overlays JSON objects/arrays (used for widget
   translations); `Std::Sqlite.quote(s)` returns a safely quoted SQL string literal.
 - String methods: `strip`, `downcase` (ASCII + Cyrillic), and `to_i`.
+- `Std::Auth.bcrypt_verify(password, hash)` verifies bcrypt hashes (`crypt_r`); requires
+  linking `-lcrypt` (included by `tashc`).
+- `Std::Session.create(user_id, ttl_seconds)` returns an opaque session token;
+  `Std::Session.user_id(token)` resolves it (0 if missing/expired); `Std::Session.destroy(token)`
+  revokes it. The store is in-process with a mutex.
+- `Std::Fs.write(path, data)`, `Std::Fs.remove(path)`, and `Std::Fs.mkdirs(path)` return
+  `Result(Int, String)` and write/remove files for uploads and media admin.
 
 Run the hello-world server and benchmark:
 
