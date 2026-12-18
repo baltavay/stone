@@ -36,6 +36,25 @@
         {
           "type": "expression",
           "named": true
+        },
+        {
+          "type": "keyword_argument",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "array_literal",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "expression",
+          "named": true
         }
       ]
     }
@@ -49,7 +68,15 @@
         "required": true,
         "types": [
           {
+            "type": "field_access",
+            "named": true
+          },
+          {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "index_expression",
             "named": true
           },
           {
@@ -64,10 +91,6 @@
         "types": [
           {
             "type": "expression",
-            "named": true
-          },
-          {
-            "type": "iterate_stmt",
             "named": true
           }
         ]
@@ -90,7 +113,7 @@
     "fields": {},
     "children": {
       "multiple": true,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "assignment",
@@ -121,7 +144,7 @@
           "named": true
         },
         {
-          "type": "iterate_stmt",
+          "type": "identifier",
           "named": true
         },
         {
@@ -175,6 +198,92 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "block_call_expression",
+    "named": true,
+    "fields": {
+      "callee": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "member_expression",
+            "named": true
+          },
+          {
+            "type": "namespace_expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "assignment",
+          "named": true
+        },
+        {
+          "type": "begin_stmt",
+          "named": true
+        },
+        {
+          "type": "block_parameter",
+          "named": true
+        },
+        {
+          "type": "break_stmt",
+          "named": true
+        },
+        {
+          "type": "continue_stmt",
+          "named": true
+        },
+        {
+          "type": "expression_statement",
+          "named": true
+        },
+        {
+          "type": "for_stmt",
+          "named": true
+        },
+        {
+          "type": "loop_stmt",
+          "named": true
+        },
+        {
+          "type": "puts_stmt",
+          "named": true
+        },
+        {
+          "type": "redo_stmt",
+          "named": true
+        },
+        {
+          "type": "return_stmt",
+          "named": true
+        },
+        {
+          "type": "until_stmt",
+          "named": true
+        },
+        {
+          "type": "while_stmt",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -268,10 +377,6 @@
           "named": true
         },
         {
-          "type": "iterate_stmt",
-          "named": true
-        },
-        {
           "type": "loop_stmt",
           "named": true
         },
@@ -346,7 +451,15 @@
           "named": true
         },
         {
+          "type": "block_call_expression",
+          "named": true
+        },
+        {
           "type": "call_expression",
+          "named": true
+        },
+        {
+          "type": "index_expression",
           "named": true
         },
         {
@@ -362,6 +475,10 @@
           "named": true
         },
         {
+          "type": "raise_expression",
+          "named": true
+        },
+        {
           "type": "ternary_expression",
           "named": true
         },
@@ -371,6 +488,10 @@
         },
         {
           "type": "unary_expression",
+          "named": true
+        },
+        {
+          "type": "yield_expression",
           "named": true
         }
       ]
@@ -407,6 +528,22 @@
     }
   },
   {
+    "type": "field_access",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "field_decl",
     "named": true,
     "fields": {
@@ -422,9 +559,13 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "expression",
+          "named": true
+        },
         {
           "type": "type",
           "named": true
@@ -477,10 +618,6 @@
         },
         {
           "type": "for_stmt",
-          "named": true
-        },
-        {
-          "type": "iterate_stmt",
           "named": true
         },
         {
@@ -558,10 +695,6 @@
           "named": true
         },
         {
-          "type": "iterate_stmt",
-          "named": true
-        },
-        {
           "type": "loop_stmt",
           "named": true
         },
@@ -616,6 +749,47 @@
     }
   },
   {
+    "type": "hash_literal",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "hash_pair",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "hash_pair",
+    "named": true,
+    "fields": {
+      "key": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "if_expression",
     "named": true,
     "fields": {},
@@ -649,10 +823,6 @@
         },
         {
           "type": "for_stmt",
-          "named": true
-        },
-        {
-          "type": "iterate_stmt",
           "named": true
         },
         {
@@ -698,74 +868,65 @@
     }
   },
   {
-    "type": "iterate_stmt",
+    "type": "index_expression",
     "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "assignment",
-          "named": true
-        },
-        {
-          "type": "begin_stmt",
-          "named": true
-        },
-        {
-          "type": "block_parameter",
-          "named": true
-        },
-        {
-          "type": "break_stmt",
-          "named": true
-        },
-        {
-          "type": "continue_stmt",
-          "named": true
-        },
-        {
-          "type": "expression",
-          "named": true
-        },
-        {
-          "type": "expression_statement",
-          "named": true
-        },
-        {
-          "type": "for_stmt",
-          "named": true
-        },
-        {
-          "type": "iterate_stmt",
-          "named": true
-        },
-        {
-          "type": "loop_stmt",
-          "named": true
-        },
-        {
-          "type": "puts_stmt",
-          "named": true
-        },
-        {
-          "type": "redo_stmt",
-          "named": true
-        },
-        {
-          "type": "return_stmt",
-          "named": true
-        },
-        {
-          "type": "until_stmt",
-          "named": true
-        },
-        {
-          "type": "while_stmt",
-          "named": true
-        }
-      ]
+    "fields": {
+      "end": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      },
+      "index": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      },
+      "object": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "keyword_argument",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expression",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -798,10 +959,6 @@
         },
         {
           "type": "for_stmt",
-          "named": true
-        },
-        {
-          "type": "iterate_stmt",
           "named": true
         },
         {
@@ -917,11 +1074,11 @@
           "named": true
         },
         {
-          "type": "include_stmt",
+          "type": "identifier",
           "named": true
         },
         {
-          "type": "iterate_stmt",
+          "type": "include_stmt",
           "named": true
         },
         {
@@ -946,6 +1103,10 @@
         },
         {
           "type": "until_stmt",
+          "named": true
+        },
+        {
+          "type": "visibility_stmt",
           "named": true
         },
         {
@@ -997,9 +1158,13 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "expression",
+          "named": true
+        },
         {
           "type": "type",
           "named": true
@@ -1046,6 +1211,10 @@
       "required": false,
       "types": [
         {
+          "type": "array_literal",
+          "named": true
+        },
+        {
           "type": "boolean",
           "named": true
         },
@@ -1054,7 +1223,15 @@
           "named": true
         },
         {
+          "type": "field_access",
+          "named": true
+        },
+        {
           "type": "float",
+          "named": true
+        },
+        {
+          "type": "hash_literal",
           "named": true
         },
         {
@@ -1121,6 +1298,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "raise_expression",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "expression",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -1193,10 +1385,6 @@
         },
         {
           "type": "function_def",
-          "named": true
-        },
-        {
-          "type": "iterate_stmt",
           "named": true
         },
         {
@@ -1358,10 +1546,6 @@
           "named": true
         },
         {
-          "type": "iterate_stmt",
-          "named": true
-        },
-        {
           "type": "loop_stmt",
           "named": true
         },
@@ -1425,10 +1609,6 @@
           "named": true
         },
         {
-          "type": "iterate_stmt",
-          "named": true
-        },
-        {
           "type": "loop_stmt",
           "named": true
         },
@@ -1454,6 +1634,11 @@
         }
       ]
     }
+  },
+  {
+    "type": "visibility_stmt",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "when_clause",
@@ -1489,10 +1674,6 @@
         },
         {
           "type": "for_stmt",
-          "named": true
-        },
-        {
-          "type": "iterate_stmt",
           "named": true
         },
         {
@@ -1559,10 +1740,6 @@
           "named": true
         },
         {
-          "type": "iterate_stmt",
-          "named": true
-        },
-        {
           "type": "loop_stmt",
           "named": true
         },
@@ -1584,6 +1761,21 @@
         },
         {
           "type": "while_stmt",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "yield_expression",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "expression",
           "named": true
         }
       ]
@@ -1690,6 +1882,10 @@
     "named": false
   },
   {
+    "type": "=>",
+    "named": false
+  },
+  {
     "type": ">",
     "named": false
   },
@@ -1703,6 +1899,14 @@
   },
   {
     "type": "@",
+    "named": false
+  },
+  {
+    "type": "[",
+    "named": false
+  },
+  {
+    "type": "]",
     "named": false
   },
   {
@@ -1748,6 +1952,10 @@
   },
   {
     "type": "end",
+    "named": false
+  },
+  {
+    "type": "ensure",
     "named": false
   },
   {
@@ -1811,7 +2019,23 @@
     "named": true
   },
   {
+    "type": "private",
+    "named": false
+  },
+  {
+    "type": "protected",
+    "named": false
+  },
+  {
+    "type": "public",
+    "named": false
+  },
+  {
     "type": "puts",
+    "named": false
+  },
+  {
+    "type": "raise",
     "named": false
   },
   {
@@ -1820,6 +2044,10 @@
   },
   {
     "type": "require",
+    "named": false
+  },
+  {
+    "type": "rescue",
     "named": false
   },
   {
@@ -1863,11 +2091,23 @@
     "named": false
   },
   {
+    "type": "yield",
+    "named": false
+  },
+  {
+    "type": "{",
+    "named": false
+  },
+  {
     "type": "|",
     "named": false
   },
   {
     "type": "||",
+    "named": false
+  },
+  {
+    "type": "}",
     "named": false
   }
 ]

@@ -220,6 +220,18 @@ static bool can_start_bare_arg(Parser *p) {
     return t->kind == TK_IDENT && !is_parser_keyword(t->text) && strcmp(t->text, "yield") != 0;
 }
 
+static Expr *parse_call_arg(Parser *p) {
+    if (cur(p)->kind == TK_IDENT && peek(p, 1)->kind == TK_COLON) {
+        Token *name = advance(p);
+        advance(p);
+        Expr *e = new_expr(EX_NAMED_ARG, name->line);
+        e->u.named_arg.name = name->text;
+        e->u.named_arg.value = parse_expression(p);
+        return e;
+    }
+    return parse_expression(p);
+}
+
 static void parse_bare_args_into(Parser *p, Expr ***out_args, int *out_argc) {
     Expr **args = NULL;
     int argc = 0, cap = 0;
@@ -228,7 +240,7 @@ static void parse_bare_args_into(Parser *p, Expr ***out_args, int *out_argc) {
             cap = cap ? cap * 2 : 4;
             args = xrealloc(args, sizeof(Expr *) * (size_t)cap);
         }
-        args[argc++] = parse_expression(p);
+        args[argc++] = parse_call_arg(p);
         if (cur(p)->kind == TK_COMMA) {
             advance(p);
             skip_newlines(p);
@@ -245,7 +257,8 @@ static bool is_parser_keyword(const char *s) {
         "do", "if", "unless", "while", "until", "end", "else", "elsif", "when", "in",
         "then", "and", "or", "not", "case", "begin", "return", "break", "continue",
         "next", "redo", "module", "def", "require", "alias", "extend", "include",
-        "for", "loop", "yield", NULL
+        "for", "loop", "yield", "private", "public", "protected",
+        "rescue", "ensure", "raise", NULL
     };
     for (int i = 0; kws[i] != NULL; i++) {
         if (strcmp(s, kws[i]) == 0) return true;
@@ -284,7 +297,7 @@ static Expr *parse_ident_expr(Parser *p, Token *t) {
                     cap = cap ? cap * 2 : 4;
                     args = xrealloc(args, sizeof(Expr *) * (size_t)cap);
                 }
-                args[argc++] = parse_expression(p);
+                args[argc++] = parse_call_arg(p);
                 skip_newlines(p);
                 if (cur(p)->kind == TK_COMMA) {
                     advance(p);
@@ -321,7 +334,7 @@ static void parse_args_into(Parser *p, Expr ***out_args, int *out_argc) {
                 cap = cap ? cap * 2 : 4;
                 args = xrealloc(args, sizeof(Expr *) * (size_t)cap);
             }
-            args[argc++] = parse_expression(p);
+            args[argc++] = parse_call_arg(p);
             skip_newlines(p);
             if (cur(p)->kind == TK_COMMA) {
                 advance(p);
@@ -408,6 +421,20 @@ static Expr *parse_primary(Parser *p) {
                 e->u.try_expr.expr = parse_unary(p);
                 return e;
             }
+            if (strcmp(t->text, "raise") == 0) {
+                advance(p);
+                Expr *e = new_expr(EX_CALL, t->line);
+                e->u.call.name = "raise";
+                if (cur(p)->kind == TK_LPAREN) {
+                    parse_args_into(p, &e->u.call.args, &e->u.call.argc);
+                } else if (cur(p)->line == t->line && can_start_bare_arg(p)) {
+                    parse_bare_args_into(p, &e->u.call.args, &e->u.call.argc);
+                } else {
+                    e->u.call.args = NULL;
+                    e->u.call.argc = 0;
+                }
+                return e;
+            }
             if (strcmp(t->text, "yield") == 0) {
                 advance(p);
                 Expr *e = new_expr(EX_YIELD, t->line);
@@ -437,6 +464,65 @@ static Expr *parse_primary(Parser *p) {
             Expr *e = parse_expression(p);
             skip_newlines(p);
             expect(p, TK_RPAREN, "')'");
+            return e;
+        }
+        case TK_LBRACKET: {
+            advance(p);
+            Expr *e = new_expr(EX_ARRAY_LIT, t->line);
+            skip_newlines(p);
+            int count = 0, cap = 0;
+            Expr **items = NULL;
+            while (cur(p)->kind != TK_RBRACKET && cur(p)->kind != TK_EOF) {
+                skip_newlines(p);
+                if (count == cap) {
+                    cap = cap ? cap * 2 : 4;
+                    items = xrealloc(items, sizeof(Expr *) * (size_t)cap);
+                }
+                items[count++] = parse_expression(p);
+                skip_newlines(p);
+                if (cur(p)->kind == TK_COMMA) {
+                    advance(p);
+                    skip_newlines(p);
+                    continue;
+                }
+                break;
+            }
+            expect(p, TK_RBRACKET, "']' after array literal");
+            e->u.array_lit.items = items;
+            e->u.array_lit.count = count;
+            return e;
+        }
+        case TK_LBRACE: {
+            advance(p);
+            Expr *e = new_expr(EX_HASH_LIT, t->line);
+            skip_newlines(p);
+            int count = 0, cap = 0;
+            Expr **keys = NULL, **values = NULL;
+            while (cur(p)->kind != TK_RBRACE && cur(p)->kind != TK_EOF) {
+                skip_newlines(p);
+                if (count == cap) {
+                    cap = cap ? cap * 2 : 4;
+                    keys = xrealloc(keys, sizeof(Expr *) * (size_t)cap);
+                    values = xrealloc(values, sizeof(Expr *) * (size_t)cap);
+                }
+                keys[count] = parse_expression(p);
+                skip_newlines(p);
+                expect(p, TK_FATARROW, "'=>' in hash literal");
+                skip_newlines(p);
+                values[count] = parse_expression(p);
+                count++;
+                skip_newlines(p);
+                if (cur(p)->kind == TK_COMMA) {
+                    advance(p);
+                    skip_newlines(p);
+                    continue;
+                }
+                break;
+            }
+            expect(p, TK_RBRACE, "'}' after hash literal");
+            e->u.hash_lit.keys = keys;
+            e->u.hash_lit.values = values;
+            e->u.hash_lit.count = count;
             return e;
         }
         default:
@@ -478,7 +564,41 @@ static Expr *parse_postfix(Parser *p) {
             advance(p);
             Token *name = expect(p, TK_IDENT, "name after '::'");
             if (e->kind != EX_IDENT) perr(p, "'::' namespace access requires an identifier");
-            e->u.ident.name = xasprintf("%s::%s", e->u.ident.name, name->text);
+            char *qualified = xasprintf("%s::%s", e->u.ident.name, name->text);
+            if (cur(p)->kind == TK_LPAREN ||
+                (cur(p)->line == name->line && can_start_bare_arg(p))) {
+                Expr *call = new_expr(EX_CALL, e->line);
+                call->u.call.name = qualified;
+                if (cur(p)->kind == TK_LPAREN) {
+                    parse_args_into(p, &call->u.call.args, &call->u.call.argc);
+                } else {
+                    parse_bare_args_into(p, &call->u.call.args, &call->u.call.argc);
+                }
+                e = call;
+                continue;
+            }
+            e->u.ident.name = qualified;
+            continue;
+        }
+        if (cur(p)->kind == TK_LBRACKET) {
+            int line = cur(p)->line;
+            advance(p);
+            skip_newlines(p);
+            Expr *first = parse_expression(p);
+            skip_newlines(p);
+            Expr *idx = new_expr(EX_INDEX, line);
+            idx->u.index_expr.obj = e;
+            idx->u.index_expr.index = first;
+            if (cur(p)->kind == TK_RANGE_INCL || cur(p)->kind == TK_RANGE_EXCL) {
+                idx->u.index_expr.inclusive = cur(p)->kind == TK_RANGE_INCL;
+                advance(p);
+                skip_newlines(p);
+                idx->u.index_expr.slice_end = parse_expression(p);
+                idx->u.index_expr.is_slice = true;
+                skip_newlines(p);
+            }
+            expect(p, TK_RBRACKET, "']' after index");
+            e = idx;
             continue;
         }
         if (cur(p)->kind != TK_DOT) break;
@@ -494,7 +614,9 @@ static Expr *parse_postfix(Parser *p) {
         } else if (cur(p)->line == name->line &&
                    (cur(p)->kind == TK_STRING || cur(p)->kind == TK_INT ||
                     cur(p)->kind == TK_FLOAT || cur(p)->kind == TK_AT ||
-                    cur(p)->kind == TK_LPAREN)) {
+                    cur(p)->kind == TK_LPAREN ||
+                    (cur(p)->kind == TK_IDENT && !is_parser_keyword(cur(p)->text) &&
+                     strcmp(cur(p)->text, "yield") != 0))) {
             m->u.member.args = xcalloc(1, sizeof(Expr *));
             m->u.member.args[0] = parse_expression(p);
             m->u.member.argc = 1;
@@ -522,7 +644,8 @@ static Expr *parse_unary(Parser *p) {
 
 static bool is_iter_method_name(const char *name) {
     return strcmp(name, "times") == 0 || strcmp(name, "upto") == 0 ||
-           strcmp(name, "downto") == 0 || strcmp(name, "step") == 0;
+           strcmp(name, "downto") == 0 || strcmp(name, "step") == 0 ||
+           strcmp(name, "each") == 0;
 }
 
 static void parse_do_block_tail(Parser *p, char ***out_params, int *out_count, StmtList *out_body) {
@@ -915,9 +1038,43 @@ static Stmt *parse_begin_loop(Parser *p) {
     int line = cur(p)->line;
     expect_kw(p, "begin");
     skip_newlines(p);
-    const char *stops[] = {"end"};
-    StmtList body = parse_block(p, stops, 1);
+    const char *stops[] = {"rescue", "ensure", "end"};
+    StmtList body = parse_block(p, stops, 3);
+    bool has_rescue = false;
+    bool has_ensure = false;
+    char *rescue_var = NULL;
+    StmtList rescue_body;
+    memset(&rescue_body, 0, sizeof(rescue_body));
+    StmtList ensure_body;
+    memset(&ensure_body, 0, sizeof(ensure_body));
+    if (accept_kw(p, "rescue")) {
+        has_rescue = true;
+        skip_newlines(p);
+        if (cur(p)->kind == TK_FATARROW) {
+            advance(p);
+            rescue_var = expect(p, TK_IDENT, "rescue variable")->text;
+            skip_newlines(p);
+        }
+        const char *rstops[] = {"ensure", "end"};
+        rescue_body = parse_block(p, rstops, 2);
+    }
+    if (accept_kw(p, "ensure")) {
+        has_ensure = true;
+        skip_newlines(p);
+        const char *estops[] = {"end"};
+        ensure_body = parse_block(p, estops, 1);
+    }
     expect_kw(p, "end");
+    if (has_rescue || has_ensure) {
+        Stmt *s = new_stmt(ST_TRY, line);
+        s->u.try_stmt.body = body;
+        s->u.try_stmt.rescue_body = rescue_body;
+        s->u.try_stmt.rescue_var = rescue_var;
+        s->u.try_stmt.has_rescue = has_rescue;
+        s->u.try_stmt.ensure_body = ensure_body;
+        s->u.try_stmt.has_ensure = has_ensure;
+        return s;
+    }
     bool is_until;
     if (accept_kw(p, "while")) {
         is_until = false;
@@ -960,13 +1117,14 @@ static Stmt *parse_assign_or_expr(Parser *p) {
         int param_count = 0;
         StmtList body;
         parse_do_block_tail(p, &params, &param_count, &body);
-        if (param_count > 1) perr(p, "iteration block accepts at most one parameter");
+        if (param_count > 2) perr(p, "iteration block accepts at most two parameters");
         Stmt *s = new_stmt(ST_ITER, line);
         s->u.iter_stmt.recv = lhs->u.member.obj;
         s->u.iter_stmt.method = lhs->u.member.name;
         s->u.iter_stmt.args = lhs->u.member.args;
         s->u.iter_stmt.argc = lhs->u.member.argc;
-        s->u.iter_stmt.var = param_count == 1 ? params[0] : NULL;
+        s->u.iter_stmt.var = param_count >= 1 ? params[0] : NULL;
+        s->u.iter_stmt.var2 = param_count == 2 ? params[1] : NULL;
         s->u.iter_stmt.body = body;
         free(params);
         return s;
@@ -984,7 +1142,8 @@ static Stmt *parse_assign_or_expr(Parser *p) {
     if (op != NULL) {
         advance(p);
         Expr *rhs = parse_expression(p);
-        if (lhs->kind != EX_IDENT && lhs->kind != EX_FIELD && lhs->kind != EX_MEMBER) {
+        if (lhs->kind != EX_IDENT && lhs->kind != EX_FIELD && lhs->kind != EX_MEMBER &&
+            lhs->kind != EX_INDEX) {
             perr(p, "invalid assignment target");
         }
         Stmt *s = new_stmt(ST_ASSIGN, line);
@@ -1089,6 +1248,10 @@ static Stmt *parse_stmt(Parser *p) {
 
 static DefDecl *parse_def(Parser *p, bool inside_module) {
     int line = cur(p)->line;
+    int visibility = -1;
+    if (is_kw(p, "private", 0)) { visibility = 1; advance(p); }
+    else if (is_kw(p, "protected", 0)) { visibility = 2; advance(p); }
+    else if (is_kw(p, "public", 0)) { visibility = 0; advance(p); }
     expect_kw(p, "def");
     bool is_type_method = false;
     char *name = NULL;
@@ -1103,6 +1266,7 @@ static DefDecl *parse_def(Parser *p, bool inside_module) {
     DefDecl *d = xcalloc(1, sizeof(DefDecl));
     d->name = name;
     d->is_type_method = is_type_method;
+    d->visibility = visibility;
     d->line = line;
 
     int pcap = 0;
@@ -1110,8 +1274,19 @@ static DefDecl *parse_def(Parser *p, bool inside_module) {
         advance(p);
         skip_newlines(p);
         if (cur(p)->kind != TK_RPAREN) {
+            bool keyword_only = false;
             for (;;) {
                 skip_newlines(p);
+                if (cur(p)->kind == TK_STAR) {
+                    advance(p);
+                    keyword_only = true;
+                    skip_newlines(p);
+                    if (cur(p)->kind == TK_COMMA) {
+                        advance(p);
+                        continue;
+                    }
+                    if (cur(p)->kind == TK_RPAREN) break;
+                }
                 bool ivar = false;
                 if (cur(p)->kind == TK_AT) {
                     ivar = true;
@@ -1120,11 +1295,18 @@ static DefDecl *parse_def(Parser *p, bool inside_module) {
                 char *pname = expect(p, TK_IDENT, "parameter name")->text;
                 expect(p, TK_COLON, "':' and type after parameter name");
                 char *ptype = expect_type_name(p);
+                Expr *pdefault = NULL;
+                if (cur(p)->kind == TK_EQUALS) {
+                    advance(p);
+                    skip_newlines(p);
+                    pdefault = parse_expression(p);
+                }
                 if (d->param_count == pcap) {
                     pcap = pcap ? pcap * 2 : 4;
                     d->params = xrealloc(d->params, sizeof(Param) * (size_t)pcap);
                 }
-                d->params[d->param_count++] = (Param){ pname, ptype, ivar };
+                Param param = { pname, ptype, ivar, pdefault != NULL, keyword_only, pdefault };
+                d->params[d->param_count++] = param;
                 skip_newlines(p);
                 if (cur(p)->kind == TK_COMMA) {
                     advance(p);
@@ -1195,9 +1377,41 @@ static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit)
     ModuleDecl *m = xcalloc(1, sizeof(ModuleDecl));
     m->name = name;
     m->line = line;
+    if (cur(p)->kind == TK_LPAREN) {
+        advance(p);
+        int cap = 0;
+        skip_newlines(p);
+        if (cur(p)->kind != TK_RPAREN) {
+            for (;;) {
+                char *tp = expect(p, TK_IDENT, "module type parameter")->text;
+                if (m->type_param_count == cap) {
+                    cap = cap ? cap * 2 : 2;
+                    m->type_params = xrealloc(m->type_params, sizeof(char *) * (size_t)cap);
+                }
+                m->type_params[m->type_param_count++] = tp;
+                skip_newlines(p);
+                if (cur(p)->kind == TK_COMMA) {
+                    advance(p);
+                    skip_newlines(p);
+                    continue;
+                }
+                break;
+            }
+        }
+        expect(p, TK_RPAREN, "')' after module type parameters");
+    }
     unit_add_module(unit, m);
     skip_newlines(p);
+    int default_visibility = 0;
     while (!is_kw(p, "end", 0) && !at_eof(p)) {
+        if ((is_kw(p, "private", 0) || is_kw(p, "public", 0) || is_kw(p, "protected", 0)) &&
+            (peek(p, 1)->kind == TK_NEWLINE || peek(p, 1)->kind == TK_EOF)) {
+            default_visibility = is_kw(p, "private", 0) ? 1 :
+                                 is_kw(p, "protected", 0) ? 2 : 0;
+            advance(p);
+            skip_newlines(p);
+            continue;
+        }
         if (is_kw(p, "module", 0)) {
             (void)parse_module(p, name, unit);
             skip_newlines(p);
@@ -1221,8 +1435,10 @@ static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit)
                                   expect_qualified_name(p, "module name"));
             }
             skip_newlines(p);
-        } else if (is_kw(p, "def", 0)) {
+        } else if (is_kw(p, "def", 0) || is_kw(p, "private", 0) ||
+                   is_kw(p, "public", 0) || is_kw(p, "protected", 0)) {
             DefDecl *d = parse_def(p, true);
+            if (d->visibility < 0) d->visibility = default_visibility;
             if (d->is_type_method) {
                 module_add_method(&m->type_methods, &m->type_method_count, &m->type_method_cap, d);
             } else {
@@ -1234,7 +1450,13 @@ static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit)
             char *fname = advance(p)->text;
             advance(p); /* : */
             char *ftype = expect_type_name(p);
-            module_add_field(m, (FieldDecl){ fname, ftype, fline });
+            Expr *fdefault = NULL;
+            if (cur(p)->kind == TK_EQUALS) {
+                advance(p);
+                skip_newlines(p);
+                fdefault = parse_expression(p);
+            }
+            module_add_field(m, (FieldDecl){ fname, ftype, fdefault, fline });
             skip_newlines(p);
         } else {
             perr(p, "unexpected token %s '%s' in module '%s'",

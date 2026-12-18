@@ -1,0 +1,53 @@
+def sum_array(a : Array(Int)) : Int
+  total = 0
+  a.each do |v|
+    total = total + v
+  end
+  total
+end
+
+def make_empty : Array(Int)
+  []
+end
+
+numbers = [1, 2, 3]
+numbers[1] = 20
+numbers.push 4
+numbers.push 5
+puts numbers.length
+puts sum_array(numbers)
+puts numbers.pop
+puts numbers.length
+
+slice = numbers[1..2]
+puts slice.length
+puts slice[0]
+slice[0] = 99
+puts numbers[1]
+
+evens : Array(Int) = []
+numbers.each do |n|
+  if n % 2 == 0
+    evens.push n
+  end
+end
+evens.each do |e|
+  puts "even=#{e}"
+end
+
+empty_nums = make_empty()
+puts empty_nums.length
+
+hash : Hash(String, Int) = {"a" => 1, "b" => 2}
+hash["c"] = 3
+hash["a"] = hash["a"] + 10
+puts hash.length
+puts hash["a"]
+puts hash.has?("b")
+puts hash.has?("z")
+puts hash.delete("b")
+puts hash.has?("b")
+hash.each do |k, v|
+  puts "#{k}=#{v}"
+end
+puts hash.empty?

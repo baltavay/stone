@@ -1,0 +1,85 @@
+module Box(T)
+  value : T
+  tag : String = "box"
+  def initialize(@value : T)
+  end
+  def get : T
+    @value
+  end
+  def pair : Array(T)
+    r : Array(T) = [@value, @value]
+    r
+  end
+end
+
+b : Box(Int) = Box(Int).new(5)
+puts b.get
+puts b.tag
+p = b.pair
+puts p[0] + p[1]
+s : Box(String) = Box(String).new("hi")
+puts s.get
+puts s.tag
+
+module Util
+  n : Int = 0
+  def identity(x : T) : T forall T
+    x
+  end
+  def self.self_id(x : T) : T forall T
+    x
+  end
+end
+u = Util.new
+puts u.identity(7)
+puts u.identity("ok")
+puts Util::self_id(true)
+
+module Conf
+  host : String = "localhost"
+  port : Int = 8080
+  def describe : String
+    "#{@host}:#{@port}"
+  end
+end
+c = Conf.new
+puts c.describe
+
+module User
+  role : String = "guest"
+  age : Int = 18
+  def initialize(@age : Int)
+  end
+end
+user = User.new(30)
+puts user.age
+puts user.role
+
+module Safe
+  secret : Int = 7
+  def public_value : Int
+    internal() + 1
+  end
+  private
+  def internal : Int
+    @secret
+  end
+end
+safe = Safe.new
+puts safe.public_value
+
+module Reopen
+  a : Int = 1
+  def first : Int
+    @a
+  end
+end
+module Reopen
+  b : Int = 2
+  def second : Int
+    @b
+  end
+end
+r = Reopen.new
+puts r.first
+puts r.second

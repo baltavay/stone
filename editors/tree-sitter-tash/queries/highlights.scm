@@ -17,6 +17,7 @@
   "if" "elsif" "else" "unless" "while" "until" "loop" "for" "in"
   "begin" "do" "case" "when" "return" "continue" "next"
   "self" "true" "false" "try" "forall" "where" "includes"
+  "rescue" "ensure" "raise" "private" "public" "protected"
 ] @keyword
 
 (break_stmt) @keyword
@@ -30,6 +31,8 @@
 
 [
   "=" "+=" "-=" "*=" "/=" "%="
-  "+" "-" "*" "/" "%"
-  "==" "!=" "<" "<=" ">" ">=" "&&" "||" "!" "?" ":" ".." "..."
+    "+" "-" "*" "/" "%"
+    "==" "!=" "<" "<=" ">" ">=" "&&" "||" "!" "?" ":" ".." "..." "=>"
 ] @operator
+(field_access name: (identifier) @property)
+(keyword_argument name: (identifier) @variable.parameter)

@@ -107,7 +107,11 @@ Static types are checked before code generation. Current builtin types:
 | `Void` (also `Unit`) | no value | function with omitted return type |
 | `Result(T, E)` | GC box `{tag, payload}` (`Ok`/`Err`) | error handling; generic builtin |
 | `Option(T)` | GC box `{tag, payload}` (`Some`/`None`) | optional values; generic builtin |
-| Module name | GC reference to a module instance | `module Point` → type `Point` |
+| `Array(T)` | GC pointer to growable array | `[...]`, indexing, push/pop/clear/each |
+| `Slice(T)` | GC pointer to array view | `array[start..end]`, indexing/assignment |
+| `Hash(K, V)` | GC pointer to insertion-ordered map | `{k => v}`, `has?`, `delete`, `each` |
+| `Proc(Arg..., Ret)` | GC pointer to closure `{fn, env}` | `proc do \|args\| ... end`, `.call` |
+| Module name (and `Box(T)`) | GC reference to a module instance | `module Point`, generic modules |
 | Union alias | tagged GC box | `alias Shape = Circle \| Rect` |
 
 Rules:
@@ -521,7 +525,9 @@ x : Outer::Thing = t
 ### Fields and instances
 
 - `field : Type` declares instance storage. Fields are zeroed when an object is allocated;
-  set non-zero fields in `initialize`. Field slots are 8-byte aligned in v0.
+  set non-zero fields in `initialize`. Optional default initializers `field : Type = expr`
+  are evaluated on every object allocation before `initialize` (so an `@param` in
+  `initialize` can override them). Field slots are 8-byte aligned in v0.
 - `Point.new(...)` allocates a GC object and calls `initialize` if present. Without
   `initialize`, `.new()` takes no arguments.
 - In `initialize`, a parameter written `@x : T` automatically assigns field `x` as well as
@@ -532,6 +538,21 @@ x : Outer::Thing = t
   methods use `@field`.
 - A module with no fields is still a valid empty instance if constructed with `.new()`, but
   it usually serves as a mixin/namespace.
+- Modules are reopened by declaring `module Name` again (including in another required
+  file); fields, methods, type methods, includes, and extends are merged. Duplicate fields
+  and duplicate resolved methods are errors.
+- Modules may take type parameters: `module Box(T) ... end`. Instantiate with canonical type
+  arguments in type positions and constructors: `b : Box(Int) = Box(Int).new(5)`, and call
+  type methods as `Box(Int).make(...)` or `Box(Int)::make(...)`. Each distinct instantiation
+  is a separate concrete module/struct; fields, methods, and local annotations substitute
+  the type parameters.
+- Parameterized generic modules can also contain generic methods; see section 7.
+- Methods support visibility with `private`/`protected`/`public` before `def` or as a
+  section line inside a module. Non-public methods may only be called from code whose
+  lexical module is the defining module.
+- Parameters may be optional (`b : Int = 5`), keyword-enabled by name, or keyword-only after
+  a `*` marker (`def f(a : Int, *, b : Int = 5)`); named calls use `name: value`. Defaults
+  may reference earlier parameters and `@fields`.
 
 ### Instance methods
 
@@ -590,7 +611,23 @@ x : Outer::Thing = t
 - Blocks capture outer local variables by value into a GC env and copy mutations back after
   the call; multiple yields see each other’s mutations. Captured `self`/`@fields` work when
   the block is defined inside an instance method. Blocks compile inline into a specialized
-  copy of the callee per call site; blocks are not first-class values and cannot be stored.
+  copy of the callee per call site.
+- First-class closures: `proc do |x| ... end` produces a `Proc(Arg..., Ret)` value. Proc
+  literals need an expected `Proc(...)` type (typed local, parameter, return, or collection
+  callback context). Procs capture locals, `self`, and `@fields`; mutations to captured
+  variables persist across calls on the same Proc object. Call them with `p.call(args)`.
+  A trailing `do ... end` block passed to a parameter of type `Proc(...)` is automatically
+  converted to a Proc value, so blocks can be stored or forwarded:
+  ```tash
+  def apply(x : Int, f : Proc(Int, Int)) : Int
+    f.call(x)
+  end
+
+  puts apply(3) do |v|
+    v * 2
+  end
+  ```
+  `Array`/`Slice`/`Hash` support `.each do |value|` (and `Hash#each do |key, value|`).
 - Current limits: `yield`/`return` inside a block, generic functions/methods with blocks,
   and escaping/async blocks are not supported. Function code using `yield` is only emitted
   when called with a block; calling it without one is a compile error.
@@ -882,8 +919,24 @@ end
 
 ## 10. Error handling
 
-Tash uses explicit value-based errors plus a fatal `panic`; there are no exceptions,
-`raise`/`rescue`/`ensure`, or implicit unwinding in v0.
+Tash keeps explicit value-based errors (`Result`/`Option`/`try`/`panic`) and also provides
+Ruby-style exceptions (`raise`/`rescue`/`ensure`) backed by runtime `setjmp`/`longjmp`
+handlers. Exceptions can be raised across function and method calls and caught at a
+`begin ... rescue ... ensure ... end` block:
+```tash
+begin
+  risky()
+rescue => e
+  puts "caught: #{e}"
+ensure
+  puts "done"
+end
+```
+`raise "message"` raises a String exception; bare `raise` re-raises the current exception.
+One `rescue => e` clause (with `e : String`) and one optional `ensure` clause are supported.
+`ensure` runs on normal completion, on caught exceptions, and before propagation to an outer
+handler. Uncaught exceptions print `Unhandled exception: <message>` to stderr and exit 1.
+Handler state is thread-local, so HTTP worker threads are isolated.
 
 ```tash
 module ParseError
@@ -1100,9 +1153,21 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - Fields, `initialize` with `@param` shorthand, `.new`, instance methods, `@field`, `self`,
   type methods, `.field` access/write.
 - Builtin types `Int`/`Int64`, `Int32`, `Float`/`Float64`, `Bool`, `String`, `Void`,
-  `Result(T, E)`, `Option(T)`.
-- Generic functions `forall T`, inference, monomorphization, `where T includes M`
-  constraints and compile-time violation diagnostics.
+  `Result(T, E)`, `Option(T)`, `Array(T)`, `Slice(T)`, `Hash(K, V)`, `Proc(Args..., Ret)`.
+- Generic functions `forall T`, generic methods and type methods, generic modules
+  `module Box(T)` with instantiation and field/method/local type substitution, inference,
+  monomorphization, `where T includes M` constraints and compile-time violation diagnostics.
+- Arrays, slices, hashes: literals, indexing/assignment (including compound assignment),
+  slices `a[lo..hi]`/`a[lo...hi]`, `.length`/`.size`/`.empty?`/`.clear`, `Array#push`/`#pop`,
+  `Hash#has?`/`#key?`/`#delete`, and `.each` iteration for all three.
+- First-class closures/procs (`proc do ... end`, `Proc(...)`, `.call`, captured locals/self
+  with persistent mutation and auto block-to-Proc conversion), block forwarding, and
+  `.each` callbacks.
+- Field default initializers, module reopening/partial declarations, visibility
+  (`private`/`protected`/`public` methods), and optional/keyword-only parameters with
+  defaults and named-call binding (`a: value`).
+- Exception handling: `raise` (message or re-raise), `begin ... rescue => e ... ensure ...
+  end`, raise across calls, and uncaught-exception diagnostics.
 - Tagged union aliases and `case`/`when` narrowing with runtime tags.
 - Full conditionals: `if/elsif/else`, `unless/else`, expression-valued `if`/`unless`, ternary
   `?:`, statement modifiers (`if`/`unless`/`while`/`until`) and implicit return of trailing
@@ -1149,20 +1214,18 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 
 ### Not in v0 (roadmap toward full C parity / fuller Ruby-like language)
 
-- **Low-level/C features:** pointers, pointer arithmetic, `Slice(T)`, fixed arrays `[N]T`,
-  arrays/`Array(T)` and hashes, packed value modules/`struct`-like by-value records,
+- **Low-level/C features:** pointers, pointer arithmetic, fixed arrays `[N]T`,
+  packed value modules/`struct`-like by-value records,
   untagged C unions/bitfields, unsigned and other integer widths (`UInt8`...), `Float32`,
   explicit casts, `nil`/optional types, raw memory allocation/free APIs, atomics/intrinsics.
 - **C interop:** `lib`/`extern` declarations, varargs, attributes/alignment, `@[Link]`,
   header/ABI bindgen, calling arbitrary C functions/libraries, C callbacks.
-- **Generics/modules:** generic modules or methods, constrained module generics,
-  explicit type arguments, alias to generic instantiations, packing/generics layout.
-- **Object model:** field default initializers, module reopening/partial declarations,
-  visibility (`private`), abstract/protocol declarations checked at definition rather than
-  call, exhaustive union case checking diagnostics, explicit interface/vtable values.
-- **Expressions/runtime:** first-class closures/procs/stored blocks, `.each` iteration and collection
-  types, optional arguments/keyword args, `print`/format, `to_s` protocol, exceptions
-  (`raise`/`rescue`/`ensure`), threading/fibers, async/event loop runtime.
+- **Generics/modules:** constrained module generics, explicit type-argument call syntax
+  beyond module instantiation, alias to generic instantiations, packing/generics layout.
+- **Object model:** abstract/protocol declarations checked at definition rather than call,
+  exhaustive union case checking diagnostics, explicit interface/vtable values.
+- **Expressions/runtime:** `print`/format, `to_s` protocol, exception hierarchy/multiple
+  rescue clauses, threading/fibers, async/event loop runtime.
 - **Tooling:** richer package resolution/semver constraints, multi-file module
   namespacing/binary builds, DWARF/line-table debug info for generated binaries, compiler
   optimization passes beyond tinygen C release, profiler, incremental/LSP type checking with

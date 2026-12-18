@@ -47,6 +47,11 @@ typedef enum TokenKind {
     TK_STRING,
     TK_LPAREN,
     TK_RPAREN,
+    TK_LBRACKET,
+    TK_RBRACKET,
+    TK_LBRACE,
+    TK_RBRACE,
+    TK_FATARROW,
     TK_COMMA,
     TK_COLON,
     TK_COLONCOLON,
@@ -154,7 +159,11 @@ typedef enum ExprKind {
     EX_CASE,
     EX_TRY,
     EX_BLOCK_CALL,
-    EX_YIELD
+    EX_YIELD,
+    EX_ARRAY_LIT,
+    EX_HASH_LIT,
+    EX_INDEX,
+    EX_NAMED_ARG
 } ExprKind;
 
 struct Expr {
@@ -190,6 +199,10 @@ struct Expr {
         struct { Expr *expr; } try_expr;
         struct { Expr *recv; char *method; Expr **args; int argc; char **params; int param_count; StmtList body; } block_call;
         struct { Expr **args; int argc; } yield_expr;
+        struct { Expr **items; int count; } array_lit;
+        struct { Expr **keys; Expr **values; int count; } hash_lit;
+        struct { Expr *obj; Expr *index; Expr *slice_end; bool is_slice; bool inclusive; } index_expr;
+        struct { char *name; Expr *value; } named_arg;
     } u;
 };
 
@@ -206,7 +219,8 @@ typedef enum StmtKind {
     ST_CASE,
     ST_BREAK,
     ST_CONTINUE,
-    ST_REDO
+    ST_REDO,
+    ST_TRY
 } StmtKind;
 
 struct Stmt {
@@ -221,8 +235,9 @@ struct Stmt {
         struct { Expr *cond; StmtList body; bool is_until; } do_while_stmt;
         struct { StmtList body; } loop_stmt;
         struct { char *var; Expr *start; Expr *end; bool inclusive; StmtList body; } for_stmt;
-        struct { Expr *recv; char *method; Expr **args; int argc; char *var; StmtList body; } iter_stmt;
+        struct { Expr *recv; char *method; Expr **args; int argc; char *var; char *var2; StmtList body; } iter_stmt;
         struct { Expr *subject; CaseWhen *whens; int when_count; int when_cap; StmtList else_body; bool has_else; } case_stmt;
+        struct { StmtList body; StmtList rescue_body; char *rescue_var; bool has_rescue; StmtList ensure_body; bool has_ensure; } try_stmt;
     } u;
 };
 
@@ -232,6 +247,9 @@ typedef struct Param {
     char *name;
     char *type_name;
     bool ivar;
+    bool optional;
+    bool keyword;
+    struct Expr *default_expr;
 } Param;
 
 typedef struct Constraint {
@@ -246,6 +264,7 @@ typedef struct DefDecl {
     char *return_type; /* NULL means Void */
     StmtList body;
     bool is_type_method;
+    int visibility; /* 0 public, 1 private, 2 protected */
     char **forall;
     int forall_count;
     Constraint *constraints;
@@ -256,6 +275,7 @@ typedef struct DefDecl {
 typedef struct FieldDecl {
     char *name;
     char *type_name;
+    struct Expr *default_expr;
     int line;
 } FieldDecl;
 
@@ -276,6 +296,10 @@ typedef struct ModuleDecl {
     DefDecl **type_methods;
     int type_method_count;
     int type_method_cap;
+    char **type_params;
+    int type_param_count;
+    char **type_args;
+    int type_arg_count;
     int line;
 
     /* filled by semantic resolution */

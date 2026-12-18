@@ -348,6 +348,326 @@ int64_t tash_result_payload(void *box) {
     return b != NULL ? b->payload : 0;
 }
 
+typedef struct TashArray {
+    int64_t len;
+    int64_t cap;
+    int64_t *data;
+} TashArray;
+
+typedef struct TashSlice {
+    TashArray *array;
+    int64_t start;
+    int64_t len;
+} TashSlice;
+
+typedef struct TashHashEntry {
+    int64_t key;
+    int64_t value;
+    int8_t used;
+} TashHashEntry;
+
+typedef struct TashHash {
+    int64_t len;
+    int64_t slots;
+    int64_t cap;
+    TashHashEntry *entries;
+} TashHash;
+
+static void *tash_gc_realloc(void *p, size_t size) {
+    void *out = GC_REALLOC(p, size);
+    if (out == NULL && size > 0) {
+        fputs("tash: out of memory\n", stderr);
+        abort();
+    }
+    return out;
+}
+
+void *tash_array_new(void) {
+    TashArray *a = (TashArray *)tash_alloc((int64_t)sizeof(TashArray));
+    return a;
+}
+
+void tash_array_push(void *array, int64_t value) {
+    TashArray *a = (TashArray *)array;
+    if (a == NULL) return;
+    if (a->len == a->cap) {
+        int64_t ncap = a->cap ? a->cap * 2 : 8;
+        a->data = (int64_t *)tash_gc_realloc(a->data, (size_t)ncap * sizeof(int64_t));
+        a->cap = ncap;
+    }
+    a->data[a->len++] = value;
+}
+
+int64_t tash_array_get(void *array, int64_t index) {
+    TashArray *a = (TashArray *)array;
+    if (a == NULL || index < 0 || index >= a->len) {
+        tash_panic(tash_str_new("Array index out of bounds", 25));
+    }
+    return a->data[index];
+}
+
+void tash_array_set(void *array, int64_t index, int64_t value) {
+    TashArray *a = (TashArray *)array;
+    if (a == NULL || index < 0 || index >= a->len) {
+        tash_panic(tash_str_new("Array index out of bounds", 25));
+    }
+    a->data[index] = value;
+}
+
+int64_t tash_array_len(void *array) {
+    TashArray *a = (TashArray *)array;
+    return a != NULL ? a->len : 0;
+}
+
+int64_t tash_array_pop(void *array) {
+    TashArray *a = (TashArray *)array;
+    if (a == NULL || a->len == 0) {
+        tash_panic(tash_str_new("Array pop on empty array", 25));
+    }
+    return a->data[--a->len];
+}
+
+void tash_array_clear(void *array) {
+    TashArray *a = (TashArray *)array;
+    if (a != NULL) a->len = 0;
+}
+
+void *tash_slice_new(void *array, int64_t start, int64_t len) {
+    TashArray *a = (TashArray *)array;
+    if (a == NULL || start < 0 || len < 0 || start > a->len || len > a->len - start) {
+        tash_panic(tash_str_new("Slice range out of bounds", 26));
+    }
+    TashSlice *s = (TashSlice *)tash_alloc((int64_t)sizeof(TashSlice));
+    s->array = a;
+    s->start = start;
+    s->len = len;
+    return s;
+}
+
+int64_t tash_slice_len(void *slice) {
+    TashSlice *s = (TashSlice *)slice;
+    return s != NULL ? s->len : 0;
+}
+
+int64_t tash_slice_get(void *slice, int64_t index) {
+    TashSlice *s = (TashSlice *)slice;
+    if (s == NULL || index < 0 || index >= s->len) {
+        tash_panic(tash_str_new("Slice index out of bounds", 25));
+    }
+    return s->array->data[s->start + index];
+}
+
+void tash_slice_set(void *slice, int64_t index, int64_t value) {
+    TashSlice *s = (TashSlice *)slice;
+    if (s == NULL || index < 0 || index >= s->len) {
+        tash_panic(tash_str_new("Slice index out of bounds", 25));
+    }
+    s->array->data[s->start + index] = value;
+}
+
+static int8_t tash_hash_key_eq(int64_t a, int64_t b, int64_t key_kind) {
+    if (key_kind == 1) {
+        TashString *sa = (TashString *)(intptr_t)a;
+        TashString *sb = (TashString *)(intptr_t)b;
+        if (sa == sb) return 1;
+        if (sa == NULL || sb == NULL) return 0;
+        if (sa->len != sb->len) return 0;
+        return memcmp(sa->data, sb->data, (size_t)sa->len) == 0;
+    }
+    return a == b;
+}
+
+void *tash_hash_new(void) {
+    TashHash *h = (TashHash *)tash_alloc((int64_t)sizeof(TashHash));
+    return h;
+}
+
+static TashHashEntry *tash_hash_find(TashHash *h, int64_t key, int64_t key_kind, int64_t *out_slot) {
+    if (h == NULL) return NULL;
+    for (int64_t i = 0; i < h->slots; i++) {
+        if (h->entries[i].used && tash_hash_key_eq(h->entries[i].key, key, key_kind)) {
+            if (out_slot) *out_slot = i;
+            return &h->entries[i];
+        }
+    }
+    return NULL;
+}
+
+int8_t tash_hash_has(void *hash, int64_t key, int64_t key_kind) {
+    return tash_hash_find((TashHash *)hash, key, key_kind, NULL) != NULL;
+}
+
+int64_t tash_hash_get(void *hash, int64_t key, int64_t key_kind) {
+    TashHashEntry *e = tash_hash_find((TashHash *)hash, key, key_kind, NULL);
+    if (e == NULL) {
+        tash_panic(tash_str_new("Hash key not found", 20));
+    }
+    return e->value;
+}
+
+void tash_hash_set(void *hash, int64_t key, int64_t value, int64_t key_kind) {
+    TashHash *h = (TashHash *)hash;
+    if (h == NULL) return;
+    TashHashEntry *e = tash_hash_find(h, key, key_kind, NULL);
+    if (e != NULL) {
+        e->value = value;
+        return;
+    }
+    int64_t slot = -1;
+    for (int64_t i = 0; i < h->slots; i++) {
+        if (!h->entries[i].used) { slot = i; break; }
+    }
+    if (slot < 0) {
+        if (h->slots == h->cap) {
+            int64_t ncap = h->cap ? h->cap * 2 : 8;
+            h->entries = (TashHashEntry *)tash_gc_realloc(h->entries, (size_t)ncap * sizeof(TashHashEntry));
+            memset(h->entries + h->cap, 0, (size_t)(ncap - h->cap) * sizeof(TashHashEntry));
+            h->cap = ncap;
+        }
+        slot = h->slots++;
+    }
+    h->entries[slot].key = key;
+    h->entries[slot].value = value;
+    h->entries[slot].used = 1;
+    h->len++;
+}
+
+int8_t tash_hash_delete(void *hash, int64_t key, int64_t key_kind) {
+    TashHash *h = (TashHash *)hash;
+    int64_t slot = -1;
+    TashHashEntry *e = tash_hash_find(h, key, key_kind, &slot);
+    if (e == NULL) return 0;
+    e->used = 0;
+    e->key = 0;
+    e->value = 0;
+    h->len--;
+    (void)slot;
+    return 1;
+}
+
+int64_t tash_hash_len(void *hash) {
+    TashHash *h = (TashHash *)hash;
+    return h != NULL ? h->len : 0;
+}
+
+static TashHashEntry *tash_hash_nth(TashHash *h, int64_t index) {
+    if (h == NULL || index < 0) return NULL;
+    int64_t seen = 0;
+    for (int64_t i = 0; i < h->slots; i++) {
+        if (!h->entries[i].used) continue;
+        if (seen == index) return &h->entries[i];
+        seen++;
+    }
+    return NULL;
+}
+
+int64_t tash_hash_key_at(void *hash, int64_t index) {
+    TashHashEntry *e = tash_hash_nth((TashHash *)hash, index);
+    if (e == NULL) tash_panic(tash_str_new("Hash index out of bounds", 26));
+    return e->key;
+}
+
+int64_t tash_hash_value_at(void *hash, int64_t index) {
+    TashHashEntry *e = tash_hash_nth((TashHash *)hash, index);
+    if (e == NULL) tash_panic(tash_str_new("Hash index out of bounds", 26));
+    return e->value;
+}
+
+void tash_hash_clear(void *hash) {
+    TashHash *h = (TashHash *)hash;
+    if (h != NULL) {
+        h->len = 0;
+        h->slots = 0;
+    }
+}
+
+typedef struct TashProc {
+    void *fn;
+    void *env;
+} TashProc;
+
+void *tash_proc_new(void *fn, void *env) {
+    TashProc *p = (TashProc *)tash_alloc((int64_t)sizeof(TashProc));
+    p->fn = fn;
+    p->env = env;
+    return p;
+}
+
+void *tash_proc_fn(void *proc) {
+    TashProc *p = (TashProc *)proc;
+    return p != NULL ? p->fn : NULL;
+}
+
+void *tash_proc_env(void *proc) {
+    TashProc *p = (TashProc *)proc;
+    return p != NULL ? p->env : NULL;
+}
+
+typedef struct TashHandler {
+    jmp_buf env;
+    struct TashHandler *prev;
+} TashHandler;
+
+static _Thread_local TashHandler *tash_handlers = NULL;
+static _Thread_local void *tash_exception = NULL;
+static _Thread_local void *tash_exc_stack[128];
+static _Thread_local int tash_exc_depth = 0;
+
+void *tash_try_begin(void) {
+    TashHandler *h = (TashHandler *)tash_alloc((int64_t)sizeof(TashHandler));
+    h->prev = tash_handlers;
+    tash_handlers = h;
+    return (void *)&h->env;
+}
+
+void tash_try_end(void *env) {
+    TashHandler *h = (TashHandler *)env;
+    TashHandler **p = &tash_handlers;
+    while (*p != NULL) {
+        if (*p == h) {
+            *p = h->prev;
+            return;
+        }
+        p = &(*p)->prev;
+    }
+}
+
+void tash_exc_raise(void *value) {
+    tash_exception = value;
+    if (tash_handlers != NULL) {
+        TashHandler *h = tash_handlers;
+        tash_handlers = h->prev;
+        longjmp(h->env, 1);
+    }
+    TashString *s = (TashString *)value;
+    if (s != NULL) {
+        fprintf(stderr, "Unhandled exception: %.*s\n", (int)s->len, s->data);
+    } else {
+        fprintf(stderr, "Unhandled exception\n");
+    }
+    exit(1);
+}
+
+void *tash_exc_take(void) {
+    void *v = tash_exception;
+    tash_exception = NULL;
+    if (v != NULL && tash_exc_depth < 128) {
+        tash_exc_stack[tash_exc_depth++] = v;
+    }
+    return v;
+}
+
+void tash_exc_reraise(void) {
+    void *v = tash_exception != NULL ? tash_exception
+                                     : (tash_exc_depth > 0 ? tash_exc_stack[tash_exc_depth - 1] : NULL);
+    tash_exception = NULL;
+    tash_exc_raise(v);
+}
+
+void tash_exc_pop(void) {
+    if (tash_exc_depth > 0) tash_exc_depth--;
+}
+
 void tash_panic(void *message) {
     TashString *str = (TashString *)message;
     fputs("panic: ", stderr);

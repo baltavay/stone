@@ -1,0 +1,67 @@
+def risky(n : Int) : Int
+  if n < 0
+    raise "negative"
+  end
+  n * 2
+end
+
+puts risky(3)
+
+begin
+  puts risky(-1)
+rescue => e
+  puts "caught: #{e}"
+end
+puts "after"
+
+begin
+  risky(-1)
+rescue => e
+  puts "rescued #{e}"
+ensure
+  puts "ensure"
+end
+
+begin
+  begin
+    raise "inner"
+  ensure
+    puts "ensure inner"
+  end
+rescue => e
+  puts "outer caught #{e}"
+end
+
+begin
+  begin
+    raise "first"
+  rescue => e
+    puts "in rescue #{e}"
+    raise "second"
+  ensure
+    puts "ensure runs"
+  end
+rescue => e
+  puts "outer: #{e}"
+end
+
+begin
+  begin
+    raise "again"
+  rescue => e
+    puts "inner #{e}"
+    raise
+  end
+rescue => e
+  puts "outer #{e}"
+end
+
+def with_cleanup : Int
+  begin
+    return 10
+  ensure
+    puts "ensure return"
+  end
+end
+puts with_cleanup
+puts "done"

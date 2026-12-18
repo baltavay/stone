@@ -2,6 +2,7 @@
 #define TASH_RUNTIME_H
 
 #include <stdint.h>
+#include <setjmp.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +35,38 @@ void tash_puts_str(void *s);
 void tash_puts_i64(int64_t value);
 void tash_puts_f64(double value);
 void tash_puts_bool(int8_t value);
+
+void *tash_array_new(void);
+void tash_array_push(void *array, int64_t value);
+int64_t tash_array_get(void *array, int64_t index);
+void tash_array_set(void *array, int64_t index, int64_t value);
+int64_t tash_array_len(void *array);
+int64_t tash_array_pop(void *array);
+void tash_array_clear(void *array);
+void *tash_slice_new(void *array, int64_t start, int64_t len);
+int64_t tash_slice_len(void *slice);
+int64_t tash_slice_get(void *slice, int64_t index);
+void tash_slice_set(void *slice, int64_t index, int64_t value);
+void *tash_hash_new(void);
+int8_t tash_hash_has(void *hash, int64_t key, int64_t key_kind);
+int64_t tash_hash_get(void *hash, int64_t key, int64_t key_kind);
+int8_t tash_hash_delete(void *hash, int64_t key, int64_t key_kind);
+void tash_hash_set(void *hash, int64_t key, int64_t value, int64_t key_kind);
+int64_t tash_hash_len(void *hash);
+int64_t tash_hash_key_at(void *hash, int64_t index);
+int64_t tash_hash_value_at(void *hash, int64_t index);
+void tash_hash_clear(void *hash);
+
+void *tash_proc_new(void *fn, void *env);
+void *tash_proc_fn(void *proc);
+void *tash_proc_env(void *proc);
+
+void *tash_try_begin(void);
+void tash_try_end(void *env);
+void tash_exc_raise(void *value);
+void *tash_exc_take(void);
+void tash_exc_reraise(void);
+void tash_exc_pop(void);
 
 void *tash_union_new(int32_t tag, void *obj);
 

@@ -18,7 +18,19 @@ Full Ruby-style control flow:
   `.times`/`.upto`/`.downto`/`.step do |i|`, with `break`, `continue`/`next`, and `redo`
 
 Error handling: `Result(T, E)`/`Option(T)` with `Ok`/`Err`/`Some`/`None`, predicates and
-unwrapping methods, `try` propagation, and fatal `panic`.
+unwrapping methods, `try` propagation, fatal `panic`, and Ruby-style exceptions
+(`raise "message"`, `begin ... rescue => e ... ensure ... end`, re-raise, and unwinding
+across calls).
+
+Collections and closures: `Array(T)`, `Slice(T)`, and `Hash(K, V)` with literals, indexing,
+slices, assignment, methods (`length`/`push`/`pop`/`has?`/`delete`/`clear`), and `.each`
+blocks; first-class `Proc(Arg..., Ret)` closures (`proc do |x| ... end`, `.call`, captured
+locals/`self` with persistent mutation), auto block-to-Proc conversion/forwarding.
+
+Modules and arguments: generic functions/methods and generic modules (`module Box(T)`),
+field defaults, reopening/partial declarations, method visibility
+(`private`/`protected`/`public`), optional and keyword-only parameters with defaults, and
+named call binding (`f(1, b: 2)`).
 
 DSL-friendly syntax: top-level `extend Module` + parentheses-free calls (`greet "Bob", 2`),
 and synchronous `do |x| ... end` blocks with `yield`, block parameters, return values,

@@ -127,7 +127,7 @@ static bool is_space_before_paren_keyword(const char *s) {
 static bool is_binary_op(const char *s) {
     static const char *const ops[] = {
         "==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "<", ">",
-        "=", "+=", "-=", "*=", "/=", "%=", "|", NULL
+        "=", "+=", "-=", "*=", "/=", "%=", "|", "=>", NULL
     };
     for (int i = 0; ops[i]; i++) {
         if (strcmp(s, ops[i]) == 0) return true;
@@ -291,7 +291,8 @@ static TokList tokenize(const char *src) {
                 tok_push(&tl, t); i += 2; col += 2; continue;
             }
             static const char *const two_ops[] = {
-                "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", NULL
+                "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=",
+                "=>", NULL
             };
             bool matched = false;
             for (int k = 0; two_ops[k]; k++) {
@@ -350,7 +351,8 @@ static bool need_space(const Tok *prev, const Tok *cur, bool prev_unary, bool cu
         if (strcmp(c, ":") == 0 || strcmp(c, "?") == 0) return true;
         if (strcmp(c, "@") == 0) {
             if (prev->kind == TK_PUNCT && (strcmp(p, "(") == 0 || strcmp(p, "@") == 0 ||
-                                           strcmp(p, ".") == 0 || strcmp(p, "::") == 0)) return false;
+                                           strcmp(p, ".") == 0 || strcmp(p, "::") == 0 ||
+                                           strcmp(p, "[") == 0 || strcmp(p, ",") == 0)) return false;
             return true;
         }
         if (strcmp(c, "|") == 0) return true;

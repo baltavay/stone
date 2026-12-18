@@ -1,0 +1,8 @@
+module Safe
+  secret : Int = 7
+  private def internal : Int
+    @secret
+  end
+end
+safe = Safe.new
+puts safe.internal

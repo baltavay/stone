@@ -98,6 +98,25 @@ compile_and_check extend-dsl-release "$ROOT/tests/cases/extend_dsl.tash" "$EXTEN
 BLOCKS_OUT=$'6\n7\n12\nbegin Hello\ninside\nend Hello\n4\n15\n6\n12'
 compile_and_check blocks-native "$ROOT/tests/cases/blocks.tash" "$BLOCKS_OUT" native
 compile_and_check blocks-release "$ROOT/tests/cases/blocks.tash" "$BLOCKS_OUT" release
+COLL_OUT=$'5\n33\n5\n4\n2\n20\n99\neven=4\n0\n3\n11\ntrue\nfalse\ntrue\nfalse\na=11\nc=3\nfalse'
+compile_and_check collections-native "$ROOT/tests/cases/collections.tash" "$COLL_OUT" native
+compile_and_check collections-release "$ROOT/tests/cases/collections.tash" "$COLL_OUT" release
+PROC_OUT=$'42\n14\n6\n5\n1\n3\n6\nHi Bob\n115\n15'
+compile_and_check procs-native "$ROOT/tests/cases/procs.tash" "$PROC_OUT" native
+compile_and_check procs-release "$ROOT/tests/cases/procs.tash" "$PROC_OUT" release
+MODGEN_OUT=$'5\nbox\n10\nhi\nbox\n7\nok\ntrue\nlocalhost:8080\n30\nguest\n8\n1\n2'
+compile_and_check modules-generics-native "$ROOT/tests/cases/modules_generics.tash" "$MODGEN_OUT" native
+compile_and_check modules-generics-release "$ROOT/tests/cases/modules_generics.tash" "$MODGEN_OUT" release
+compile_and_expect_error bad-private "$ROOT/tests/cases/bad_private.tash" \
+    "private method 'Safe.internal' is not accessible"
+ARGS_OUT=$'16\n13\n26\n12\n8\n10\n9\n7\n14\n13\n1\n4\n5'
+compile_and_check args-native "$ROOT/tests/cases/args.tash" "$ARGS_OUT" native
+compile_and_check args-release "$ROOT/tests/cases/args.tash" "$ARGS_OUT" release
+compile_and_expect_error bad-keyword "$ROOT/tests/cases/bad_keyword.tash" \
+    "missing keyword argument 'b' for 'k'"
+EXC_OUT=$'6\ncaught: negative\nafter\nrescued negative\nensure\nensure inner\nouter caught inner\nin rescue first\nensure runs\nouter: second\ninner again\nouter again\nensure return\n10\ndone'
+compile_and_check exceptions-native "$ROOT/tests/cases/exceptions.tash" "$EXC_OUT" native
+compile_and_check exceptions-release "$ROOT/tests/cases/exceptions.tash" "$EXC_OUT" release
 
 compile_and_expect_error bad-constraint "$ROOT/tests/cases/bad_constraint.tash" \
     "constraint violation: Int64 does not include Named"
@@ -126,7 +145,7 @@ compile_and_expect_error bad-redo "$ROOT/tests/cases/bad_redo.tash" \
 compile_and_expect_error bad-case-value-subject "$ROOT/tests/cases/bad_case_value_subject.tash" \
     "case subject type M is not supported for value patterns"
 compile_and_expect_error bad-do-block "$ROOT/tests/cases/bad_do_block.tash" \
-    "block call receiver has type Int64, expected a module value"
+    "each requires Array, Slice, or Hash, got Int64"
 compile_and_expect_error bad-yield-outside "$ROOT/tests/cases/bad_yield_outside.tash" \
     "'yield' outside a block call"
 compile_and_expect_error bad-block-missing "$ROOT/tests/cases/bad_block_missing.tash" \

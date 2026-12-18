@@ -265,9 +265,71 @@ _Noreturn void fatal_line(int line, const char *fmt, ...) {
     diag_finish(line, 1, 1, buf);
 }
 
+static void util_module_add_string(char ***arr, int *count, int *cap, char *s) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *arr = xrealloc(*arr, sizeof(char *) * (size_t)*cap);
+    }
+    (*arr)[(*count)++] = s;
+}
+
+static void util_module_add_field(ModuleDecl *m, FieldDecl f) {
+    if (m->field_count == m->field_cap) {
+        m->field_cap = m->field_cap ? m->field_cap * 2 : 4;
+        m->fields = xrealloc(m->fields, sizeof(FieldDecl) * (size_t)m->field_cap);
+    }
+    m->fields[m->field_count++] = f;
+}
+
+static void util_module_add_method(DefDecl ***arr, int *count, int *cap, DefDecl *d) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *arr = xrealloc(*arr, sizeof(DefDecl *) * (size_t)*cap);
+    }
+    (*arr)[(*count)++] = d;
+}
+
 void program_add_module(Program *p, ModuleDecl *m) {
-    if (program_find_module(p, m->name)) {
-        fatal_line(m->line, "duplicate module '%s'", m->name);
+    ModuleDecl *existing = program_find_module(p, m->name);
+    if (existing != NULL) {
+        if (existing->type_param_count == 0 && m->type_param_count > 0) {
+            existing->type_params = m->type_params;
+            existing->type_param_count = m->type_param_count;
+        }
+        for (int i = 0; i < m->include_count; i++) {
+            bool dup = false;
+            for (int j = 0; j < existing->include_count; j++) {
+                if (strcmp(existing->includes[j], m->includes[i]) == 0) { dup = true; break; }
+            }
+            if (!dup) util_module_add_string(&existing->includes, &existing->include_count,
+                                             &existing->include_cap, xstrdup(m->includes[i]));
+        }
+        for (int i = 0; i < m->extend_count; i++) {
+            bool dup = false;
+            for (int j = 0; j < existing->extend_count; j++) {
+                if (strcmp(existing->extends[j], m->extends[i]) == 0) { dup = true; break; }
+            }
+            if (!dup) util_module_add_string(&existing->extends, &existing->extend_count,
+                                             &existing->extend_cap, xstrdup(m->extends[i]));
+        }
+        for (int i = 0; i < m->field_count; i++) {
+            for (int j = 0; j < existing->field_count; j++) {
+                if (strcmp(existing->fields[j].name, m->fields[i].name) == 0) {
+                    fatal_line(m->fields[i].line, "duplicate field '%s' in module '%s'",
+                               m->fields[i].name, m->name);
+                }
+            }
+            util_module_add_field(existing, m->fields[i]);
+        }
+        for (int i = 0; i < m->method_count; i++) {
+            util_module_add_method(&existing->methods, &existing->method_count,
+                                   &existing->method_cap, m->methods[i]);
+        }
+        for (int i = 0; i < m->type_method_count; i++) {
+            util_module_add_method(&existing->type_methods, &existing->type_method_count,
+                                   &existing->type_method_cap, m->type_methods[i]);
+        }
+        return;
     }
     if (p->module_count == p->module_cap) {
         p->module_cap = p->module_cap ? p->module_cap * 2 : 8;

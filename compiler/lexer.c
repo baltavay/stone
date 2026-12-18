@@ -30,6 +30,11 @@ const char *token_kind_name(TokenKind k) {
         case TK_STRING: return "string";
         case TK_LPAREN: return "(";
         case TK_RPAREN: return ")";
+        case TK_LBRACKET: return "[";
+        case TK_RBRACKET: return "]";
+        case TK_LBRACE: return "{";
+        case TK_RBRACE: return "}";
+        case TK_FATARROW: return "=>";
         case TK_COMMA: return ",";
         case TK_COLON: return ":";
         case TK_COLONCOLON: return "::";
@@ -231,6 +236,10 @@ TokenList *lex_source(const char *src, int base_line) {
         } else if (c == '@') { EMIT(TK_AT, "@"); i++; }
         else if (c == '(') { EMIT(TK_LPAREN, "("); i++; }
         else if (c == ')') { EMIT(TK_RPAREN, ")"); i++; }
+        else if (c == '[') { EMIT(TK_LBRACKET, "["); i++; }
+        else if (c == ']') { EMIT(TK_RBRACKET, "]"); i++; }
+        else if (c == '{') { EMIT(TK_LBRACE, "{"); i++; }
+        else if (c == '}') { EMIT(TK_RBRACE, "}"); i++; }
         else if (c == ',') { EMIT(TK_COMMA, ","); i++; }
         else if (c == ':') {
             if (i + 1 < n && src[i + 1] == ':') { EMIT(TK_COLONCOLON, "::"); i += 2; }
@@ -266,6 +275,7 @@ TokenList *lex_source(const char *src, int base_line) {
             else { EMIT(TK_PERCENT, "%"); i++; }
         } else if (c == '=') {
             if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_EQEQ, "=="); i += 2; }
+            else if (i + 1 < n && src[i + 1] == '>') { EMIT(TK_FATARROW, "=>"); i += 2; }
             else { EMIT(TK_EQUALS, "="); i++; }
         } else if (c == '!') {
             if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_NE, "!="); i += 2; }

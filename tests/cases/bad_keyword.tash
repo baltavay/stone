@@ -1,0 +1,4 @@
+def k(a : Int, *, b : Int) : Int
+  a + b
+end
+puts k(1)
