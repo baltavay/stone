@@ -353,6 +353,6 @@ ParsedUnit *parse_source(const char *source, const char *file);
 
 /* Emits either a native object (emit_c == false) or C99 (emit_c == true)
  * for the program into out_path. Returns after writing the file. */
-void compile_program(Program *prog, const char *out_path, bool emit_c);
+void compile_program(Program *prog, const char *out_path, bool emit_c, bool library_mode);
 
 #endif

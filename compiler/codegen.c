@@ -3880,7 +3880,7 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
 /* Driver                                                             */
 /* ================================================================== */
 
-void compile_program(Program *prog, const char *out_path, bool emit_c) {
+void compile_program(Program *prog, const char *out_path, bool emit_c, bool library_mode) {
     Compiler c;
     memset(&c, 0, sizeof(c));
     c.prog = prog;
@@ -3935,10 +3935,11 @@ void compile_program(Program *prog, const char *out_path, bool emit_c) {
         script->body = prog->script;
         script->line = prog->script.items[0]->line;
         (void)new_spec(&c, "tash_main", script, NULL, FK_SCRIPT, NULL, ty_int64(), NULL, 0, true, false);
-    } else {
-        if (!main_fn) fatal("program has no top-level statements and no 'def main'");
+    } else if (main_fn != NULL) {
         if (main_fn->forall_count > 0) fatal_line(main_fn->line, "main cannot be generic");
         (void)ensure_top_function(&bootstrap, main_fn, NULL);
+    } else if (!library_mode) {
+        fatal("program has no top-level statements and no 'def main'");
     }
 
     /* Type-check/emit every concrete top-level function and module method.

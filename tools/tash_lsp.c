@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -24,6 +25,16 @@ static void *xcalloc(size_t n, size_t sz) {
 
 static char *xstrdup(const char *s) {
     char *p = strdup(s ? s : "");
+    if (!p) { fputs("tash-lsp: out of memory\n", stderr); exit(1); }
+    return p;
+}
+
+static char *xasprintf(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    char *p = NULL;
+    if (vasprintf(&p, fmt, ap) < 0) p = NULL;
+    va_end(ap);
     if (!p) { fputs("tash-lsp: out of memory\n", stderr); exit(1); }
     return p;
 }
@@ -294,7 +305,141 @@ static char *find_compiler(void) {
     return xstrdup("tashc");
 }
 
-static int run_compiler_check(const char *path, char *errbuf, size_t errcap) {
+static char *path_real_dup(const char *path) {
+    char buf[PATH_MAX];
+    if (path && realpath(path, buf)) return xstrdup(buf);
+    return xstrdup(path ? path : "");
+}
+
+static bool path_is_file(const char *path) {
+    struct stat st;
+    return path && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static bool path_is_dir(const char *path) {
+    struct stat st;
+    return path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static char *path_dirname_dup(const char *path) {
+    const char *slash = strrchr(path ? path : "", '/');
+    if (!slash) return xstrdup(".");
+    if (slash == path) return xstrdup("/");
+    return strndup(path, (size_t)(slash - path));
+}
+
+static char *path_join(const char *a, const char *b) {
+    if (!a || !*a) return xstrdup(b ? b : "");
+    if (!b || !*b) return xstrdup(a);
+    size_t la = strlen(a), lb = strlen(b);
+    bool slash = a[la - 1] == '/';
+    char *out = xcalloc(la + lb + 2, 1);
+    memcpy(out, a, la);
+    if (!slash) out[la++] = '/';
+    memcpy(out + la, b, lb + 1);
+    return out;
+}
+
+static char *path_to_uri(const char *path) {
+    Buf b;
+    memset(&b, 0, sizeof(b));
+    buf_puts(&b, "file://");
+    for (const unsigned char *p = (const unsigned char *)(path ? path : ""); *p; p++) {
+        if (isalnum(*p) || *p == '/' || *p == '-' || *p == '.' || *p == '_' || *p == '~') {
+            buf_append(&b, (const char *)p, 1);
+        } else {
+            buf_printf(&b, "%%%02X", (unsigned)*p);
+        }
+    }
+    return b.data;
+}
+
+static bool path_requires_target(const char *entry, const char *target, int depth) {
+    if (depth > 16) return false;
+    if (strcmp(entry, target) == 0) return true;
+    FILE *f = fopen(entry, "rb");
+    if (!f) return false;
+    char line[2048];
+    bool found = false;
+    char *dir = path_dirname_dup(entry);
+    while (!found && fgets(line, sizeof(line), f)) {
+        char *r = strstr(line, "require");
+        if (!r) continue;
+        char *q = strchr(r, '"');
+        if (!q) continue;
+        char *q2 = strchr(q + 1, '"');
+        if (!q2) continue;
+        char *req = strndup(q + 1, (size_t)(q2 - q - 1));
+        if (strncmp(req, "./", 2) == 0 || strncmp(req, "../", 3) == 0 || req[0] == '/') {
+            char *full = req[0] == '/' ? xstrdup(req) : path_join(dir, req);
+            char *try1 = xstrdup(full);
+            if (!path_is_file(try1)) {
+                char *ext = xasprintf("%s.tash", full);
+                free(try1);
+                try1 = ext;
+            }
+            if (path_is_file(try1)) {
+                char *rp = path_real_dup(try1);
+                if (path_requires_target(rp, target, depth + 1)) found = true;
+                free(rp);
+            }
+            free(try1);
+            free(full);
+        }
+        free(req);
+    }
+    fclose(f);
+    free(dir);
+    return found;
+}
+
+static char *find_project_entrypoint(const char *doc_path) {
+    char *dir = path_dirname_dup(doc_path);
+    for (;;) {
+        static const char *cands[] = { "src/app.tash", "src/main.tash", "app.tash", "main.tash", NULL };
+        for (int i = 0; cands[i]; i++) {
+            char *cand = path_join(dir, cands[i]);
+            if (path_is_file(cand)) {
+                char *real_cand = path_real_dup(cand);
+                if (path_requires_target(real_cand, doc_path, 0)) {
+                    free(real_cand);
+                    free(dir);
+                    return cand;
+                }
+                free(real_cand);
+            }
+            free(cand);
+        }
+        const char *base = strrchr(dir, '/');
+        base = base ? base + 1 : dir;
+        if (strcmp(base, "src") != 0 && strcmp(base, "/") != 0 && base[0]) {
+            char *name = xasprintf("src/%s.tash", base);
+            char *cand = path_join(dir, name);
+            free(name);
+            if (path_is_file(cand)) {
+                char *real_cand = path_real_dup(cand);
+                if (path_requires_target(real_cand, doc_path, 0)) {
+                    free(real_cand);
+                    free(dir);
+                    return cand;
+                }
+                free(real_cand);
+            }
+            free(cand);
+        }
+        char *parent = path_dirname_dup(dir);
+        if (strcmp(parent, dir) == 0) {
+            free(parent);
+            free(dir);
+            return NULL;
+        }
+        free(dir);
+        dir = parent;
+    }
+}
+
+static int run_compiler_check(const char *path, const char *doc_path, const char *override_file,
+                              bool library_mode, char *errbuf, size_t errcap) {
     char *compiler = find_compiler();
     int pipefd[2];
     if (pipe(pipefd) != 0) { free(compiler); return 127; }
@@ -306,7 +451,19 @@ static int run_compiler_check(const char *path, char *errbuf, size_t errcap) {
         if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); close(devnull); }
         close(pipefd[0]);
         close(pipefd[1]);
-        char *argv[] = { compiler, "--check", "--json-diagnostics", (char *)path, NULL };
+        char *argv[10];
+        int k = 0;
+        argv[k++] = compiler;
+        argv[k++] = "--check";
+        if (library_mode) argv[k++] = "--library";
+        argv[k++] = "--json-diagnostics";
+        if (doc_path && override_file) {
+            argv[k++] = "--override";
+            argv[k++] = (char *)doc_path;
+            argv[k++] = (char *)override_file;
+        }
+        argv[k++] = (char *)path;
+        argv[k] = NULL;
         execvp(compiler, argv);
         _exit(127);
     }
@@ -326,57 +483,82 @@ static int run_compiler_check(const char *path, char *errbuf, size_t errcap) {
     return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
 }
 
+static void append_diag_json(Buf *b, bool *first, const char *msg, long line, long col, long len) {
+    if (!*first) buf_puts(b, ",");
+    *first = false;
+    if (line < 1) line = 1;
+    if (col < 1) col = 1;
+    if (len < 1) len = 1;
+    buf_puts(b, "{\"range\":{\"start\":{\"line\":");
+    buf_printf(b, "%ld,\"character\":%ld},\"end\":{\"line\":%ld,\"character\":%ld}},",
+               line - 1, col - 1, line - 1, col - 1 + len);
+    buf_puts(b, "\"severity\":1,\"source\":\"tashc\",\"message\":");
+    buf_json_string(b, msg);
+    buf_puts(b, "}");
+}
+
 static void publish_diagnostics(Doc *doc) {
-    char err[8192];
-    int seq = (int)getpid();
-    char *path = doc->path;
-    char *slash = strrchr(path, '/');
-    char *dir = slash ? strndup(path, (size_t)(slash - path)) : xstrdup(".");
-    char *tmp = NULL;
-    if (slash) tmp = NULL;
+    static int tmp_seq = 0;
+    char err[16384];
+    char *doc_real = path_real_dup(doc->path);
+    char *entry = find_project_entrypoint(doc_real);
+    bool standalone = entry == NULL;
+    const char *target = standalone ? doc_real : entry;
     char tmpbuf[PATH_MAX];
-    snprintf(tmpbuf, sizeof(tmpbuf), "%s/.tash_lsp_%ld_%d.tash", dir, (long)getpid(), seq);
-    tmp = tmpbuf;
-    FILE *f = fopen(tmp, "wb");
-    if (f && doc->text) {
-        fwrite(doc->text, 1, strlen(doc->text), f);
-        fclose(f);
-    } else if (f) {
+    snprintf(tmpbuf, sizeof(tmpbuf), "/tmp/tash_lsp_%ld_%d.tash", (long)getpid(), ++tmp_seq);
+    FILE *f = fopen(tmpbuf, "wb");
+    if (f) {
+        if (doc->text) fwrite(doc->text, 1, strlen(doc->text), f);
         fclose(f);
     }
-    int rc = run_compiler_check(tmp, err, sizeof(err));
-    unlink(tmp);
-    free(dir);
+    int rc = run_compiler_check(target, doc_real, tmpbuf, standalone, err, sizeof(err));
+    unlink(tmpbuf);
 
     Buf b;
     memset(&b, 0, sizeof(b));
     buf_puts(&b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
     buf_json_string(&b, doc->uri);
     buf_puts(&b, ",\"diagnostics\":[");
-    if (rc != 0) {
-        char *msg = json_get_string(err, "message");
-        if (!msg) {
-            msg = xstrdup(err[0] ? err : "compiler failed");
-            size_t n = strlen(msg);
-            while (n > 0 && isspace((unsigned char)msg[n - 1])) msg[--n] = '\0';
+    bool first = true;
+    bool any = false;
+    const char *linep = err;
+    while (*linep) {
+        const char *nl = strchr(linep, '\n');
+        size_t n = nl ? (size_t)(nl - linep) : strlen(linep);
+        char *line = strndup(linep, n);
+        if (strchr(line, '{')) {
+            char *file = json_get_string(line, "file");
+            bool match = file && strcmp(file, doc_real) == 0;
+            if (!file && strcmp(target, doc_real) == 0) match = true;
+            if (match) {
+                char *msg = json_get_string(line, "message");
+                if (msg) {
+                    append_diag_json(&b, &first, msg,
+                                     json_get_number(line, "line", 1),
+                                     json_get_number(line, "column", 1),
+                                     json_get_number(line, "length", 1));
+                    any = true;
+                    free(msg);
+                }
+            }
+            free(file);
         }
-        long line = json_get_number(err, "line", 0);
-        long col = json_get_number(err, "column", 1);
-        long len = json_get_number(err, "length", 1);
-        if (line < 1) line = 1;
-        if (col < 1) col = 1;
-        if (len < 1) len = 1;
-        buf_puts(&b, "{\"range\":{\"start\":{\"line\":");
-        buf_printf(&b, "%ld,\"character\":%ld},\"end\":{\"line\":%ld,\"character\":%ld}},",
-                   line - 1, col - 1, line - 1, col - 1 + len);
-        buf_puts(&b, "\"severity\":1,\"source\":\"tashc\",\"message\":");
-        buf_json_string(&b, msg);
-        buf_puts(&b, "}");
+        free(line);
+        if (!nl) break;
+        linep = nl + 1;
+    }
+    if (rc != 0 && !any && strcmp(target, doc_real) == 0) {
+        char *msg = xstrdup(err[0] ? err : "compiler failed");
+        size_t n = strlen(msg);
+        while (n > 0 && isspace((unsigned char)msg[n - 1])) msg[--n] = '\0';
+        append_diag_json(&b, &first, msg, 1, 1, 1);
         free(msg);
     }
     buf_puts(&b, "]}}");
     send_message(&b);
     free(b.data);
+    free(entry);
+    free(doc_real);
 }
 
 static const char *word_at(const char *text, long line, long col, char *out, size_t outcap) {
@@ -468,19 +650,37 @@ static void handle_hover(const char *msg, const char *id_raw) {
     free(uri);
 }
 
-static void handle_definition(const char *msg, const char *id_raw) {
-    char *uri = json_get_string(msg, "uri");
-    long line = json_get_number(msg, "line", 0);
-    long col = json_get_number(msg, "character", 0);
-    Doc *d = uri ? doc_find(uri) : NULL;
-    if (!d) { send_response_raw(id_raw, "null"); free(uri); return; }
-    char word[128];
-    word_at(d->text, line, col, word, sizeof(word));
-    if (!word[0]) { send_response_raw(id_raw, "null"); free(uri); return; }
-    const char *p = d->text;
+static char *read_text_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    Buf b;
+    memset(&b, 0, sizeof(b));
+    buf_puts(&b, "");
+    char chunk[4096];
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0) buf_append(&b, chunk, n);
+    fclose(f);
+    return b.data;
+}
+
+static bool decl_name_matches(const char *full, const char *word) {
+    if (strcmp(full, word) == 0) return true;
+    if (strchr(word, ':') == NULL) {
+        const char *shortn = full;
+        const char *last = full;
+        while ((last = strstr(last, "::")) != NULL) {
+            shortn = last + 2;
+            last += 2;
+        }
+        return strcmp(shortn, word) == 0;
+    }
+    return false;
+}
+
+static bool find_decl_in_text(const char *text, const char *word, long *out_line, long *out_col) {
+    if (!text) return false;
+    const char *p = text;
     long ln = 0;
-    bool found = false;
-    long found_line = 0, found_col = 0;
     while (*p) {
         const char *line_start = p;
         const char *nl = strchr(p, '\n');
@@ -488,56 +688,277 @@ static void handle_definition(const char *msg, const char *id_raw) {
         char *tmp = strndup(line_start, len);
         char *s = tmp;
         while (*s == ' ' || *s == '\t') s++;
-        char *match = NULL;
-        if (strncmp(s, "module ", 7) == 0) {
-            char *name = s + 7;
-            char *q = name;
-            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == ':')) q++;
-            *q = '\0';
-            char *last = strrchr(name, ':');
-            const char *shortn = last ? last + 1 : name;
-            if (strcmp(shortn, word) == 0) match = name;
-        } else if (strncmp(s, "def ", 4) == 0) {
-            char *name = s + 4;
+        char *name = NULL;
+        if (strncmp(s, "module ", 7) == 0) name = s + 7;
+        else if (strncmp(s, "alias ", 6) == 0) name = s + 6;
+        else if (strncmp(s, "def ", 4) == 0) {
+            name = s + 4;
+            while (*name == ' ' || *name == '\t') name++;
             if (strncmp(name, "self.", 5) == 0) name += 5;
-            char *q = name;
-            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '?')) q++;
-            *q = '\0';
-            if (strcmp(name, word) == 0) match = name;
-        } else if (strncmp(s, "alias ", 6) == 0) {
-            char *name = s + 6;
-            char *q = name;
-            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == ':')) q++;
-            *q = '\0';
-            char *last = strrchr(name, ':');
-            const char *shortn = last ? last + 1 : name;
-            if (strcmp(shortn, word) == 0) match = name;
+        } else if (*s && (isalpha((unsigned char)*s) || *s == '_')) {
+            char *q = s;
+            while (*q && (isalnum((unsigned char)*q) || *q == '_')) q++;
+            char *r = q;
+            while (*r == ' ' || *r == '\t') r++;
+            if (*r == '=' || *r == ':') name = s;
         }
-        if (match) {
-            char *needle = strstr(tmp, match);
-            found_col = needle ? (long)(needle - tmp) : (long)(s - tmp);
-            found_line = ln;
-            found = true;
-            free(tmp);
-            break;
+        if (name) {
+            char *q = name;
+            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '?' ||
+                          *q == '!' || *q == ':')) q++;
+            char save = *q;
+            *q = '\0';
+            bool ok = decl_name_matches(name, word);
+            if (ok) {
+                *out_line = ln;
+                *out_col = (long)(name - tmp);
+                *q = save;
+                free(tmp);
+                return true;
+            }
+            *q = save;
         }
         free(tmp);
         if (!nl) break;
         p = nl + 1;
         ln++;
     }
-    if (!found) {
+    return false;
+}
+
+static bool path_is_open_doc(const char *path) {
+    char *real = path_real_dup(path);
+    bool open = false;
+    for (int i = 0; i < g_doc_count; i++) {
+        char *dr = path_real_dup(g_docs[i].path);
+        if (strcmp(dr, real) == 0) open = true;
+        free(dr);
+        if (open) break;
+    }
+    free(real);
+    return open;
+}
+
+static bool ends_with_str(const char *s, const char *suffix) {
+    size_t ls = strlen(s), lf = strlen(suffix);
+    return ls >= lf && strcmp(s + ls - lf, suffix) == 0;
+}
+
+static bool scan_dir_recursive(const char *dir, const char *word, char **out_path,
+                               long *out_line, long *out_col) {
+    DIR *dp = opendir(dir);
+    if (!dp) return false;
+    struct dirent *ent;
+    bool found = false;
+    while (!found && (ent = readdir(dp)) != NULL) {
+        const char *name = ent->d_name;
+        if (name[0] == '.') continue;
+        if (strcmp(name, "build") == 0 || strcmp(name, "node_modules") == 0 ||
+            strcmp(name, "public") == 0 || strcmp(name, "db") == 0 || strcmp(name, "uploads") == 0) {
+            continue;
+        }
+        char *full = path_join(dir, name);
+        struct stat st;
+        if (stat(full, &st) != 0) {
+            free(full);
+            continue;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            if (scan_dir_recursive(full, word, out_path, out_line, out_col)) found = true;
+        } else if (S_ISREG(st.st_mode) && ends_with_str(full, ".tash") && !path_is_open_doc(full)) {
+            char *text = read_text_file(full);
+            if (text) {
+                if (find_decl_in_text(text, word, out_line, out_col)) {
+                    *out_path = xstrdup(full);
+                    found = true;
+                }
+                free(text);
+            }
+        }
+        free(full);
+    }
+    closedir(dp);
+    return found;
+}
+
+static char *find_source_root(const char *doc_path) {
+    char *start = path_dirname_dup(doc_path);
+    char *dir = xstrdup(start);
+    for (;;) {
+        const char *base = strrchr(dir, '/');
+        base = base ? base + 1 : dir;
+        if (strcmp(base, "src") == 0) {
+            free(start);
+            return dir;
+        }
+        char *src = path_join(dir, "src");
+        if (path_is_dir(src)) {
+            free(dir);
+            free(start);
+            return src;
+        }
+        free(src);
+        char *parent = path_dirname_dup(dir);
+        if (strcmp(parent, dir) == 0) {
+            free(parent);
+            free(dir);
+            return start;
+        }
+        free(dir);
+        dir = parent;
+    }
+}
+
+static char *find_std_root(void) {
+    const char *env = getenv("TASH_ROOT");
+    if (env && *env) {
+        char *s = path_join(env, "std");
+        if (path_is_dir(s)) return s;
+        free(s);
+    }
+    char *compiler = find_compiler();
+    char *slash = strrchr(compiler, '/');
+    if (!slash) { free(compiler); return NULL; }
+    *slash = '\0';
+    char *base = strrchr(compiler, '/');
+    base = base ? base + 1 : compiler;
+    if (strcmp(base, "build") == 0) {
+        char *parent = path_dirname_dup(compiler);
+        char *s = path_join(parent, "std");
+        free(parent);
+        free(compiler);
+        if (path_is_dir(s)) return s;
+        free(s);
+        return NULL;
+    }
+    char *s = path_join(compiler, "std");
+    free(compiler);
+    if (path_is_dir(s)) return s;
+    free(s);
+    return NULL;
+}
+
+static void send_location(const char *id_raw, const char *uri, long line, long col, long len) {
+    Buf b;
+    memset(&b, 0, sizeof(b));
+    buf_puts(&b, "{\"uri\":");
+    buf_json_string(&b, uri);
+    buf_puts(&b, ",\"range\":{\"start\":{\"line\":");
+    buf_printf(&b, "%ld,\"character\":%ld},\"end\":{\"line\":%ld,\"character\":%ld}}}",
+               line, col, line, col + len);
+    send_response_raw(id_raw, b.data);
+    free(b.data);
+}
+
+static char *require_target_at(const Doc *d, long line, long col) {
+    const char *p = d->text;
+    long cur = 0;
+    while (*p && cur < line) {
+        if (*p == '\n') cur++;
+        p++;
+    }
+    if (cur < line) return NULL;
+    const char *nl = strchr(p, '\n');
+    char *linetext = nl ? strndup(p, (size_t)(nl - p)) : xstrdup(p);
+    const char *r = strstr(linetext, "require");
+    char *result = NULL;
+    if (r) {
+        const char *q = strchr(r, '"');
+        if (q) {
+            const char *q2 = strchr(q + 1, '"');
+            if (q2) {
+                long start = (long)(q + 1 - linetext);
+                long end = (long)(q2 - linetext);
+                if (col >= start && col <= end) {
+                    char *req = strndup(q + 1, (size_t)(q2 - q - 1));
+                    if (strncmp(req, "./", 2) == 0 || strncmp(req, "../", 3) == 0 || req[0] == '/') {
+                        char *base = req[0] == '/' ? xstrdup("/") : path_dirname_dup(d->path);
+                        char *full = req[0] == '/' ? xstrdup(req) : path_join(base, req);
+                        if (!path_is_file(full)) {
+                            char *with_ext = xasprintf("%s.tash", full);
+                            free(full);
+                            full = with_ext;
+                        }
+                        if (path_is_file(full)) result = path_real_dup(full);
+                        free(full);
+                        free(base);
+                    } else if (strcmp(req, "std") == 0 || strncmp(req, "std/", 4) == 0) {
+                        char *root = find_std_root();
+                        if (root) {
+                            char *cand = strcmp(req, "std") == 0
+                                ? path_join(root, "std.tash")
+                                : path_join(root, req + 4);
+                            if (!path_is_file(cand)) {
+                                char *with_ext = xasprintf("%s.tash", cand);
+                                free(cand);
+                                cand = with_ext;
+                            }
+                            if (path_is_file(cand)) result = cand;
+                            else free(cand);
+                            free(root);
+                        }
+                    }
+                    free(req);
+                }
+            }
+        }
+    }
+    free(linetext);
+    return result;
+}
+
+static void handle_definition(const char *msg, const char *id_raw) {
+    char *uri = json_get_string(msg, "uri");
+    long line = json_get_number(msg, "line", 0);
+    long col = json_get_number(msg, "character", 0);
+    Doc *d = uri ? doc_find(uri) : NULL;
+    if (!d) { send_response_raw(id_raw, "null"); free(uri); return; }
+
+    char *req_target = require_target_at(d, line, col);
+    if (req_target) {
+        char *target_uri = path_to_uri(req_target);
+        send_location(id_raw, target_uri, 0, 0, 0);
+        free(target_uri);
+        free(req_target);
+        free(uri);
+        return;
+    }
+
+    char word[128];
+    word_at(d->text, line, col, word, sizeof(word));
+    if (!word[0]) { send_response_raw(id_raw, "null"); free(uri); return; }
+
+    long found_line = 0, found_col = 0;
+    if (find_decl_in_text(d->text, word, &found_line, &found_col)) {
+        send_location(id_raw, d->uri, found_line, found_col, (long)strlen(word));
+        free(uri);
+        return;
+    }
+    for (int i = 0; i < g_doc_count; i++) {
+        if (g_docs[i].uri == d->uri || strcmp(g_docs[i].uri, d->uri) == 0) continue;
+        if (find_decl_in_text(g_docs[i].text, word, &found_line, &found_col)) {
+            send_location(id_raw, g_docs[i].uri, found_line, found_col, (long)strlen(word));
+            free(uri);
+            return;
+        }
+    }
+
+    char *src_root = find_source_root(d->path);
+    char *found_path = NULL;
+    if (src_root) scan_dir_recursive(src_root, word, &found_path, &found_line, &found_col);
+    free(src_root);
+    if (!found_path) {
+        char *std_root = find_std_root();
+        if (std_root) scan_dir_recursive(std_root, word, &found_path, &found_line, &found_col);
+        free(std_root);
+    }
+    if (!found_path) {
         send_response_raw(id_raw, "null");
     } else {
-        Buf b;
-        memset(&b, 0, sizeof(b));
-        buf_puts(&b, "{\"uri\":");
-        buf_json_string(&b, d->uri);
-        buf_puts(&b, ",\"range\":{\"start\":{\"line\":");
-        buf_printf(&b, "%ld,\"character\":%ld},\"end\":{\"line\":%ld,\"character\":%ld}}}",
-                   found_line, found_col, found_line, found_col + (long)strlen(word));
-        send_response_raw(id_raw, b.data);
-        free(b.data);
+        char *found_uri = path_to_uri(found_path);
+        send_location(id_raw, found_uri, found_line, found_col, (long)strlen(word));
+        free(found_uri);
+        free(found_path);
     }
     free(uri);
 }

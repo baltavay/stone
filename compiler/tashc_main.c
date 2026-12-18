@@ -68,6 +68,8 @@ static bool program_is_loaded(Program *p, const char *path) {
 }
 
 static char *g_project_root = NULL;
+static const char *g_override_path = NULL;
+static const char *g_override_file = NULL;
 
 static char *find_repo_root(void);
 
@@ -167,7 +169,13 @@ static void load_file(Program *prog, const char *path) {
     if (program_is_loaded(prog, resolved)) return;
     program_add_loaded(prog, resolved);
 
-    char *source = read_entire_file(resolved);
+    const char *source_path = resolved;
+    if (g_override_path != NULL && g_override_file != NULL) {
+        char override_resolved[PATH_MAX];
+        const char *orp = realpath(g_override_path, override_resolved) ? override_resolved : g_override_path;
+        if (strcmp(resolved, orp) == 0) source_path = g_override_file;
+    }
+    char *source = read_entire_file(source_path);
     ParsedUnit *unit = parse_source(source, resolved);
     free(source);
 
@@ -237,7 +245,7 @@ static int run_command(char *const argv[]) {
 }
 
 static void usage(void) {
-    fprintf(stderr, "usage: tashc [build] [--check] [--json-diagnostics] [--release] [--emit-c] [-o output] input.tash\n");
+    fprintf(stderr, "usage: tashc [build] [--check] [--library] [--json-diagnostics] [--release] [--emit-c] [--override path source] [-o output] input.tash\n");
 }
 
 int main(int argc, char **argv) {
@@ -249,6 +257,7 @@ int main(int argc, char **argv) {
     bool emit_c = false;
     bool check_only = false;
     bool json_diag = false;
+    bool library_mode = false;
 
     while (argi < argc) {
         const char *a = argv[argi++];
@@ -263,6 +272,12 @@ int main(int argc, char **argv) {
             check_only = true;
         } else if (strcmp(a, "--json-diagnostics") == 0) {
             json_diag = true;
+        } else if (strcmp(a, "--library") == 0) {
+            library_mode = true;
+        } else if (strcmp(a, "--override") == 0) {
+            if (argi + 1 >= argc) usage();
+            g_override_path = argv[argi++];
+            g_override_file = argv[argi++];
         } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
             usage();
             return 0;
@@ -298,7 +313,7 @@ int main(int argc, char **argv) {
     if (check_only) {
         char tmp_obj[PATH_MAX];
         snprintf(tmp_obj, sizeof(tmp_obj), "/tmp/tashc_check_%ld.o", (long)getpid());
-        compile_program(&prog, tmp_obj, false);
+        compile_program(&prog, tmp_obj, false, library_mode);
         unlink(tmp_obj);
         print_finished("check", compile_start, json_diag);
         return 0;
@@ -306,7 +321,7 @@ int main(int argc, char **argv) {
 
     char *root = find_repo_root();
     if (emit_c) {
-        compile_program(&prog, output, true);
+        compile_program(&prog, output, true, library_mode);
         free(root);
         print_finished("C emit", compile_start, json_diag);
         return 0;
@@ -316,7 +331,7 @@ int main(int argc, char **argv) {
     if (use_c) {
         char c_path[PATH_MAX];
         snprintf(c_path, sizeof(c_path), "/tmp/tashc_%ld.c", (long)getpid());
-        compile_program(&prog, c_path, true);
+        compile_program(&prog, c_path, true, library_mode);
         char *runtime_c = xasprintf("%s/runtime/runtime.c", root);
         char *std_runtime_c = xasprintf("%s/runtime/std_runtime.c", root);
         char *runtime_inc = xasprintf("%s/runtime", root);
@@ -332,7 +347,7 @@ int main(int argc, char **argv) {
     } else {
         char obj_path[PATH_MAX];
         snprintf(obj_path, sizeof(obj_path), "/tmp/tashc_%ld.o", (long)getpid());
-        compile_program(&prog, obj_path, false);
+        compile_program(&prog, obj_path, false, library_mode);
         char *runtime_o = xasprintf("%s/build/runtime.o", root);
         char *std_runtime_o = xasprintf("%s/build/std_runtime.o", root);
         if (access(runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", runtime_o);

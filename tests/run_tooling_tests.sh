@@ -111,6 +111,55 @@ else
     fail_test "lsp-didchange-clears-diagnostics"
 fi
 
+mkdir -p "$TMP/proj/src"
+cat > "$TMP/proj/src/lib.tash" <<'EOF'
+def helper_def : Int
+  7
+end
+EOF
+cat > "$TMP/proj/src/mod.tash" <<'EOF'
+def call_helper : Int
+  helper_def()
+end
+EOF
+cat > "$TMP/proj/src/app.tash" <<'EOF'
+require "./lib"
+require "./mod"
+puts call_helper()
+EOF
+cat > "$TMP/libonly.tash" <<'EOF'
+module LibOnly
+  def self.value : Int
+    3
+  end
+end
+EOF
+if "$ROOT/build/tashc" --check --library "$TMP/libonly.tash" >/dev/null 2>&1 && \
+   ! "$ROOT/build/tashc" --check "$TMP/libonly.tash" >/dev/null 2>&1; then
+    pass_test "library-check-mode"
+else
+    fail_test "library-check-mode"
+fi
+
+{
+    send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    send '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://$TMP/proj/src/mod.tash\",\"languageId\":\"tash\",\"version\":1,\"text\":\"def call_helper : Int\\n  helper_def()\\nend\\n\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"file://$TMP/proj/src/mod.tash\"},\"position\":{\"line\":1,\"character\":3}}}"
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file://$TMP/proj/src/app.tash\",\"languageId\":\"tash\",\"version\":1,\"text\":\"require \\\"./lib\\\"\\nrequire \\\"./mod\\\"\\nputs call_helper()\\n\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"file://$TMP/proj/src/app.tash\"},\"position\":{\"line\":1,\"character\":12}}}"
+    send '{"jsonrpc":"2.0","id":4,"method":"shutdown","params":{}}'
+    send '{"jsonrpc":"2.0","method":"exit","params":{}}'
+} | timeout 10 "$ROOT/build/tash-lsp" >"$TMP/lsp_proj.out" 2>"$TMP/lsp_proj.err" || true
+PROJ_OUT=$(cat "$TMP/lsp_proj.out")
+if [[ "$PROJ_OUT" != *"no top-level statements"* ]] && \
+   [[ "$PROJ_OUT" == *'"uri":"file:///'"${TMP#/}"'/proj/src/lib.tash"'* ]] && \
+   [[ "$PROJ_OUT" == *'"uri":"file:///'"${TMP#/}"'/proj/src/mod.tash"'* ]]; then
+    pass_test "lsp-project-module-and-required-definition"
+else
+    fail_test "lsp-project-module-and-required-definition: $(head -c 1200 "$TMP/lsp_proj.out")"
+fi
+
 if command -v tree-sitter >/dev/null 2>&1; then
     if (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter parse ../../tests/cases/namespaces.tash >"$TMP/ts.parse" 2>/dev/null) && \
        grep -q '(module_def' "$TMP/ts.parse" && \

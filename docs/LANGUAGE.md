@@ -51,6 +51,8 @@ Compiler modes:
 | `tashc --emit-c input.tash -o out.c` | tinygen C99 only | writes generated C, does not link |
 | `tashc --check input.tash` | type-check only | parses, resolves `require`s, type-checks, emits diagnostics, links nothing |
 | `tashc --check --json-diagnostics input.tash` | type-check only | same as `--check` but diagnostics are one JSON object per line |
+| `tashc --check --library input.tash` | type-check only | allow a library file with no top-level statements/`def main` |
+| `tashc --check --override path source input.tash` | type-check only | use `source` instead of disk contents for required file `path` (editor unsaved buffers) |
 
 Rich diagnostics report `file:line:column`, the offending source line, and a caret span;
 see §15. `make test` builds everything and runs `tests/run_tests.sh`,
@@ -1202,19 +1204,27 @@ linking, which makes it suitable for editors and CI.
 
 ### `tash-lsp`
 
-`build/tash-lsp` speaks LSP over stdio using `Content-Length` framing. It runs
-`tashc --check --json-diagnostics` on a temporary copy of the document (in the document's
-directory so relative `require`s resolve) and publishes diagnostics on `didOpen` and
-`didChange`. Supported capabilities:
+`build/tash-lsp` speaks LSP over stdio using `Content-Length` framing. It detects a project
+entrypoint (`app.tash`/`main.tash` in the directory tree) that actually requires the open
+module, checks that project with `tashc --check --library --json-diagnostics --override
+<open-path> <temp-copy>`, and publishes diagnostics belonging to the open file. Standalone
+library files are checked with `--library`, so module-only files do not report “no top-level
+statements and no def main”. Diagnostics are published on `didOpen` and `didChange`.
+Supported capabilities:
 
 - `textDocumentSync` (full change, open/close)
 - `textDocument/publishDiagnostics`
 - `textDocument/hover` (keyword/builtin/declaration help)
-- `textDocument/definition` (module, def, alias, local assignments)
+- `textDocument/definition` (module, def, alias, local assignments; searches open buffers,
+  files in the project `src` tree, std modules, and follows `require` / `require "std/..."`
+  strings to their source files)
 - `textDocument/documentSymbol` (modules/functions/aliases)
 - `textDocument/completion` (keywords and builtins)
 
 It locates the compiler via `TASH_LSP_TASHC` or a `tashc` binary next to itself.
+Compiler-side support for this lives in `--check --library` and `--override <path> <source>`;
+the override keeps diagnostics and relative `require` resolution anchored to the real path
+while compiling the unsaved buffer text.
 
 ### Tree-sitter
 
