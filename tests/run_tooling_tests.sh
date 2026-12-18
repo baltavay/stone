@@ -228,6 +228,64 @@ if [ "$RULES_OK" -eq 1 ]; then
 else
     fail_test "linter-rubocop-rules: $(head -c 2000 <<< "$RULES_OUT")"
 fi
+cat > "$TMP/lint_metrics.tash" <<'EOF'
+def many(a : Int, b : Int, c : Int, d : Int, e : Int, f : Int) : Int
+  i = i + 1
+  if a == 1
+    return 1
+  end
+  if a == 2
+    return 2
+  end
+  if a == 3
+    return 3
+  end
+  if a == 4
+    return 4
+  end
+  if a == 5
+    return 5
+  end
+  if a == 6
+    return 6
+  end
+  if a == 7
+    return 7
+  end
+  if a == 8
+    return 8
+  end
+  if a == 9 && b == 9 && c == 9 && d == 9 && e == 9 && f == 9
+    return 9
+  end
+  unless a == 0
+    1
+  else
+    2
+  end
+  a
+  a
+  a
+  i
+end
+EOF
+METRICS_OUT=$("$ROOT/build/tashfmt" --lint "$TMP/lint_metrics.tash" 2>&1 || true)
+METRICS_OK=1
+for code in \
+    Metrics/MethodLength Metrics/CyclomaticComplexity Metrics/AbcSize \
+    Metrics/ParameterLists Style/CaseLikeIf Style/IfUnlessModifier \
+    Style/UnlessElse Lint/Void
+do
+    if [[ "$METRICS_OUT" != *"$code"* ]]; then
+        METRICS_OK=0
+        echo "missing metrics/style/lint rule $code"
+    fi
+done
+if [ "$METRICS_OK" -eq 1 ] && [[ "$METRICS_OUT" != *"Lint/SelfAssignment"* ]]; then
+    pass_test "linter-metrics-and-selfassignment-regression"
+else
+    fail_test "linter-metrics-and-selfassignment-regression: $(head -c 2000 <<< "$METRICS_OUT")"
+fi
 
 FMT_URI="file://$TMP/fmt_lsp.tash"
 FMT_JSON='def main : Int\n  x=1  \n  x\nend\n'

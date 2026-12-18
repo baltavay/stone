@@ -599,6 +599,26 @@ static bool is_space_after_keyword(const char *s) {
     return false;
 }
 
+static bool is_condition_op(const char *s) {
+    static const char *const ops[] = {
+        "==", "!=", "<=", ">=", "<", ">", "&&", "||", "!", NULL
+    };
+    for (int i = 0; ops[i]; i++) {
+        if (strcmp(s, ops[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_assignment_op(const char *s) {
+    static const char *const ops[] = {
+        "=", "+=", "-=", "*=", "/=", "%=", NULL
+    };
+    for (int i = 0; ops[i]; i++) {
+        if (strcmp(s, ops[i]) == 0) return true;
+    }
+    return false;
+}
+
 static bool is_identical_operand_op(const char *s) {
     static const char *const ops[] = {
         "==", "!=", "<=", ">=", "<", ">", "&&", "||", "+", "-", "*", "/", "%", NULL
@@ -607,6 +627,109 @@ static bool is_identical_operand_op(const char *s) {
         if (strcmp(s, ops[i]) == 0) return true;
     }
     return false;
+}
+
+typedef enum MetricBlockKind {
+    MB_MODULE,
+    MB_DEF,
+    MB_IF,
+    MB_UNLESS,
+    MB_WHILE,
+    MB_UNTIL,
+    MB_FOR,
+    MB_CASE,
+    MB_BEGIN,
+    MB_LOOP,
+    MB_DO
+} MetricBlockKind;
+
+typedef struct CmpSeen {
+    const char *var;
+    int line;
+    int col;
+    int len;
+    bool warned;
+} CmpSeen;
+
+typedef struct MetricFrame {
+    MetricBlockKind kind;
+    int line;
+    int col;
+    int name_len;
+    int param_count;
+    int code_lines;
+    int complexity;
+    int body_lines;
+    bool has_branch;
+    int assigns;
+    int conditions;
+    int branches;
+    const char **locals;
+    int local_count;
+    int local_cap;
+    CmpSeen *cmps;
+    int cmp_count;
+    int cmp_cap;
+} MetricFrame;
+
+static MetricFrame *active_def_frame(MetricFrame *frames, int count) {
+    for (int i = count - 1; i >= 0; i--) {
+        if (frames[i].kind == MB_DEF) return &frames[i];
+    }
+    return NULL;
+}
+
+static void push_metric_frame(MetricFrame **frames, int *count, int *cap, MetricFrame f) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 16;
+        *frames = realloc(*frames, sizeof(MetricFrame) * (size_t)*cap);
+        if (!*frames) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    }
+    (*frames)[(*count)++] = f;
+}
+
+static void metric_add_local(MetricFrame *f, const char *name) {
+    for (int i = 0; i < f->local_count; i++) {
+        if (strcmp(f->locals[i], name) == 0) return;
+    }
+    if (f->local_count == f->local_cap) {
+        f->local_cap = f->local_cap ? f->local_cap * 2 : 8;
+        f->locals = realloc(f->locals, sizeof(const char *) * (size_t)f->local_cap);
+        if (!f->locals) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    }
+    f->locals[f->local_count++] = name;
+}
+
+static bool metric_has_local(const MetricFrame *f, const char *name) {
+    for (int i = 0; i < f->local_count; i++) {
+        if (strcmp(f->locals[i], name) == 0) return true;
+    }
+    return false;
+}
+
+static CmpSeen *metric_find_cmp(MetricFrame *f, const char *var) {
+    for (int i = 0; i < f->cmp_count; i++) {
+        if (strcmp(f->cmps[i].var, var) == 0) return &f->cmps[i];
+    }
+    return NULL;
+}
+
+static void metric_add_cmp(MetricFrame *f, CmpSeen c) {
+    if (f->cmp_count == f->cmp_cap) {
+        f->cmp_cap = f->cmp_cap ? f->cmp_cap * 2 : 4;
+        f->cmps = realloc(f->cmps, sizeof(CmpSeen) * (size_t)f->cmp_cap);
+        if (!f->cmps) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    }
+    f->cmps[f->cmp_count++] = c;
+}
+
+static void metric_free_frame(MetricFrame *f) {
+    free(f->locals);
+    free(f->cmps);
+    f->locals = NULL;
+    f->cmps = NULL;
+    f->local_count = 0;
+    f->cmp_count = 0;
 }
 
 TashLintDiag *tash_lint_source(const char *source, int *out_count) {
@@ -942,11 +1065,314 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
             }
             if (i + 2 < tl.count && tl.items[i + 2].line == t->line &&
                 tl.items[i + 2].kind == TK_WORD && strcmp(tl.items[i + 2].text, w) == 0) {
-                diag_push(&v, t->line, t->col, (int)strlen(w), "Lint/SelfAssignment",
-                          "self-assignment detected");
+                bool end_of_stmt = true;
+                if (i + 3 < tl.count) {
+                    Tok *after = &tl.items[i + 3];
+                    end_of_stmt = after->kind == TK_NEWLINE || after->kind == TK_COMMENT ||
+                                  (after->kind == TK_PUNCT && strcmp(after->text, ";") == 0);
+                }
+                if (end_of_stmt) {
+                    diag_push(&v, t->line, t->col, (int)strlen(w), "Lint/SelfAssignment",
+                              "self-assignment detected");
+                }
             }
         }
     }
+
+    MetricFrame *frames = NULL;
+    int frame_count = 0, frame_cap = 0;
+    int idx = 0;
+    while (idx < tl.count) {
+        int start = idx;
+        while (idx < tl.count && tl.items[idx].kind != TK_NEWLINE) idx++;
+        int end = idx;
+        if (idx < tl.count) idx++;
+        bool has_code = false;
+        for (int k = start; k < end; k++) {
+            if (tl.items[k].kind != TK_COMMENT && tl.items[k].kind != TK_NEWLINE) {
+                has_code = true;
+                break;
+            }
+        }
+        int firstw = -1;
+        for (int k = start; k < end; k++) {
+            if (tl.items[k].kind == TK_COMMENT) break;
+            if (tl.items[k].kind == TK_WORD) { firstw = k; break; }
+        }
+        const char *fw = firstw >= 0 ? tl.items[firstw].text : NULL;
+        bool starts_end = fw && strcmp(fw, "end") == 0;
+        bool first_is_loop = fw && (strcmp(fw, "while") == 0 || strcmp(fw, "until") == 0 ||
+                                    strcmp(fw, "for") == 0 || strcmp(fw, "loop") == 0);
+        if (starts_end) {
+            if (frame_count > 0) {
+                MetricFrame *top = &frames[frame_count - 1];
+                if (top->kind == MB_DEF) {
+                    if (top->code_lines > 10) {
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), "method has too many lines (%d/10)", top->code_lines);
+                        diag_push(&v, top->line, top->col, top->name_len > 0 ? top->name_len : 3,
+                                  "Metrics/MethodLength", msg);
+                    }
+                    if (top->complexity > 7) {
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), "cyclomatic complexity is too high (%d/7)",
+                                 top->complexity);
+                        diag_push(&v, top->line, top->col, top->name_len > 0 ? top->name_len : 3,
+                                  "Metrics/CyclomaticComplexity", msg);
+                    }
+                    if (top->param_count > 5) {
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), "method has too many parameters (%d/5)",
+                                 top->param_count);
+                        diag_push(&v, top->line, top->col, top->name_len > 0 ? top->name_len : 3,
+                                  "Metrics/ParameterLists", msg);
+                    }
+                    long sq = (long)top->assigns * top->assigns +
+                              (long)top->branches * top->branches +
+                              (long)top->conditions * top->conditions;
+                    int abc = 0;
+                    while ((long)(abc + 1) * (abc + 1) <= sq) abc++;
+                    if (abc > 17) {
+                        char msg[160];
+                        snprintf(msg, sizeof(msg),
+                                 "Assignment Branch Condition size is too high (%d/17; a=%d, b=%d, c=%d)",
+                                 abc, top->assigns, top->branches, top->conditions);
+                        diag_push(&v, top->line, top->col, top->name_len > 0 ? top->name_len : 3,
+                                  "Metrics/AbcSize", msg);
+                    }
+                    metric_free_frame(top);
+                    frame_count--;
+                } else {
+                    MetricFrame *ad = active_def_frame(frames, frame_count);
+                    if (ad && has_code) ad->code_lines++;
+                    if ((top->kind == MB_IF || top->kind == MB_UNLESS) &&
+                        !top->has_branch && top->body_lines == 1) {
+                        char msg[128];
+                        snprintf(msg, sizeof(msg),
+                                 "favor modifier `%s` usage when having a single-line body",
+                                 top->kind == MB_IF ? "if" : "unless");
+                        diag_push(&v, top->line, top->col,
+                                  top->name_len > 0 ? top->name_len : 2,
+                                  "Style/IfUnlessModifier", msg);
+                    }
+                    metric_free_frame(top);
+                    frame_count--;
+                }
+            }
+            continue;
+        }
+        if (!has_code) continue;
+        MetricFrame *ad = active_def_frame(frames, frame_count);
+        if (ad) ad->code_lines++;
+        for (int fi = 0; fi < frame_count; fi++) frames[fi].body_lines++;
+        if (fw && frame_count > 0 && frames[frame_count - 1].kind == MB_IF &&
+            (strcmp(fw, "else") == 0 || strcmp(fw, "elsif") == 0)) {
+            frames[frame_count - 1].has_branch = true;
+        }
+        if (fw && strcmp(fw, "else") == 0 && frame_count > 0 &&
+            frames[frame_count - 1].kind == MB_UNLESS) {
+            frames[frame_count - 1].has_branch = true;
+            diag_push(&v, tl.items[firstw].line, tl.items[firstw].col, 4,
+                      "Style/UnlessElse", "do not use `else` with `unless`");
+        }
+        int code_toks = 0;
+        Tok *only_tok = NULL;
+        for (int k = start; k < end; k++) {
+            if (tl.items[k].kind != TK_COMMENT && tl.items[k].kind != TK_NEWLINE) {
+                code_toks++;
+                if (code_toks == 1) only_tok = &tl.items[k];
+            }
+        }
+        if (code_toks == 1 && only_tok != NULL) {
+            bool void_expr = only_tok->kind == TK_NUMBER || only_tok->kind == TK_STRING ||
+                             (only_tok->kind == TK_WORD &&
+                              (strcmp(only_tok->text, "true") == 0 ||
+                               strcmp(only_tok->text, "false") == 0 ||
+                               strcmp(only_tok->text, "self") == 0 ||
+                               (ad && metric_has_local(ad, only_tok->text))));
+            if (void_expr) {
+                int nx = end;
+                while (nx < tl.count && (tl.items[nx].kind == TK_NEWLINE ||
+                                         tl.items[nx].kind == TK_COMMENT)) nx++;
+                bool is_last = nx >= tl.count ||
+                               (tl.items[nx].kind == TK_WORD &&
+                                (strcmp(tl.items[nx].text, "end") == 0 ||
+                                 strcmp(tl.items[nx].text, "else") == 0 ||
+                                 strcmp(tl.items[nx].text, "elsif") == 0 ||
+                                 strcmp(tl.items[nx].text, "when") == 0 ||
+                                 strcmp(tl.items[nx].text, "rescue") == 0 ||
+                                 strcmp(tl.items[nx].text, "ensure") == 0));
+                if (!is_last) {
+                    diag_push(&v, only_tok->line, only_tok->col, (int)strlen(only_tok->text),
+                              "Lint/Void", "expression value in void context");
+                }
+            }
+        }
+        if (ad && (strcmp(fw ? fw : "", "if") == 0 || strcmp(fw ? fw : "", "elsif") == 0) &&
+            firstw >= 0 && firstw + 3 < end &&
+            tl.items[firstw + 1].kind == TK_WORD &&
+            tl.items[firstw + 2].kind == TK_OP && strcmp(tl.items[firstw + 2].text, "==") == 0 &&
+            (tl.items[firstw + 3].kind == TK_STRING || tl.items[firstw + 3].kind == TK_NUMBER ||
+             tl.items[firstw + 3].kind == TK_WORD)) {
+            Tok *var = &tl.items[firstw + 1];
+            CmpSeen *seen = metric_find_cmp(ad, var->text);
+            if (seen != NULL) {
+                if (!seen->warned) {
+                    char msg[160];
+                    snprintf(msg, sizeof(msg),
+                             "use `case` instead of multiple `if` comparisons on `%s`", var->text);
+                    diag_push(&v, seen->line, seen->col, seen->len, "Style/CaseLikeIf", msg);
+                    seen->warned = true;
+                }
+            } else {
+                CmpSeen cs;
+                cs.var = var->text;
+                cs.line = tl.items[firstw].line;
+                cs.col = var->col;
+                cs.len = (int)strlen(var->text);
+                cs.warned = false;
+                metric_add_cmp(ad, cs);
+            }
+        }
+        for (int k = start; k < end; k++) {
+            Tok *t = &tl.items[k];
+            if (t->kind == TK_COMMENT) break;
+            MetricFrame *cur_def = active_def_frame(frames, frame_count);
+            if (t->kind == TK_OP) {
+                if (cur_def) {
+                    if (is_condition_op(t->text)) cur_def->conditions++;
+                    if (is_assignment_op(t->text)) cur_def->assigns++;
+                }
+                if (strcmp(t->text, "&&") == 0 || strcmp(t->text, "||") == 0) {
+                    if (cur_def) cur_def->complexity++;
+                }
+                continue;
+            }
+            if (t->kind != TK_WORD) continue;
+            const char *w = t->text;
+            bool first = (k == firstw);
+            if (cur_def && k + 1 < end && tl.items[k + 1].kind == TK_OP &&
+                strcmp(tl.items[k + 1].text, "=") == 0) {
+                metric_add_local(cur_def, w);
+            }
+            bool prev_expr = false;
+            for (int q = k - 1; q >= start; q--) {
+                if (tl.items[q].kind == TK_COMMENT) break;
+                prev_expr = (tl.items[q].kind == TK_OP && strcmp(tl.items[q].text, "=") == 0) ||
+                            (tl.items[q].kind == TK_PUNCT && strcmp(tl.items[q].text, "(") == 0);
+                break;
+            }
+            bool is_branch = strcmp(w, "if") == 0 || strcmp(w, "unless") == 0 ||
+                             strcmp(w, "while") == 0 || strcmp(w, "until") == 0 ||
+                             strcmp(w, "for") == 0 || strcmp(w, "when") == 0 ||
+                             strcmp(w, "elsif") == 0 || strcmp(w, "rescue") == 0;
+            if (is_branch && cur_def) {
+                cur_def->complexity++;
+                cur_def->branches++;
+                if (strcmp(w, "elsif") == 0 || strcmp(w, "when") == 0 ||
+                    strcmp(w, "rescue") == 0) {
+                    cur_def->conditions++;
+                }
+            }
+            if (strcmp(w, "module") == 0 && first) {
+                MetricFrame f;
+                memset(&f, 0, sizeof(f));
+                f.kind = MB_MODULE;
+                push_metric_frame(&frames, &frame_count, &frame_cap, f);
+            } else if (strcmp(w, "def") == 0 && first) {
+                int j = k + 1;
+                if (j + 1 < end && tl.items[j].kind == TK_WORD &&
+                    strcmp(tl.items[j].text, "self") == 0 &&
+                    tl.items[j + 1].kind == TK_PUNCT && strcmp(tl.items[j + 1].text, ".") == 0) {
+                    j += 2;
+                }
+                int name_col = t->col;
+                int name_len = (int)strlen(t->text);
+                if (j < end && tl.items[j].kind == TK_WORD) {
+                    name_col = tl.items[j].col;
+                    name_len = (int)strlen(tl.items[j].text);
+                    j++;
+                }
+                MetricFrame f;
+                memset(&f, 0, sizeof(f));
+                f.kind = MB_DEF;
+                f.line = t->line;
+                f.col = name_col;
+                f.name_len = name_len;
+                f.complexity = 1;
+                if (j < end && tl.items[j].kind == TK_PUNCT &&
+                    strcmp(tl.items[j].text, "(") == 0) {
+                    int depth = 0, commas = 0;
+                    bool any = false, expect_name = true;
+                    for (int q = j; q < end; q++) {
+                        Tok *qt = &tl.items[q];
+                        if (qt->kind == TK_COMMENT) break;
+                        if (qt->kind == TK_PUNCT && strcmp(qt->text, "(") == 0) {
+                            depth++;
+                            continue;
+                        }
+                        if (qt->kind == TK_PUNCT && strcmp(qt->text, ")") == 0) {
+                            depth--;
+                            if (depth == 0) break;
+                            continue;
+                        }
+                        if (depth != 1) continue;
+                        if (qt->kind == TK_PUNCT && strcmp(qt->text, ",") == 0) {
+                            commas++;
+                            expect_name = true;
+                            continue;
+                        }
+                        if (qt->kind == TK_PUNCT && strcmp(qt->text, "@") == 0) continue;
+                        if (expect_name && qt->kind == TK_WORD) {
+                            any = true;
+                            metric_add_local(&f, qt->text);
+                            expect_name = false;
+                        }
+                    }
+                    f.param_count = any ? commas + 1 : 0;
+                }
+                push_metric_frame(&frames, &frame_count, &frame_cap, f);
+            } else if (strcmp(w, "if") == 0 && (first || prev_expr)) {
+                MetricFrame f;
+                memset(&f, 0, sizeof(f));
+                f.kind = MB_IF;
+                f.line = t->line;
+                f.col = t->col;
+                f.name_len = (int)strlen(w);
+                push_metric_frame(&frames, &frame_count, &frame_cap, f);
+            } else if (strcmp(w, "unless") == 0 && (first || prev_expr)) {
+                MetricFrame f;
+                memset(&f, 0, sizeof(f));
+                f.kind = MB_UNLESS;
+                f.line = t->line;
+                f.col = t->col;
+                f.name_len = (int)strlen(w);
+                push_metric_frame(&frames, &frame_count, &frame_cap, f);
+            } else if (strcmp(w, "case") == 0 && (first || prev_expr)) {
+                MetricFrame f;
+                memset(&f, 0, sizeof(f));
+                f.kind = MB_CASE;
+                push_metric_frame(&frames, &frame_count, &frame_cap, f);
+            } else if ((strcmp(w, "while") == 0 || strcmp(w, "until") == 0 ||
+                        strcmp(w, "for") == 0 || strcmp(w, "loop") == 0 ||
+                        strcmp(w, "begin") == 0) && first) {
+                MetricFrame f;
+                memset(&f, 0, sizeof(f));
+                f.kind = strcmp(w, "while") == 0 ? MB_WHILE :
+                         strcmp(w, "until") == 0 ? MB_UNTIL :
+                         strcmp(w, "for") == 0 ? MB_FOR :
+                         strcmp(w, "loop") == 0 ? MB_LOOP : MB_BEGIN;
+                push_metric_frame(&frames, &frame_count, &frame_cap, f);
+            } else if (strcmp(w, "do") == 0 && !first_is_loop) {
+                MetricFrame f;
+                memset(&f, 0, sizeof(f));
+                f.kind = MB_DO;
+                push_metric_frame(&frames, &frame_count, &frame_cap, f);
+            }
+        }
+    }
+    for (int fi = 0; fi < frame_count; fi++) metric_free_frame(&frames[fi]);
+    free(frames);
     toks_free(&tl);
 
     if (v.count > 1) qsort(v.items, (size_t)v.count, sizeof(TashLintDiag), diag_cmp);

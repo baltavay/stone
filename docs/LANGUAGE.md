@@ -1263,11 +1263,15 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   `SpaceAfterComma`, `SpaceBeforeComma`, `SpaceBeforeColon`, `SpaceAfterColon`,
   `SpaceAfterKeyword`, `SpaceInsideParens`, `SpaceAroundBlockParameters`.
 - **Style:** `Semicolon`, `DefWithParentheses`, `NegatedIf`, `NumericLiterals`,
-  `RedundantSelf`.
+  `RedundantSelf`, `CaseLikeIf` (repeated `if var == literal` comparisons), `IfUnlessModifier`
+  (single-line `if`/`unless` bodies), `UnlessElse`.
+- **Metrics:** `MethodLength` (max 10 code lines), `CyclomaticComplexity` (max 7),
+  `AbcSize` (max 17), `ParameterLists` (max 5 parameters).
 - **Naming:** `MethodName` (snake_case), `ClassAndModuleCamelCase`, `VariableName`
   (snake_case on `name = ...`).
 - **Lint:** `LiteralAsCondition`, `BinaryOperatorWithIdenticalOperands`,
-  `SelfAssignment`.
+  `SelfAssignment` (exact `x = x`, not `i = i + 1`), `Void` (bare local/literal expressions
+  in non-final position).
 
 Neovim config enables formatting on save for `*.tash` when the `tash` LSP client is
 attached; the LSP advertises `documentFormattingProvider` and returns a full-document
