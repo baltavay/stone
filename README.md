@@ -24,6 +24,10 @@ DSL-friendly syntax: top-level `extend Module` + parentheses-free calls (`greet 
 and synchronous `do |x| ... end` blocks with `yield`, block parameters, return values,
 outer-local capture, and block-taking `Module.new` initializers.
 
+Tooling: `build/tash-lsp` (diagnostics, lint warnings, hover, definition across required
+files, formatting) and `build/tashfmt` (RuboCop-style formatter: `tashfmt file.tash`,
+`-i`, `--check`, `--lint`). Neovim formats `.tash` files on save via the LSP client.
+
 Namespaces: nested modules (`module Outer; module Inner ... end; end` or
 `module Outer::Inner`) with `Outer::Inner.member` access and lexical name resolution.
 

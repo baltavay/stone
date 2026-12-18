@@ -165,7 +165,14 @@ static char *resolve_chip_require(const char *req) {
 
 static void load_file(Program *prog, const char *path) {
     char resolved[PATH_MAX];
-    if (!realpath(path, resolved)) fatal("cannot find file '%s': %s", path, strerror(errno));
+    if (!realpath(path, resolved)) {
+        if (g_override_path != NULL && g_override_file != NULL &&
+            strcmp(path, g_override_path) == 0) {
+            snprintf(resolved, sizeof(resolved), "%s", path);
+        } else {
+            fatal("cannot find file '%s': %s", path, strerror(errno));
+        }
+    }
     if (program_is_loaded(prog, resolved)) return;
     program_add_loaded(prog, resolved);
 

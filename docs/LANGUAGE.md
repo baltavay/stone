@@ -1222,9 +1222,48 @@ Supported capabilities:
 - `textDocument/completion` (keywords and builtins)
 
 It locates the compiler via `TASH_LSP_TASHC` or a `tashc` binary next to itself.
-Compiler-side support for this lives in `--check --library` and `--override <path> <source>`;
-the override keeps diagnostics and relative `require` resolution anchored to the real path
-while compiling the unsaved buffer text.
+Lint diagnostics are published with `source: "tash-lint"` and severity warning.
+`textDocument/formatting` is supported (`documentFormattingProvider: true`).
+Compiler-side support for project checks lives in `--check --library` and `--override
+<path> <source>`; the override keeps diagnostics and relative `require` resolution anchored
+to the real path while compiling the unsaved buffer text.
+
+### Formatter and linter (`tashfmt`)
+
+`build/tashfmt` applies a deterministic RuboCop-flavored layout:
+
+- 2-space block indentation (`module`/`def`/`if`/`unless`/`while`/`until`/`for`/`case`/
+  `begin`/`loop`/`do ... end`), with `else`/`elsif`/`when` aligned to the opener and `end`
+  aligned to its block.
+- Single spaces around binary operators and assignments, after commas, around `:` type
+  annotations, and around ternary `? :`; unary `-`/`+`/`!` stay tight.
+- No space before `,`/`)`/`]`/`.`/`::`/range `..`/`...`; one space after `,`; call/def
+  parentheses stay attached; control keywords keep `if (cond)` spacing.
+- `do |params|` block parameter spacing; union `|` remains spaced.
+- Comments are re-indented, trailing whitespace is removed, inline comments get one space
+  before `#`, bare `#comment` gets `# comment`, and CRLF becomes LF.
+- Consecutive blank lines collapse to one; leading/trailing blank lines are dropped; the file
+  ends with one newline.
+- String literals (including interpolation/multiline strings) and comment contents are
+  preserved; malformed/unterminated strings leave the source unchanged.
+
+```sh
+build/tashfmt file.tash              # print formatted source to stdout
+build/tashfmt -i file.tash           # rewrite in place (atomic temp+rename)
+build/tashfmt --check file.tash      # exit 1 when formatting would change it
+build/tashfmt --lint file.tash       # print lint warnings; exit 1 if any
+```
+
+Lint rules (`tash-lint`): `Layout/TrailingWhitespace`, `Layout/Tab`,
+`Layout/IndentationWidth` (odd leading spaces), `Layout/EndOfLine` (CRLF),
+`Layout/EmptyLines` (consecutive blank lines), `Layout/LineLength` (>120 Unicode chars),
+`Layout/EndOfFileNewline`, `Layout/LeadingCommentSpace`,
+`Layout/SpaceAroundOperators` (missing spaces around binary operators),
+`Layout/SpaceAfterComma`, and `Style/Semicolon`.
+
+Neovim config enables formatting on save for `*.tash` when the `tash` LSP client is
+attached; the LSP advertises `documentFormattingProvider` and returns a full-document
+`TextEdit` only when formatting changes the buffer.
 
 ### Tree-sitter
 

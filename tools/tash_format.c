@@ -1,0 +1,707 @@
+#define _GNU_SOURCE
+#include "tash_format.h"
+
+#include <ctype.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct SB {
+    char *data;
+    size_t len;
+    size_t cap;
+} SB;
+
+static void sb_reserve(SB *b, size_t extra) {
+    while (b->len + extra + 1 > b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 256;
+        b->data = realloc(b->data, b->cap);
+        if (!b->data) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    }
+}
+
+static void sb_putc(SB *b, char c) {
+    sb_reserve(b, 1);
+    b->data[b->len++] = c;
+    b->data[b->len] = '\0';
+}
+
+static void sb_put(SB *b, const char *s, size_t n) {
+    sb_reserve(b, n);
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = '\0';
+}
+
+static void sb_puts(SB *b, const char *s) { sb_put(b, s, strlen(s)); }
+
+static char *sb_take(SB *b) {
+    if (!b->data) {
+        b->data = calloc(1, 1);
+        if (!b->data) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    }
+    return b->data;
+}
+
+static char *xstrdup(const char *s) {
+    char *p = strdup(s ? s : "");
+    if (!p) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    return p;
+}
+
+typedef enum TokKind {
+    TK_WORD,
+    TK_NUMBER,
+    TK_STRING,
+    TK_COMMENT,
+    TK_OP,
+    TK_PUNCT,
+    TK_NEWLINE
+} TokKind;
+
+typedef struct Tok {
+    TokKind kind;
+    char *text;
+    int line;      /* 0-based */
+    int col;       /* 0-based byte column */
+    int end_col;   /* byte column after token on its last line */
+} Tok;
+
+typedef struct TokList {
+    Tok *items;
+    int count;
+    int cap;
+    bool bad;
+} TokList;
+
+static void tok_push(TokList *tl, Tok t) {
+    if (tl->count == tl->cap) {
+        tl->cap = tl->cap ? tl->cap * 2 : 128;
+        tl->items = realloc(tl->items, sizeof(Tok) * (size_t)tl->cap);
+        if (!tl->items) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    }
+    tl->items[tl->count++] = t;
+}
+
+static void toks_free(TokList *tl) {
+    for (int i = 0; i < tl->count; i++) free(tl->items[i].text);
+    free(tl->items);
+    memset(tl, 0, sizeof(*tl));
+}
+
+static int utf8_len(const char *s) {
+    int n = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if ((*p & 0xC0) != 0x80) n++;
+    }
+    return n;
+}
+
+static const char *const PREFIX_KEYWORDS[] = {
+    "return", "puts", "yield", "if", "unless", "while", "until", "when", "elsif",
+    "else", "case", "in", "do", "then", "and", "or", "not", "rescue", "ensure",
+    "begin", "module", "def", "for", "loop", "alias", "extend", "include", "require",
+    "raise", "throw", NULL
+};
+
+static bool is_prefix_keyword(const char *s) {
+    for (int i = 0; PREFIX_KEYWORDS[i]; i++) {
+        if (strcmp(s, PREFIX_KEYWORDS[i]) == 0) return true;
+    }
+    return false;
+}
+
+static const char *const SPACE_BEFORE_PAREN_KEYWORDS[] = {
+    "if", "unless", "while", "until", "return", "puts", "yield", "when", "elsif",
+    "case", "in", "then", "and", "or", "not", "rescue", "ensure", "begin", "for", NULL
+};
+
+static bool is_space_before_paren_keyword(const char *s) {
+    for (int i = 0; SPACE_BEFORE_PAREN_KEYWORDS[i]; i++) {
+        if (strcmp(s, SPACE_BEFORE_PAREN_KEYWORDS[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool is_binary_op(const char *s) {
+    static const char *const ops[] = {
+        "==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "<", ">",
+        "=", "+=", "-=", "*=", "/=", "%=", "|", NULL
+    };
+    for (int i = 0; ops[i]; i++) {
+        if (strcmp(s, ops[i]) == 0) return true;
+    }
+    return false;
+}
+
+static bool ends_operand(const Tok *t) {
+    if (!t) return false;
+    if (t->kind == TK_NUMBER || t->kind == TK_STRING) return true;
+    if (t->kind == TK_WORD) return !is_prefix_keyword(t->text);
+    if (t->kind == TK_PUNCT && (strcmp(t->text, ")") == 0 || strcmp(t->text, "]") == 0)) return true;
+    return false;
+}
+
+static bool token_is_unary(const Tok *cur, const Tok *prev) {
+    if (!cur || cur->kind != TK_OP) return false;
+    if (strcmp(cur->text, "!") == 0) return true;
+    if (strcmp(cur->text, "-") == 0 || strcmp(cur->text, "+") == 0) {
+        return !ends_operand(prev);
+    }
+    return false;
+}
+
+static void scan_string(const char *s, size_t *pi, int *pline, int *pcol, bool *bad) {
+    size_t i = *pi;
+    int line = *pline;
+    int col = *pcol;
+    i++; /* opening quote */
+    col++;
+    bool closed = false;
+    while (s[i]) {
+        char c = s[i];
+        if (c == '\\' && s[i + 1]) {
+            if (s[i + 1] == '\n') {
+                line++;
+                col = 0;
+            } else {
+                col += 2;
+            }
+            i += 2;
+        } else if (c == '"') {
+            i++;
+            col++;
+            closed = true;
+            break;
+        } else if (c == '#' && s[i + 1] == '{') {
+            i += 2;
+            col += 2;
+            int depth = 1;
+            while (s[i] && depth > 0) {
+                if (s[i] == '"') {
+                    scan_string(s, &i, &line, &col, bad);
+                } else if (s[i] == '\\' && s[i + 1]) {
+                    if (s[i + 1] == '\n') { line++; col = 0; }
+                    else col += 2;
+                    i += 2;
+                } else if (s[i] == '{') {
+                    depth++;
+                    i++;
+                    col++;
+                } else if (s[i] == '}') {
+                    depth--;
+                    i++;
+                    col++;
+                } else if (s[i] == '\n') {
+                    line++;
+                    col = 0;
+                    i++;
+                } else {
+                    i++;
+                    col++;
+                }
+            }
+            if (depth != 0) *bad = true;
+        } else if (c == '\n') {
+            line++;
+            col = 0;
+            i++;
+        } else {
+            i++;
+            col++;
+        }
+    }
+    if (!closed) *bad = true;
+    *pi = i;
+    *pline = line;
+    *pcol = col;
+}
+
+static TokList tokenize(const char *src) {
+    TokList tl;
+    memset(&tl, 0, sizeof(tl));
+    size_t slen = strlen(src);
+    size_t i = 0;
+    int line = 0, col = 0;
+    while (src[i]) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == ' ' || c == '\t' || c == '\r') {
+            i++;
+            col++;
+            continue;
+        }
+        if (c == '\n') {
+            Tok t = { TK_NEWLINE, xstrdup("\n"), line, col, col + 1 };
+            tok_push(&tl, t);
+            line++;
+            col = 0;
+            i++;
+            continue;
+        }
+        if (c == '#') {
+            size_t start = i;
+            int start_col = col;
+            while (src[i] && src[i] != '\n' && src[i] != '\r') { i++; col++; }
+            char *txt = strndup(src + start, i - start);
+            Tok t = { TK_COMMENT, txt, line, start_col, col };
+            tok_push(&tl, t);
+            continue;
+        }
+        if (c == '"') {
+            size_t start = i;
+            int start_line = line, start_col = col;
+            scan_string(src, &i, &line, &col, &tl.bad);
+            char *txt = strndup(src + start, i - start);
+            Tok t = { TK_STRING, txt, start_line, start_col, col };
+            tok_push(&tl, t);
+            continue;
+        }
+        if (isalpha(c) || c == '_') {
+            size_t start = i;
+            int start_col = col;
+            while (isalnum((unsigned char)src[i]) || src[i] == '_') { i++; col++; }
+            if (src[i] == '?') { i++; col++; }
+            char *txt = strndup(src + start, i - start);
+            Tok t = { TK_WORD, txt, line, start_col, col };
+            tok_push(&tl, t);
+            continue;
+        }
+        if (isdigit(c)) {
+            size_t start = i;
+            int start_col = col;
+            while (isdigit((unsigned char)src[i]) || src[i] == '_') { i++; col++; }
+            if (src[i] == '.' && isdigit((unsigned char)src[i + 1])) {
+                i++; col++;
+                while (isdigit((unsigned char)src[i]) || src[i] == '_') { i++; col++; }
+            }
+            char *txt = strndup(src + start, i - start);
+            Tok t = { TK_NUMBER, txt, line, start_col, col };
+            tok_push(&tl, t);
+            continue;
+        }
+        if (i + 2 < slen && strncmp(src + i, "...", 3) == 0) {
+            Tok t = { TK_PUNCT, xstrdup("..."), line, col, col + 3 };
+            tok_push(&tl, t); i += 3; col += 3; continue;
+        }
+        if (i + 1 < slen) {
+            const char *two = src + i;
+            if (strncmp(two, "..", 2) == 0 || strncmp(two, "::", 2) == 0) {
+                Tok t = { TK_PUNCT, strndup(two, 2), line, col, col + 2 };
+                tok_push(&tl, t); i += 2; col += 2; continue;
+            }
+            static const char *const two_ops[] = {
+                "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", NULL
+            };
+            bool matched = false;
+            for (int k = 0; two_ops[k]; k++) {
+                if (strncmp(two, two_ops[k], 2) == 0) {
+                    Tok t = { TK_OP, xstrdup(two_ops[k]), line, col, col + 2 };
+                    tok_push(&tl, t); i += 2; col += 2; matched = true; break;
+                }
+            }
+            if (matched) continue;
+        }
+        const char *ops = "+-*/%<>=!";
+        char buf[2] = { (char)c, '\0' };
+        if (strchr(ops, (int)c)) {
+            Tok t = { TK_OP, xstrdup(buf), line, col, col + 1 };
+            tok_push(&tl, t);
+        } else {
+            Tok t = { TK_PUNCT, xstrdup(buf), line, col, col + 1 };
+            tok_push(&tl, t);
+        }
+        i++;
+        col++;
+    }
+    return tl;
+}
+
+static void append_normalized_comment(SB *out, const char *text) {
+    size_t len = strlen(text);
+    while (len > 0 && (text[len - 1] == ' ' || text[len - 1] == '\t' || text[len - 1] == '\r')) len--;
+    if (len > 0 && text[0] == '#' && len > 1 && text[1] != ' ' && text[1] != '#' && text[1] != '!') {
+        sb_putc(out, '#');
+        sb_putc(out, ' ');
+        sb_put(out, text + 1, len - 1);
+    } else {
+        sb_put(out, text, len);
+    }
+}
+
+static bool need_space(const Tok *prev, const Tok *cur, bool prev_unary, bool cur_unary) {
+    if (!prev) return false;
+    if (cur->kind == TK_COMMENT) return true;
+    if (prev->kind == TK_COMMENT) return false;
+    const char *p = prev->text;
+    const char *c = cur->text;
+    if (cur->kind == TK_PUNCT) {
+        if (strcmp(c, ",") == 0 || strcmp(c, ")") == 0 || strcmp(c, "]") == 0 ||
+            strcmp(c, ".") == 0 || strcmp(c, "::") == 0 || strcmp(c, ";") == 0 ||
+            strcmp(c, "..") == 0 || strcmp(c, "...") == 0) {
+            return false;
+        }
+        if (strcmp(c, "(") == 0) {
+            if (prev->kind == TK_WORD && !is_space_before_paren_keyword(p)) return false;
+            if (prev->kind == TK_PUNCT && (strcmp(p, "(") == 0 || strcmp(p, "@") == 0 ||
+                                           strcmp(p, ".") == 0 || strcmp(p, "::") == 0)) return false;
+            return true;
+        }
+        if (strcmp(c, ":") == 0 || strcmp(c, "?") == 0) return true;
+        if (strcmp(c, "@") == 0) {
+            if (prev->kind == TK_PUNCT && (strcmp(p, "(") == 0 || strcmp(p, "@") == 0 ||
+                                           strcmp(p, ".") == 0 || strcmp(p, "::") == 0)) return false;
+            return true;
+        }
+        if (strcmp(c, "|") == 0) return true;
+        if (strcmp(c, "[") == 0) {
+            if (prev->kind == TK_WORD && !is_space_before_paren_keyword(p)) return false;
+            if (prev->kind == TK_PUNCT && strcmp(p, "@") == 0) return false;
+            return true;
+        }
+    }
+    if (prev->kind == TK_PUNCT) {
+        if (strcmp(p, "(") == 0 || strcmp(p, "@") == 0 || strcmp(p, ".") == 0 ||
+            strcmp(p, "::") == 0 || strcmp(p, "[") == 0) return false;
+        if (strcmp(p, ",") == 0 || strcmp(p, ":") == 0 || strcmp(p, "?") == 0 ||
+            strcmp(p, ";") == 0) return true;
+        if (strcmp(p, ")") == 0 || strcmp(p, "]") == 0) return true;
+        if (strcmp(p, "|") == 0) return true;
+    }
+    if (cur->kind == TK_OP) {
+        if (cur_unary) {
+            if (prev->kind == TK_WORD && !ends_operand(prev)) return true;
+            if (prev->kind == TK_OP) return true;
+            return false;
+        }
+        return true;
+    }
+    if (prev->kind == TK_OP) {
+        if (prev_unary) return false;
+        return true;
+    }
+    if (prev->kind == TK_WORD || prev->kind == TK_NUMBER || prev->kind == TK_STRING) {
+        if (cur->kind == TK_WORD || cur->kind == TK_NUMBER || cur->kind == TK_STRING) return true;
+    }
+    return false;
+}
+
+static void render_tokens(SB *out, Tok **toks, int n, int indent) {
+    for (int i = 0; i < indent * 2; i++) sb_putc(out, ' ');
+    const Tok *prev = NULL;
+    bool prev_unary = false;
+    bool pipe_open = false;
+    for (int i = 0; i < n; i++) {
+        Tok *t = toks[i];
+        if (t->kind == TK_COMMENT) {
+            if (prev) sb_putc(out, ' ');
+            append_normalized_comment(out, t->text);
+            break;
+        }
+        if (t->kind == TK_PUNCT && strcmp(t->text, "|") == 0) {
+            if (!pipe_open) {
+                if (prev && prev->kind == TK_WORD && strcmp(prev->text, "do") == 0) {
+                    sb_putc(out, ' ');
+                    sb_putc(out, '|');
+                    pipe_open = true;
+                } else {
+                    if (prev) sb_putc(out, ' ');
+                    sb_putc(out, '|');
+                }
+            } else {
+                sb_putc(out, '|');
+                pipe_open = false;
+            }
+            prev = t;
+            prev_unary = false;
+            continue;
+        }
+        bool cur_unary = token_is_unary(t, prev);
+        bool sp = false;
+        if (prev) {
+            if (prev->kind == TK_PUNCT && strcmp(prev->text, "|") == 0) {
+                sp = !pipe_open;
+            } else {
+                sp = need_space(prev, t, prev_unary, cur_unary);
+            }
+        }
+        if (sp) sb_putc(out, ' ');
+        sb_puts(out, t->text);
+        prev = t;
+        prev_unary = cur_unary;
+    }
+}
+
+static int next_level_for_line(Tok **toks, int n, int level, int *display_out) {
+    const char *first_word = NULL;
+    for (int i = 0; i < n; i++) {
+        if (toks[i]->kind == TK_WORD) { first_word = toks[i]->text; break; }
+        if (toks[i]->kind != TK_COMMENT) break;
+    }
+    bool starts_closer = first_word && strcmp(first_word, "end") == 0;
+    bool starts_branch = first_word && (strcmp(first_word, "else") == 0 ||
+                                        strcmp(first_word, "elsif") == 0 ||
+                                        strcmp(first_word, "when") == 0 ||
+                                        strcmp(first_word, "rescue") == 0 ||
+                                        strcmp(first_word, "ensure") == 0);
+    int display = level;
+    if ((starts_closer || starts_branch) && display > 0) display--;
+    *display_out = display;
+    if (!first_word) return level;
+
+    int opens = 0, ends = 0;
+    bool first_is_loop = strcmp(first_word, "while") == 0 || strcmp(first_word, "until") == 0 ||
+                         strcmp(first_word, "for") == 0 || strcmp(first_word, "loop") == 0;
+    for (int i = 0; i < n; i++) {
+        Tok *t = toks[i];
+        if (t->kind != TK_WORD) continue;
+        const char *w = t->text;
+        bool prev_eq_or_paren = false;
+        if (i > 0) {
+            Tok *pt = toks[i - 1];
+            if (pt->kind == TK_OP && strcmp(pt->text, "=") == 0) prev_eq_or_paren = true;
+            if (pt->kind == TK_PUNCT && strcmp(pt->text, "(") == 0) prev_eq_or_paren = true;
+        }
+        if (strcmp(w, "end") == 0) {
+            ends++;
+        } else if (strcmp(w, "module") == 0 || strcmp(w, "def") == 0 ||
+                   strcmp(w, "if") == 0 || strcmp(w, "unless") == 0 ||
+                   strcmp(w, "while") == 0 || strcmp(w, "until") == 0 ||
+                   strcmp(w, "for") == 0 || strcmp(w, "case") == 0 ||
+                   strcmp(w, "begin") == 0 || strcmp(w, "loop") == 0) {
+            if (i == 0 || prev_eq_or_paren ||
+                (strcmp(w, "begin") == 0 && prev_eq_or_paren)) {
+                opens++;
+            }
+        } else if (strcmp(w, "do") == 0) {
+            if (!first_is_loop) opens++;
+        }
+    }
+    if (starts_closer) {
+        if (ends > 0) ends--;
+    }
+    int next = display + opens - ends;
+    if (starts_branch) next++;
+    if (next < 0) next = 0;
+    return next;
+}
+
+char *tash_format_source(const char *source) {
+    if (!source) return xstrdup("");
+    TokList tl = tokenize(source);
+    if (tl.bad) {
+        toks_free(&tl);
+        return xstrdup(source);
+    }
+    SB out;
+    memset(&out, 0, sizeof(out));
+    int level = 0;
+    bool have_output = false;
+    bool blank_pending = false;
+    Tok **line = NULL;
+    int line_count = 0, line_cap = 0;
+
+    for (int i = 0; i <= tl.count; i++) {
+        bool flush = (i == tl.count) || tl.items[i].kind == TK_NEWLINE;
+        if (!flush) {
+            if (line_count == line_cap) {
+                line_cap = line_cap ? line_cap * 2 : 32;
+                line = realloc(line, sizeof(Tok *) * (size_t)line_cap);
+                if (!line) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+            }
+            line[line_count++] = &tl.items[i];
+            continue;
+        }
+        if (line_count == 0) {
+            blank_pending = true;
+        } else {
+            if (have_output && blank_pending) sb_putc(&out, '\n');
+            blank_pending = false;
+            int display = level;
+            int next = next_level_for_line(line, line_count, level, &display);
+            render_tokens(&out, line, line_count, display);
+            sb_putc(&out, '\n');
+            have_output = true;
+            level = next;
+        }
+        line_count = 0;
+    }
+    free(line);
+    toks_free(&tl);
+    return sb_take(&out);
+}
+
+/* ------------------------------------------------------------------ */
+/* Linter                                                              */
+/* ------------------------------------------------------------------ */
+
+typedef struct DiagVec {
+    TashLintDiag *items;
+    int count;
+    int cap;
+} DiagVec;
+
+static void diag_push(DiagVec *v, int line, int col, int len, const char *code, const char *msg) {
+    if (v->count == v->cap) {
+        v->cap = v->cap ? v->cap * 2 : 16;
+        v->items = realloc(v->items, sizeof(TashLintDiag) * (size_t)v->cap);
+        if (!v->items) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    }
+    TashLintDiag d;
+    d.line = line;
+    d.col = col;
+    d.len = len;
+    d.severity = 2;
+    d.code = code;
+    d.message = xstrdup(msg);
+    v->items[v->count++] = d;
+}
+
+static int diag_cmp(const void *a, const void *b) {
+    const TashLintDiag *da = a;
+    const TashLintDiag *db = b;
+    if (da->line != db->line) return da->line - db->line;
+    if (da->col != db->col) return da->col - db->col;
+    return strcmp(da->code, db->code);
+}
+
+TashLintDiag *tash_lint_source(const char *source, int *out_count) {
+    DiagVec v;
+    memset(&v, 0, sizeof(v));
+    if (!source) { if (out_count) *out_count = 0; return NULL; }
+    int blank_run = 0;
+    int line_no = 0;
+    const char *p = source;
+    while (*p || line_no == 0) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        bool has_cr = len > 0 && p[len - 1] == '\r';
+        size_t content_len = has_cr ? len - 1 : len;
+        char *line = strndup(p, content_len);
+        if (has_cr) diag_push(&v, line_no, (int)(content_len > 0 ? content_len - 1 : 0), 1,
+                              "Layout/EndOfLine", "CRLF line endings are not allowed");
+        size_t trail = content_len;
+        while (trail > 0 && (line[trail - 1] == ' ' || line[trail - 1] == '\t')) trail--;
+        if (trail < content_len) {
+            diag_push(&v, line_no, (int)trail, (int)(content_len - trail),
+                      "Layout/TrailingWhitespace", "trailing whitespace");
+        }
+        size_t lead = 0;
+        while (lead < content_len && (line[lead] == ' ' || line[lead] == '\t')) {
+            if (line[lead] == '\t') {
+                diag_push(&v, line_no, 0, (int)(lead + 1), "Layout/Tab", "tab used in indentation");
+                break;
+            }
+            lead++;
+        }
+        if (lead > 0 && line[0] == ' ' && (lead % 2) != 0) {
+            diag_push(&v, line_no, 0, (int)lead, "Layout/IndentationWidth",
+                      "indentation width is not a multiple of 2 spaces");
+        }
+        bool blank = true;
+        for (size_t i = 0; i < content_len; i++) {
+            if (line[i] != ' ' && line[i] != '\t' && line[i] != '\r') { blank = false; break; }
+        }
+        if (blank) {
+            blank_run++;
+            if (blank_run > 1) {
+                diag_push(&v, line_no, 0, 1, "Layout/EmptyLines", "extra blank line");
+            }
+        } else {
+            blank_run = 0;
+        }
+        int chars = utf8_len(line);
+        if (chars > 120) {
+            int col = 0, seen = 0;
+            while (line[col] && seen < 120) {
+                unsigned char c = (unsigned char)line[col];
+                if ((c & 0xC0) != 0x80) seen++;
+                col++;
+            }
+            char msg[128];
+            snprintf(msg, sizeof(msg), "line is too long (%d > 120 characters)", chars);
+            diag_push(&v, line_no, col, (int)(content_len - (size_t)col), "Layout/LineLength", msg);
+        }
+        free(line);
+        line_no++;
+        if (!nl) break;
+        p = nl + 1;
+        if (*p == '\0') break;
+    }
+    size_t n = strlen(source);
+    if (n > 0 && source[n - 1] != '\n') {
+        const char *last = strrchr(source, '\n');
+        int last_line = 0;
+        for (const char *q = source; q < source + n; q++) if (*q == '\n') last_line++;
+        int col = last ? (int)((source + n) - (last + 1)) : (int)n;
+        diag_push(&v, last_line, col, 1, "Layout/EndOfFileNewline",
+                  "missing newline at end of file");
+    }
+
+    if (!v.count) {
+        /* Still run token-based checks even if line checks were clean. */
+    }
+    TokList tl = tokenize(source);
+    const Tok *prev = NULL;
+    for (int i = 0; i < tl.count; i++) {
+        Tok *t = &tl.items[i];
+        if (t->kind == TK_NEWLINE) { prev = NULL; continue; }
+        if (t->kind == TK_COMMENT) {
+            if (t->text[0] == '#' && t->text[1] != '\0' && t->text[1] != ' ' &&
+                t->text[1] != '#' && t->text[1] != '!') {
+                diag_push(&v, t->line, t->col + 1, 1, "Layout/LeadingCommentSpace",
+                          "missing space after #");
+            }
+            prev = NULL;
+            continue;
+        }
+        if (t->kind == TK_PUNCT && strcmp(t->text, ";") == 0) {
+            diag_push(&v, t->line, t->col, 1, "Style/Semicolon",
+                      "avoid semicolons; use one statement per line");
+        }
+        bool unary = token_is_unary(t, prev);
+        if (t->kind == TK_PUNCT && strcmp(t->text, ",") == 0) {
+            if (i + 1 < tl.count && tl.items[i + 1].line == t->line &&
+                tl.items[i + 1].kind != TK_COMMENT &&
+                !(tl.items[i + 1].kind == TK_PUNCT && strcmp(tl.items[i + 1].text, ")") == 0) &&
+                tl.items[i + 1].col == t->end_col) {
+                diag_push(&v, t->line, t->col, 1, "Layout/SpaceAfterComma",
+                          "space missing after comma");
+            }
+        }
+        if (t->kind == TK_OP && is_binary_op(t->text) && !unary &&
+            strcmp(t->text, "|") != 0) {
+            if (prev && prev->line == t->line && prev->end_col < t->col &&
+                prev->kind != TK_COMMENT) {
+                /* Whitespace existed (e.g. newline not; same line). */
+            } else if (prev && prev->line == t->line && prev->end_col == t->col) {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "space missing before operator '%s'", t->text);
+                diag_push(&v, t->line, t->col, (int)strlen(t->text),
+                          "Layout/SpaceAroundOperators", msg);
+            }
+            if (i + 1 < tl.count && tl.items[i + 1].line == t->line &&
+                tl.items[i + 1].kind != TK_COMMENT &&
+                tl.items[i + 1].kind != TK_NEWLINE &&
+                tl.items[i + 1].col == t->end_col) {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "space missing after operator '%s'", t->text);
+                diag_push(&v, t->line, t->col, (int)strlen(t->text),
+                          "Layout/SpaceAroundOperators", msg);
+            }
+        }
+        prev = t;
+    }
+    toks_free(&tl);
+
+    if (v.count > 1) qsort(v.items, (size_t)v.count, sizeof(TashLintDiag), diag_cmp);
+    if (out_count) *out_count = v.count;
+    if (v.count == 0) { free(v.items); return NULL; }
+    return v.items;
+}
+
+void tash_lint_free(TashLintDiag *diags, int count) {
+    if (!diags) return;
+    for (int i = 0; i < count; i++) free(diags[i].message);
+    free(diags);
+}

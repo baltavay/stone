@@ -160,6 +160,50 @@ else
     fail_test "lsp-project-module-and-required-definition: $(head -c 1200 "$TMP/lsp_proj.out")"
 fi
 
+printf 'def  main : Int\n    x=1+2  \n  if x>2\n    puts   "hi"   \n  end\n  x\nend\n' > "$TMP/fmt.tash"
+FMT_OUT=$("$ROOT/build/tashfmt" "$TMP/fmt.tash")
+FMT_EXPECTED=$'def main : Int\n  x = 1 + 2\n  if x > 2\n    puts "hi"\n  end\n  x\nend'
+if [[ "$FMT_OUT" == "$FMT_EXPECTED" ]] && \
+   ! "$ROOT/build/tashfmt" --check "$TMP/fmt.tash" >/dev/null 2>&1; then
+    pass_test "tashfmt-format"
+else
+    fail_test "tashfmt-format: $(printf '%q' "$FMT_OUT")"
+fi
+printf '%s\n' "$FMT_OUT" > "$TMP/fmt_clean.tash"
+if "$ROOT/build/tashfmt" --check "$TMP/fmt_clean.tash" >/dev/null 2>&1; then
+    pass_test "tashfmt-idempotent-check"
+else
+    fail_test "tashfmt-idempotent-check"
+fi
+LINT_OUT=$("$ROOT/build/tashfmt" --lint "$TMP/fmt.tash" 2>&1 || true)
+if [[ "$LINT_OUT" == *"Layout/TrailingWhitespace"* ]] && \
+   [[ "$LINT_OUT" == *"Layout/SpaceAroundOperators"* ]]; then
+    pass_test "tashfmt-lint"
+else
+    fail_test "tashfmt-lint: $LINT_OUT"
+fi
+
+FMT_URI="file://$TMP/fmt_lsp.tash"
+FMT_JSON='def main : Int\n  x=1  \n  x\nend\n'
+{
+    send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    send '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$FMT_URI\",\"languageId\":\"tash\",\"version\":1,\"text\":\"$FMT_JSON\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"$FMT_URI\"},\"options\":{\"tabSize\":2,\"insertSpaces\":true}}}"
+    send '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}'
+    send '{"jsonrpc":"2.0","method":"exit","params":{}}'
+} | timeout 10 "$ROOT/build/tash-lsp" >"$TMP/lsp_fmt.out" 2>"$TMP/lsp_fmt.err" || true
+LFMT_OUT=$(cat "$TMP/lsp_fmt.out")
+if [[ "$LFMT_OUT" == *'"documentFormattingProvider":true'* ]] && \
+   [[ "$LFMT_OUT" == *'"source":"tash-lint"'* ]] && \
+   [[ "$LFMT_OUT" == *'Layout/TrailingWhitespace'* ]] && \
+   [[ "$LFMT_OUT" == *'Layout/SpaceAroundOperators'* ]] && \
+   [[ "$LFMT_OUT" == *'"newText":"def main : Int\n  x = 1\n  x\nend\n"'* ]]; then
+    pass_test "lsp-formatting-and-lint"
+else
+    fail_test "lsp-formatting-and-lint: $(head -c 1400 "$TMP/lsp_fmt.out")"
+fi
+
 if command -v tree-sitter >/dev/null 2>&1; then
     if (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter parse ../../tests/cases/namespaces.tash >"$TMP/ts.parse" 2>/dev/null) && \
        grep -q '(module_def' "$TMP/ts.parse" && \

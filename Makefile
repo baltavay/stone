@@ -3,7 +3,7 @@ CFLAGS ?= -O2 -std=c11 -Wall -Wextra
 
 COMPILER_SRCS := compiler/tashc_main.c compiler/parser.c compiler/lexer.c compiler/util.c compiler/codegen.c
 
-all: build/tashc build/chips build/tash-lsp build/runtime.o build/std_runtime.o
+all: build/tashc build/chips build/tash-lsp build/tashfmt build/runtime.o build/std_runtime.o
 
 build:
 	mkdir -p build
@@ -17,8 +17,11 @@ build/tashc: $(COMPILER_SRCS) compiler/tashc.h build/tinygen.o | build
 build/chips: tools/chips.c | build
 	$(CC) $(CFLAGS) tools/chips.c -o $@
 
-build/tash-lsp: tools/tash_lsp.c | build
-	$(CC) $(CFLAGS) tools/tash_lsp.c -o $@
+build/tash-lsp: tools/tash_lsp.c tools/tash_format.c tools/tash_format.h | build
+	$(CC) $(CFLAGS) tools/tash_lsp.c tools/tash_format.c -o $@
+
+build/tashfmt: tools/tashfmt.c tools/tash_format.c tools/tash_format.h | build
+	$(CC) $(CFLAGS) tools/tashfmt.c tools/tash_format.c -o $@
 
 build/runtime.o: runtime/runtime.c runtime/runtime.h | build
 	$(CC) $(CFLAGS) -Iruntime -c runtime/runtime.c -o $@

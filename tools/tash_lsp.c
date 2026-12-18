@@ -17,6 +17,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "tash_format.h"
+
 static void *xcalloc(size_t n, size_t sz) {
     void *p = calloc(n, sz);
     if (!p) { fputs("tash-lsp: out of memory\n", stderr); exit(1); }
@@ -554,6 +556,21 @@ static void publish_diagnostics(Doc *doc) {
         append_diag_json(&b, &first, msg, 1, 1, 1);
         free(msg);
     }
+    int lint_count = 0;
+    TashLintDiag *lint = doc->text ? tash_lint_source(doc->text, &lint_count) : NULL;
+    for (int i = 0; i < lint_count; i++) {
+        if (!first) buf_puts(&b, ",");
+        first = false;
+        buf_puts(&b, "{\"range\":{\"start\":{\"line\":");
+        buf_printf(&b, "%d,\"character\":%d},\"end\":{\"line\":%d,\"character\":%d}},",
+                   lint[i].line, lint[i].col, lint[i].line, lint[i].col + lint[i].len);
+        buf_printf(&b, "\"severity\":%d,\"source\":\"tash-lint\",\"code\":", lint[i].severity);
+        buf_json_string(&b, lint[i].code);
+        buf_puts(&b, ",\"message\":");
+        buf_json_string(&b, lint[i].message);
+        buf_puts(&b, "}");
+    }
+    tash_lint_free(lint, lint_count);
     buf_puts(&b, "]}}");
     send_message(&b);
     free(b.data);
@@ -616,6 +633,7 @@ static const char *hover_doc(const char *word) {
         { "Some", "Some(value): construct Option present value" },
         { "None", "None: construct Option empty value" },
         { "panic", "panic(message): print panic and exit 1" },
+        { "yield", "yield args: invoke the block passed to the current function/method" },
         { "puts", "puts value: print a value followed by newline" },
         { "Int", "Int/Int64: signed 64-bit integer" },
         { "Int32", "Int32: signed 32-bit integer" },
@@ -963,6 +981,38 @@ static void handle_definition(const char *msg, const char *id_raw) {
     free(uri);
 }
 
+static void handle_formatting(const char *msg, const char *id_raw) {
+    char *uri = json_get_string(msg, "uri");
+    Doc *d = uri ? doc_find(uri) : NULL;
+    if (!d || !d->text) {
+        send_response_raw(id_raw, "[]");
+        free(uri);
+        return;
+    }
+    char *formatted = tash_format_source(d->text);
+    if (strcmp(formatted, d->text) == 0) {
+        send_response_raw(id_raw, "[]");
+        free(formatted);
+        free(uri);
+        return;
+    }
+    long end_line = 0, end_col = 0;
+    for (const char *p = d->text; *p; p++) {
+        if (*p == '\n') { end_line++; end_col = 0; }
+        else end_col++;
+    }
+    Buf b;
+    memset(&b, 0, sizeof(b));
+    buf_puts(&b, "[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":");
+    buf_printf(&b, "%ld,\"character\":%ld}},\"newText\":", end_line, end_col);
+    buf_json_string(&b, formatted);
+    buf_puts(&b, "}]");
+    send_response_raw(id_raw, b.data);
+    free(b.data);
+    free(formatted);
+    free(uri);
+}
+
 static void handle_document_symbols(const char *msg, const char *id_raw) {
     char *uri = json_get_string(msg, "uri");
     Doc *d = uri ? doc_find(uri) : NULL;
@@ -1017,7 +1067,7 @@ static void handle_completion(const char *msg, const char *id_raw) {
     static const char *items[] = {
         "module", "def", "self", "include", "extend", "alias", "if", "elsif", "unless",
         "else", "while", "until", "loop", "for", "in", "begin", "case", "when", "return",
-        "break", "continue", "next", "redo", "try", "forall", "where", "includes",
+        "break", "continue", "next", "redo", "try", "forall", "where", "includes", "yield",
         "Result", "Option", "Ok", "Err", "Some", "None", "panic", "puts",
         "Int", "Int32", "Float", "Bool", "String", "Void",
         NULL
@@ -1064,6 +1114,7 @@ int main(void) {
                 "{\"capabilities\":{"
                 "\"textDocumentSync\":{\"openClose\":true,\"change\":1},"
                 "\"hoverProvider\":true,\"definitionProvider\":true,"
+                "\"documentFormattingProvider\":true,"
                 "\"documentSymbolProvider\":true,"
                 "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}"
                 "},\"serverInfo\":{\"name\":\"tash-lsp\",\"version\":\"0.1.0-dev\"}}";
@@ -1111,6 +1162,8 @@ int main(void) {
             handle_hover(msg, id_raw);
         } else if (strcmp(method, "textDocument/definition") == 0) {
             handle_definition(msg, id_raw);
+        } else if (strcmp(method, "textDocument/formatting") == 0) {
+            handle_formatting(msg, id_raw);
         } else if (strcmp(method, "textDocument/documentSymbol") == 0) {
             handle_document_symbols(msg, id_raw);
         } else if (strcmp(method, "textDocument/completion") == 0) {
