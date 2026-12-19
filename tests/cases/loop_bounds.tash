@@ -1,0 +1,97 @@
+module Tests::LoopBounds
+
+  def self.sum(a : Array(Int), n : Int) : Int
+    total = 0
+    i = 0
+    while i < n
+      total += a[i]
+      i += 1
+    end
+    total
+  end
+
+  def self.countdown(a : Array(Int), n : Int) : Int
+    total = 0
+    i = 0
+    step = 2
+    while i <= n
+      total += a[i]
+      i += step
+    end
+    total
+  end
+
+  def self.nested(a : Array(Int), n : Int) : Int
+    total = 0
+    i = 0
+    while i < n
+      row = i * n
+      j = 0
+      while j < n
+        total += a[row + j]
+        j += 1
+      end
+      i += 1
+    end
+    total
+  end
+
+  def self.partition_like(a : Array(Int), n : Int) : Int
+    i = 0
+    j = 0
+    while j < n
+      if a[j] < 0
+        tmp = a[i]
+        a[i] = a[j]
+        a[j] = tmp
+        i += 1
+      end
+      j += 1
+    end
+    i
+  end
+
+  def self.zero_loop(a : Array(Int)) : Int
+    i = 2
+    total = 0
+    while i < 2
+      total += a[i]
+      i += 1
+    end
+    total
+  end
+
+  def self.run
+    a = Array(Int).new(6, 0)
+    a[0] = 3
+    a[1] = 1
+    a[2] = 4
+    a[3] = 1
+    a[4] = 5
+    a[5] = 9
+    puts Tests::LoopBounds.sum(a, 6)
+    puts Tests::LoopBounds.countdown(a, 5)
+    puts Tests::LoopBounds.sum(a, 0)
+    puts Tests::LoopBounds.sum(a, -1)
+    puts Tests::LoopBounds.zero_loop(a)
+
+    m = Array(Int).new(9, 0)
+    i = 0
+    while i < 9
+      m[i] = i + 1
+      i += 1
+    end
+    puts Tests::LoopBounds.nested(m, 3)
+
+    b = Array(Int).new(5, 0)
+    b[0] = 2
+    b[1] = -1
+    b[2] = 3
+    b[3] = -4
+    b[4] = -2
+    puts Tests::LoopBounds.partition_like(b, 5)
+  end
+
+end
+
+Tests::LoopBounds.run

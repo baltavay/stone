@@ -8,19 +8,29 @@
    the external tash_array_*_fast definitions instead. */
 static inline int64_t tash_array_get_fast(void *array, int64_t index) {
     TashArray *a = (TashArray *)array;
-    if (a != NULL && index >= 0 && index < a->len) {
+    if (TASH_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
         return a->data[index];
     }
-    return tash_array_get(array, index);
+    tash_array_oob(array, index);
 }
 
 static inline void tash_array_set_fast(void *array, int64_t index, int64_t value) {
     TashArray *a = (TashArray *)array;
-    if (a != NULL && index >= 0 && index < a->len) {
+    if (TASH_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
         a->data[index] = value;
         return;
     }
-    tash_array_set(array, index, value);
+    tash_array_oob(array, index);
+}
+
+static inline int64_t tash_array_get_unchecked(void *array, int64_t index) {
+    TashArray *a = (TashArray *)array;
+    return a->data[index];
+}
+
+static inline void tash_array_set_unchecked(void *array, int64_t index, int64_t value) {
+    TashArray *a = (TashArray *)array;
+    a->data[index] = value;
 }
 
 #endif

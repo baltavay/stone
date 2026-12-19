@@ -1166,8 +1166,10 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_array_push", TYG_VOID, 2, { TYG_PTR, TYG_I64, 0, 0 } },
     { "tash_array_get", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
     { "tash_array_get_fast", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "tash_array_get_unchecked", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
     { "tash_array_set", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
     { "tash_array_set_fast", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "tash_array_set_unchecked", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
     { "tash_array_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_array_pop", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_array_clear", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
@@ -1501,6 +1503,9 @@ typedef struct Ctx {
     int loop_count;
     int loop_cap;
     TryFrame *try_stack;
+    Expr **unchecked_accesses;
+    int unchecked_count;
+    int unchecked_cap;
 } Ctx;
 
 typedef struct CVal {
@@ -1536,6 +1541,22 @@ static Var *ctx_find_var(Ctx *ctx, const char *name) {
         if (strcmp(ctx->vars[i].name, name) == 0) return &ctx->vars[i];
     }
     return NULL;
+}
+
+static bool ctx_is_unchecked(Ctx *ctx, Expr *e) {
+    for (int i = ctx->unchecked_count - 1; i >= 0; i--) {
+        if (ctx->unchecked_accesses[i] == e) return true;
+    }
+    return false;
+}
+
+static void ctx_push_unchecked(Ctx *ctx, Expr *e) {
+    if (ctx->unchecked_count == ctx->unchecked_cap) {
+        ctx->unchecked_cap = ctx->unchecked_cap ? ctx->unchecked_cap * 2 : 8;
+        ctx->unchecked_accesses = xrealloc(ctx->unchecked_accesses,
+                                           sizeof(Expr *) * (size_t)ctx->unchecked_cap);
+    }
+    ctx->unchecked_accesses[ctx->unchecked_count++] = e;
 }
 
 static void loop_push(Ctx *ctx, LoopFrame frame) {
@@ -2035,7 +2056,10 @@ static CVal compile_index(Ctx *ctx, Expr *e) {
     if (base.type.kind == TY_ARRAY || base.type.kind == TY_SLICE) {
         CVal idx = compile_expr(ctx, ie->u.index_expr.index, &int_type);
         tyg_val args[2] = { base.val, idx.val };
-        const char *fn = base.type.kind == TY_ARRAY ? "tash_array_get_fast" : "tash_slice_get";
+        const char *fn = "tash_slice_get";
+        if (base.type.kind == TY_ARRAY) {
+            fn = ctx_is_unchecked(ctx, ie) ? "tash_array_get_unchecked" : "tash_array_get_fast";
+        }
         tyg_val bits = runtime_call(ctx, fn, args, 2);
         return decode_payload(ctx, bits, base.type.args[0]);
     }
@@ -4109,7 +4133,10 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             Type elem = base.type.args[0];
             CVal val;
             if (strcmp(op, "=") != 0) {
-                const char *getfn = base.type.kind == TY_ARRAY ? "tash_array_get_fast" : "tash_slice_get";
+                const char *getfn = "tash_slice_get";
+                if (base.type.kind == TY_ARRAY) {
+                    getfn = ctx_is_unchecked(ctx, t) ? "tash_array_get_unchecked" : "tash_array_get_fast";
+                }
                 tyg_val ga[2] = { base.val, idx.val };
                 tyg_val oldbits = runtime_call(ctx, getfn, ga, 2);
                 CVal oldv = decode_payload(ctx, oldbits, elem);
@@ -4122,7 +4149,10 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             }
             tyg_val bits = encode_payload(ctx, val);
             tyg_val sa[3] = { base.val, idx.val, bits };
-            const char *setfn = base.type.kind == TY_ARRAY ? "tash_array_set_fast" : "tash_slice_set";
+            const char *setfn = "tash_slice_set";
+            if (base.type.kind == TY_ARRAY) {
+                setfn = ctx_is_unchecked(ctx, t) ? "tash_array_set_unchecked" : "tash_array_set_fast";
+            }
             runtime_call(ctx, setfn, sa, 3);
             return;
         }
@@ -4512,7 +4542,580 @@ static void emit_do_while_check(Ctx *ctx, LoopFrame *f, int break_depth) {
     }
 }
 
-static void compile_while(Ctx *ctx, Stmt *s) {
+typedef struct ModSet {
+    const char **names;
+    int *counts;
+    int count;
+    int cap;
+} ModSet;
+
+typedef struct AccessList {
+    Expr **items;
+    int count;
+    int cap;
+} AccessList;
+
+typedef struct GuardList {
+    tyg_val *items;
+    int count;
+    int cap;
+} GuardList;
+
+typedef struct Ival {
+    tyg_val min;
+    tyg_val max;
+    bool nonneg;
+} Ival;
+
+static int modset_count(ModSet *ms, const char *name) {
+    for (int i = 0; i < ms->count; i++) {
+        if (strcmp(ms->names[i], name) == 0) return ms->counts[i];
+    }
+    return 0;
+}
+
+static void modset_add(ModSet *ms, const char *name) {
+    for (int i = 0; i < ms->count; i++) {
+        if (strcmp(ms->names[i], name) == 0) {
+            ms->counts[i]++;
+            return;
+        }
+    }
+    if (ms->count == ms->cap) {
+        ms->cap = ms->cap ? ms->cap * 2 : 8;
+        ms->names = xrealloc(ms->names, sizeof(char *) * (size_t)ms->cap);
+        ms->counts = xrealloc(ms->counts, sizeof(int) * (size_t)ms->cap);
+    }
+    ms->names[ms->count] = name;
+    ms->counts[ms->count] = 1;
+    ms->count++;
+}
+
+static void modset_free(ModSet *ms) {
+    free(ms->names);
+    free(ms->counts);
+    ms->names = NULL;
+    ms->counts = NULL;
+    ms->count = 0;
+    ms->cap = 0;
+}
+
+static void access_add(AccessList *list, Expr *e) {
+    for (int i = 0; i < list->count; i++) {
+        if (list->items[i] == e) return;
+    }
+    if (list->count == list->cap) {
+        list->cap = list->cap ? list->cap * 2 : 8;
+        list->items = xrealloc(list->items, sizeof(Expr *) * (size_t)list->cap);
+    }
+    list->items[list->count++] = e;
+}
+
+static void guard_add(GuardList *list, tyg_val v) {
+    if (list->count == list->cap) {
+        list->cap = list->cap ? list->cap * 2 : 8;
+        list->items = xrealloc(list->items, sizeof(tyg_val) * (size_t)list->cap);
+    }
+    list->items[list->count++] = v;
+}
+
+static void guard_merge(GuardList *dst, GuardList *src) {
+    for (int i = 0; i < src->count; i++) guard_add(dst, src->items[i]);
+    free(src->items);
+    src->items = NULL;
+    src->count = 0;
+    src->cap = 0;
+}
+
+static bool scan_expr_mods(Ctx *ctx, Expr *e, ModSet *mods);
+static bool scan_stmt_mods(Ctx *ctx, Stmt *s, ModSet *mods);
+
+static bool scan_stmt_list_mods(Ctx *ctx, StmtList *list, ModSet *mods) {
+    for (int i = 0; i < list->count; i++) {
+        if (scan_stmt_mods(ctx, list->items[i], mods)) return true;
+    }
+    return false;
+}
+
+static bool scan_expr_mods(Ctx *ctx, Expr *e, ModSet *mods) {
+    if (e == NULL) return false;
+    switch (e->kind) {
+        case EX_INT:
+        case EX_FLOAT:
+        case EX_BOOL:
+        case EX_SELF:
+            return false;
+        case EX_STRING:
+            for (int i = 0; i < e->u.str_lit.count; i++) {
+                if (e->u.str_lit.parts[i].is_expr &&
+                    scan_expr_mods(ctx, e->u.str_lit.parts[i].expr, mods)) return true;
+            }
+            return false;
+        case EX_IDENT:
+            return ctx_find_var(ctx, e->u.ident.name) == NULL &&
+                   modset_count(mods, e->u.ident.name) == 0;
+        case EX_FIELD:
+            return false;
+        case EX_UNARY:
+            return scan_expr_mods(ctx, e->u.unary.expr, mods);
+        case EX_BINARY:
+            return scan_expr_mods(ctx, e->u.binary.left, mods) ||
+                   scan_expr_mods(ctx, e->u.binary.right, mods);
+        case EX_CALL:
+        case EX_MEMBER:
+        case EX_BLOCK_CALL:
+        case EX_YIELD:
+            return true;
+        case EX_TERNARY:
+            return scan_expr_mods(ctx, e->u.ternary.cond, mods) ||
+                   scan_expr_mods(ctx, e->u.ternary.then_expr, mods) ||
+                   scan_expr_mods(ctx, e->u.ternary.else_expr, mods);
+        case EX_IF:
+            for (int i = 0; i < e->u.if_expr.branch_count; i++) {
+                if (scan_expr_mods(ctx, e->u.if_expr.branches[i].cond, mods) ||
+                    scan_stmt_list_mods(ctx, &e->u.if_expr.branches[i].body, mods)) return true;
+            }
+            return scan_stmt_list_mods(ctx, &e->u.if_expr.else_body, mods);
+        case EX_CASE:
+            if (scan_expr_mods(ctx, e->u.case_expr.subject, mods)) return true;
+            for (int i = 0; i < e->u.case_expr.when_count; i++) {
+                CaseWhen *w = &e->u.case_expr.whens[i];
+                for (int j = 0; j < w->pattern_count; j++) {
+                    if (scan_expr_mods(ctx, w->patterns[j].expr, mods)) return true;
+                }
+                if (scan_stmt_list_mods(ctx, &w->body, mods)) return true;
+            }
+            return scan_stmt_list_mods(ctx, &e->u.case_expr.else_body, mods);
+        case EX_TRY:
+            return scan_expr_mods(ctx, e->u.try_expr.expr, mods);
+        case EX_ARRAY_LIT:
+            for (int i = 0; i < e->u.array_lit.count; i++) {
+                if (scan_expr_mods(ctx, e->u.array_lit.items[i], mods)) return true;
+            }
+            return false;
+        case EX_HASH_LIT:
+            for (int i = 0; i < e->u.hash_lit.count; i++) {
+                if (scan_expr_mods(ctx, e->u.hash_lit.keys[i], mods) ||
+                    scan_expr_mods(ctx, e->u.hash_lit.values[i], mods)) return true;
+            }
+            return false;
+        case EX_INDEX:
+            if (e->u.index_expr.is_slice && scan_expr_mods(ctx, e->u.index_expr.slice_end, mods)) return true;
+            return scan_expr_mods(ctx, e->u.index_expr.obj, mods) ||
+                   scan_expr_mods(ctx, e->u.index_expr.index, mods);
+        case EX_NAMED_ARG:
+            return scan_expr_mods(ctx, e->u.named_arg.value, mods);
+    }
+    return true;
+}
+
+static bool scan_stmt_mods(Ctx *ctx, Stmt *s, ModSet *mods) {
+    switch (s->kind) {
+        case ST_EXPR:
+            return scan_expr_mods(ctx, s->u.expr_stmt.expr, mods);
+        case ST_ASSIGN: {
+            Expr *target = s->u.assign.target;
+            if (target->kind == EX_IDENT) {
+                modset_add(mods, target->u.ident.name);
+            } else if (target->kind == EX_INDEX) {
+                if (scan_expr_mods(ctx, target->u.index_expr.obj, mods) ||
+                    scan_expr_mods(ctx, target->u.index_expr.index, mods)) return true;
+                if (target->u.index_expr.is_slice &&
+                    scan_expr_mods(ctx, target->u.index_expr.slice_end, mods)) return true;
+            } else {
+                return true;
+            }
+            return scan_expr_mods(ctx, s->u.assign.value, mods);
+        }
+        case ST_RETURN:
+            return s->u.ret.has_value && scan_expr_mods(ctx, s->u.ret.value, mods);
+        case ST_IF:
+            for (int i = 0; i < s->u.if_stmt.branch_count; i++) {
+                if (scan_expr_mods(ctx, s->u.if_stmt.branches[i].cond, mods) ||
+                    scan_stmt_list_mods(ctx, &s->u.if_stmt.branches[i].body, mods)) return true;
+            }
+            return s->u.if_stmt.has_else &&
+                   scan_stmt_list_mods(ctx, &s->u.if_stmt.else_body, mods);
+        case ST_WHILE:
+            return scan_expr_mods(ctx, s->u.while_stmt.cond, mods) ||
+                   scan_stmt_list_mods(ctx, &s->u.while_stmt.body, mods);
+        case ST_DO_WHILE:
+            return scan_stmt_list_mods(ctx, &s->u.do_while_stmt.body, mods) ||
+                   scan_expr_mods(ctx, s->u.do_while_stmt.cond, mods);
+        case ST_LOOP:
+            return scan_stmt_list_mods(ctx, &s->u.loop_stmt.body, mods);
+        case ST_FOR_RANGE:
+            modset_add(mods, s->u.for_stmt.var);
+            return scan_expr_mods(ctx, s->u.for_stmt.start, mods) ||
+                   scan_expr_mods(ctx, s->u.for_stmt.end, mods) ||
+                   scan_stmt_list_mods(ctx, &s->u.for_stmt.body, mods);
+        case ST_ITER:
+            return true;
+        case ST_CASE:
+            if (scan_expr_mods(ctx, s->u.case_stmt.subject, mods)) return true;
+            for (int i = 0; i < s->u.case_stmt.when_count; i++) {
+                CaseWhen *w = &s->u.case_stmt.whens[i];
+                for (int j = 0; j < w->pattern_count; j++) {
+                    if (scan_expr_mods(ctx, w->patterns[j].expr, mods)) return true;
+                }
+                if (scan_stmt_list_mods(ctx, &w->body, mods)) return true;
+            }
+            return s->u.case_stmt.has_else &&
+                   scan_stmt_list_mods(ctx, &s->u.case_stmt.else_body, mods);
+        case ST_BREAK:
+        case ST_CONTINUE:
+        case ST_REDO:
+            return false;
+        case ST_TRY:
+            return scan_stmt_list_mods(ctx, &s->u.try_stmt.body, mods) ||
+                   scan_stmt_list_mods(ctx, &s->u.try_stmt.rescue_body, mods) ||
+                   scan_stmt_list_mods(ctx, &s->u.try_stmt.ensure_body, mods);
+    }
+    return true;
+}
+
+static void collect_access_expr(Expr *e, AccessList *out);
+static void collect_access_stmt(Stmt *s, AccessList *out);
+
+static void collect_access_list(StmtList *list, AccessList *out) {
+    for (int i = 0; i < list->count; i++) collect_access_stmt(list->items[i], out);
+}
+
+static void collect_access_expr(Expr *e, AccessList *out) {
+    if (e == NULL) return;
+    switch (e->kind) {
+        case EX_INT:
+        case EX_FLOAT:
+        case EX_BOOL:
+        case EX_SELF:
+        case EX_IDENT:
+        case EX_FIELD:
+            return;
+        case EX_STRING:
+            for (int i = 0; i < e->u.str_lit.count; i++) {
+                if (e->u.str_lit.parts[i].is_expr) collect_access_expr(e->u.str_lit.parts[i].expr, out);
+            }
+            return;
+        case EX_UNARY:
+            collect_access_expr(e->u.unary.expr, out);
+            return;
+        case EX_BINARY:
+            collect_access_expr(e->u.binary.left, out);
+            collect_access_expr(e->u.binary.right, out);
+            return;
+        case EX_CALL:
+            for (int i = 0; i < e->u.call.argc; i++) collect_access_expr(e->u.call.args[i], out);
+            return;
+        case EX_MEMBER:
+            collect_access_expr(e->u.member.obj, out);
+            for (int i = 0; i < e->u.member.argc; i++) collect_access_expr(e->u.member.args[i], out);
+            return;
+        case EX_TERNARY:
+            collect_access_expr(e->u.ternary.cond, out);
+            collect_access_expr(e->u.ternary.then_expr, out);
+            collect_access_expr(e->u.ternary.else_expr, out);
+            return;
+        case EX_IF:
+            for (int i = 0; i < e->u.if_expr.branch_count; i++) {
+                collect_access_expr(e->u.if_expr.branches[i].cond, out);
+                collect_access_list(&e->u.if_expr.branches[i].body, out);
+            }
+            collect_access_list(&e->u.if_expr.else_body, out);
+            return;
+        case EX_CASE:
+            collect_access_expr(e->u.case_expr.subject, out);
+            for (int i = 0; i < e->u.case_expr.when_count; i++) {
+                CaseWhen *w = &e->u.case_expr.whens[i];
+                for (int j = 0; j < w->pattern_count; j++) {
+                    collect_access_expr(w->patterns[j].expr, out);
+                }
+                collect_access_list(&w->body, out);
+            }
+            collect_access_list(&e->u.case_expr.else_body, out);
+            return;
+        case EX_TRY:
+            collect_access_expr(e->u.try_expr.expr, out);
+            return;
+        case EX_BLOCK_CALL:
+            collect_access_expr(e->u.block_call.recv, out);
+            for (int i = 0; i < e->u.block_call.argc; i++) {
+                collect_access_expr(e->u.block_call.args[i], out);
+            }
+            return;
+        case EX_YIELD:
+            for (int i = 0; i < e->u.yield_expr.argc; i++) {
+                collect_access_expr(e->u.yield_expr.args[i], out);
+            }
+            return;
+        case EX_ARRAY_LIT:
+            for (int i = 0; i < e->u.array_lit.count; i++) {
+                collect_access_expr(e->u.array_lit.items[i], out);
+            }
+            return;
+        case EX_HASH_LIT:
+            for (int i = 0; i < e->u.hash_lit.count; i++) {
+                collect_access_expr(e->u.hash_lit.keys[i], out);
+                collect_access_expr(e->u.hash_lit.values[i], out);
+            }
+            return;
+        case EX_INDEX:
+            if (!e->u.index_expr.is_slice) access_add(out, e);
+            collect_access_expr(e->u.index_expr.obj, out);
+            collect_access_expr(e->u.index_expr.index, out);
+            if (e->u.index_expr.is_slice) collect_access_expr(e->u.index_expr.slice_end, out);
+            return;
+        case EX_NAMED_ARG:
+            collect_access_expr(e->u.named_arg.value, out);
+            return;
+    }
+}
+
+static void collect_access_stmt(Stmt *s, AccessList *out) {
+    switch (s->kind) {
+        case ST_EXPR:
+            collect_access_expr(s->u.expr_stmt.expr, out);
+            return;
+        case ST_ASSIGN:
+            collect_access_expr(s->u.assign.target, out);
+            collect_access_expr(s->u.assign.value, out);
+            return;
+        case ST_RETURN:
+            if (s->u.ret.has_value) collect_access_expr(s->u.ret.value, out);
+            return;
+        case ST_IF:
+            for (int i = 0; i < s->u.if_stmt.branch_count; i++) {
+                collect_access_expr(s->u.if_stmt.branches[i].cond, out);
+                collect_access_list(&s->u.if_stmt.branches[i].body, out);
+            }
+            collect_access_list(&s->u.if_stmt.else_body, out);
+            return;
+        case ST_CASE:
+            collect_access_expr(s->u.case_stmt.subject, out);
+            for (int i = 0; i < s->u.case_stmt.when_count; i++) {
+                CaseWhen *w = &s->u.case_stmt.whens[i];
+                for (int j = 0; j < w->pattern_count; j++) {
+                    collect_access_expr(w->patterns[j].expr, out);
+                }
+                collect_access_list(&w->body, out);
+            }
+            collect_access_list(&s->u.case_stmt.else_body, out);
+            return;
+        case ST_TRY:
+            collect_access_list(&s->u.try_stmt.body, out);
+            collect_access_list(&s->u.try_stmt.rescue_body, out);
+            collect_access_list(&s->u.try_stmt.ensure_body, out);
+            return;
+        case ST_WHILE:
+        case ST_DO_WHILE:
+        case ST_LOOP:
+        case ST_FOR_RANGE:
+        case ST_ITER:
+        case ST_BREAK:
+        case ST_CONTINUE:
+        case ST_REDO:
+            return;
+    }
+}
+
+static bool build_interval(Ctx *ctx, Expr *e, const char *loop_var,
+                           tyg_val loop_min, tyg_val loop_max, ModSet *mods,
+                           GuardList *conds, Ival *out) {
+    if (e == NULL) return false;
+    if (e->kind == EX_INT) {
+        tyg_val c = iconst(ctx, TYG_I64, e->u.int_lit.value);
+        out->min = c;
+        out->max = c;
+        out->nonneg = e->u.int_lit.value >= 0;
+        return true;
+    }
+    if (e->kind == EX_IDENT) {
+        Var *v = ctx_find_var(ctx, e->u.ident.name);
+        if (v == NULL || !v->has_local || scalar_for_type(v->type) != TYG_I64) return false;
+        if (strcmp(e->u.ident.name, loop_var) == 0) {
+            out->min = loop_min;
+            out->max = loop_max;
+            out->nonneg = true;
+            return true;
+        }
+        if (modset_count(mods, e->u.ident.name) > 0) return false;
+        tyg_val val = load_local(ctx, v->local, TYG_I64);
+        out->min = val;
+        out->max = val;
+        out->nonneg = false;
+        return true;
+    }
+    if (e->kind != EX_BINARY) return false;
+    const char *op = e->u.binary.op;
+    if (strcmp(op, "+") != 0 && strcmp(op, "-") != 0 && strcmp(op, "*") != 0) return false;
+    Ival a, b;
+    if (!build_interval(ctx, e->u.binary.left, loop_var, loop_min, loop_max, mods, conds, &a)) return false;
+    if (!build_interval(ctx, e->u.binary.right, loop_var, loop_min, loop_max, mods, conds, &b)) return false;
+    if (strcmp(op, "+") == 0) {
+        out->min = bin(ctx, TYG_ADD, a.min, b.min);
+        out->max = bin(ctx, TYG_ADD, a.max, b.max);
+        out->nonneg = a.nonneg && b.nonneg;
+        return true;
+    }
+    if (strcmp(op, "-") == 0) {
+        out->min = bin(ctx, TYG_SUB, a.min, b.max);
+        out->max = bin(ctx, TYG_SUB, a.max, b.min);
+        out->nonneg = false;
+        return true;
+    }
+    if (!a.nonneg) {
+        guard_add(conds, cmp(ctx, TYG_SGE, a.min, iconst(ctx, TYG_I64, 0)));
+        a.nonneg = true;
+    }
+    if (!b.nonneg) {
+        guard_add(conds, cmp(ctx, TYG_SGE, b.min, iconst(ctx, TYG_I64, 0)));
+        b.nonneg = true;
+    }
+    out->min = bin(ctx, TYG_MUL, a.min, b.min);
+    out->max = bin(ctx, TYG_MUL, a.max, b.max);
+    out->nonneg = true;
+    return true;
+}
+
+static bool build_access_guard(Ctx *ctx, Expr *e, const char *loop_var,
+                               tyg_val loop_min, tyg_val loop_max, ModSet *mods,
+                               GuardList *conds) {
+    if (e->kind != EX_INDEX || e->u.index_expr.is_slice) return false;
+    Expr *base = e->u.index_expr.obj;
+    if (base->kind != EX_IDENT) return false;
+    Var *bv = ctx_find_var(ctx, base->u.ident.name);
+    if (bv == NULL || !bv->has_local || bv->type.kind != TY_ARRAY) return false;
+    if (modset_count(mods, base->u.ident.name) > 0) return false;
+    Ival idx;
+    if (!build_interval(ctx, e->u.index_expr.index, loop_var, loop_min, loop_max, mods, conds, &idx)) {
+        return false;
+    }
+    if (!idx.nonneg) {
+        guard_add(conds, cmp(ctx, TYG_SGE, idx.min, iconst(ctx, TYG_I64, 0)));
+    }
+    tyg_val arrp = load_local(ctx, bv->local, TYG_PTR);
+    tyg_val len = runtime_call(ctx, "tash_array_len", &arrp, 1);
+    guard_add(conds, cmp(ctx, TYG_SLT, idx.max, len));
+    return true;
+}
+
+static bool analyze_while_guard(Ctx *ctx, Stmt *s, GuardList *out_conds, AccessList *out_accesses) {
+    if (s->u.while_stmt.is_until) return false;
+    Expr *cond = s->u.while_stmt.cond;
+    if (cond == NULL || cond->kind != EX_BINARY) return false;
+    const char *op = cond->u.binary.op;
+    bool inclusive;
+    if (strcmp(op, "<") == 0) inclusive = false;
+    else if (strcmp(op, "<=") == 0) inclusive = true;
+    else return false;
+    Expr *left = cond->u.binary.left;
+    Expr *right = cond->u.binary.right;
+    if (left->kind != EX_IDENT) return false;
+    const char *loop_var = left->u.ident.name;
+    Var *lv = ctx_find_var(ctx, loop_var);
+    if (lv == NULL || !lv->has_local || scalar_for_type(lv->type) != TYG_I64) return false;
+
+    Var *limit_var = NULL;
+    tyg_val limit_val;
+    if (right->kind == EX_INT) {
+        limit_val = iconst(ctx, TYG_I64, right->u.int_lit.value);
+    } else if (right->kind == EX_IDENT) {
+        if (strcmp(right->u.ident.name, loop_var) == 0) return false;
+        limit_var = ctx_find_var(ctx, right->u.ident.name);
+        if (limit_var == NULL || !limit_var->has_local ||
+            scalar_for_type(limit_var->type) != TYG_I64) return false;
+        limit_val = load_local(ctx, limit_var->local, TYG_I64);
+    } else {
+        return false;
+    }
+
+    StmtList *body = &s->u.while_stmt.body;
+    if (body->count == 0) return false;
+    Stmt *last = body->items[body->count - 1];
+    if (last->kind != ST_ASSIGN || strcmp(last->u.assign.op, "+=") != 0 ||
+        last->u.assign.target->kind != EX_IDENT ||
+        strcmp(last->u.assign.target->u.ident.name, loop_var) != 0) {
+        return false;
+    }
+    Expr *step = last->u.assign.value;
+    if (step->kind != EX_INT && step->kind != EX_IDENT) return false;
+    if (step->kind == EX_INT && step->u.int_lit.value < 0) return false;
+
+    ModSet mods;
+    memset(&mods, 0, sizeof(mods));
+    bool unsafe = scan_stmt_list_mods(ctx, body, &mods);
+    if (unsafe || modset_count(&mods, loop_var) != 1) {
+        modset_free(&mods);
+        return false;
+    }
+    if (limit_var != NULL && modset_count(&mods, right->u.ident.name) > 0) {
+        modset_free(&mods);
+        return false;
+    }
+    Var *step_var = NULL;
+    if (step->kind == EX_IDENT) {
+        if (strcmp(step->u.ident.name, loop_var) == 0) {
+            modset_free(&mods);
+            return false;
+        }
+        step_var = ctx_find_var(ctx, step->u.ident.name);
+        if (step_var == NULL || !step_var->has_local ||
+            scalar_for_type(step_var->type) != TYG_I64 ||
+            modset_count(&mods, step->u.ident.name) > 0) {
+            modset_free(&mods);
+            return false;
+        }
+    }
+
+    AccessList candidates;
+    memset(&candidates, 0, sizeof(candidates));
+    collect_access_list(body, &candidates);
+    if (candidates.count == 0) {
+        modset_free(&mods);
+        free(candidates.items);
+        return false;
+    }
+
+    tyg_val loop_min = load_local(ctx, lv->local, TYG_I64);
+    tyg_val loop_max = inclusive ? limit_val
+                                 : bin(ctx, TYG_SUB, limit_val, iconst(ctx, TYG_I64, 1));
+    GuardList g;
+    memset(&g, 0, sizeof(g));
+    tyg_val zero = iconst(ctx, TYG_I64, 0);
+    guard_add(&g, cmp(ctx, TYG_SGE, loop_min, zero));
+    guard_add(&g, cmp(ctx, inclusive ? TYG_SGE : TYG_SGT, limit_val, loop_min));
+    tyg_val step_val;
+    if (step_var != NULL) {
+        step_val = load_local(ctx, step_var->local, TYG_I64);
+        guard_add(&g, cmp(ctx, TYG_SGE, step_val, zero));
+    } else {
+        step_val = iconst(ctx, TYG_I64, step->u.int_lit.value);
+    }
+    if (step_var != NULL || step->u.int_lit.value > 0) {
+        tyg_val max_before = bin(ctx, TYG_SUB, iconst(ctx, TYG_I64, INT64_MAX), step_val);
+        guard_add(&g, cmp(ctx, TYG_SLE, limit_val, max_before));
+    }
+
+    for (int i = 0; i < candidates.count; i++) {
+        GuardList temp;
+        memset(&temp, 0, sizeof(temp));
+        if (build_access_guard(ctx, candidates.items[i], loop_var, loop_min, loop_max, &mods, &temp)) {
+            access_add(out_accesses, candidates.items[i]);
+            guard_merge(&g, &temp);
+        } else {
+            free(temp.items);
+        }
+    }
+    free(candidates.items);
+    modset_free(&mods);
+    if (out_accesses->count == 0) {
+        free(g.items);
+        return false;
+    }
+    *out_conds = g;
+    return true;
+}
+
+static void compile_while_core(Ctx *ctx, Stmt *s) {
     tyg_loop(ctx->p);
     CVal cond = compile_expr(ctx, s->u.while_stmt.cond, &(Type){ TY_BOOL, "Bool", NULL, 0 });
     if (s->u.while_stmt.is_until) {
@@ -4530,6 +5133,34 @@ static void compile_while(Ctx *ctx, Stmt *s) {
     loop_pop(ctx);
     ctx->var_count = saved;
     tyg_endloop(ctx->p);
+}
+
+static void compile_while(Ctx *ctx, Stmt *s) {
+    GuardList conds;
+    AccessList approved;
+    memset(&conds, 0, sizeof(conds));
+    memset(&approved, 0, sizeof(approved));
+    if (!analyze_while_guard(ctx, s, &conds, &approved)) {
+        compile_while_core(ctx, s);
+        return;
+    }
+    tyg_local guard_local = new_local(ctx);
+    store_local(ctx, guard_local, TYG_I8, iconst(ctx, TYG_I8, 1));
+    for (int i = 0; i < conds.count; i++) {
+        tyg_if_not(ctx->p, conds.items[i]);
+        store_local(ctx, guard_local, TYG_I8, iconst(ctx, TYG_I8, 0));
+        tyg_endif(ctx->p);
+    }
+    tyg_if(ctx->p, load_local(ctx, guard_local, TYG_I8));
+    int saved_unchecked = ctx->unchecked_count;
+    for (int i = 0; i < approved.count; i++) ctx_push_unchecked(ctx, approved.items[i]);
+    compile_while_core(ctx, s);
+    ctx->unchecked_count = saved_unchecked;
+    tyg_else(ctx->p);
+    compile_while_core(ctx, s);
+    tyg_endif(ctx->p);
+    free(conds.items);
+    free(approved.items);
 }
 
 static void compile_do_while(Ctx *ctx, Stmt *s) {

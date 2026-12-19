@@ -56,16 +56,17 @@ the selected sizes keep workload time well above startup on the test machine.
 ## Sample results
 
 Environment: AMD Ryzen 5 3500X (6 cores), Linux 7.3.6, GCC 16.2.1,
-rustc 1.94.1, Crystal 1.21.0, Zig 0.15.2, `RUNS=5`, `PIN_CPU=2`.
+rustc 1.94.1, Crystal 1.21.0, `RUNS=5`, `PIN_CPU=2`. Zig was not installed
+for this rerun, so its column is `n/a`.
 
 | Workload | Tash | C | C++ | Rust | Crystal | Zig | Fastest |
 |---|---:|---:|---:|---:|---:|---:|---|
-| fib | 246.5 | 254.0 | 246.7 | 399.3 | 565.9 | 568.6 | Tash |
-| sieve | 449.1 | 398.4 | 388.9 | 393.0 | 460.1 | 455.2 | C++ |
-| matmul | 291.7 | 169.5 | 166.8 | 159.8 | 212.8 | 194.9 | Rust |
-| qsort | 340.8 | 232.9 | 230.9 | 238.5 | 338.8 | 250.9 | C++ |
+| fib | 252.4 | 264.9 | 261.8 | 428.2 | 575.7 | n/a | Tash |
+| sieve | 496.1 | 477.0 | 460.8 | 446.5 | 516.5 | n/a | Rust |
+| matmul | 174.4 | 175.2 | 177.7 | 165.2 | 229.5 | n/a | Rust |
+| qsort | 257.0 | 254.1 | 251.1 | 246.5 | 324.6 | n/a | Rust |
 
-Tash compiles to C and uses `cc -O2`, so scalar recursion/call overhead is close to
-C; array-heavy workloads use preallocated `Array(Int).new` and inline checked
-access fast paths, leaving the remaining gap mainly to bounds checks and the
-runtime array representation.
+Tash compiles to C and uses `cc -O2`; array-heavy workloads use preallocated
+`Array(Int).new`, inline checked access fast paths, and loop versioning that
+hoists array bounds guards out of simple counted loops. Remaining array
+overhead is mostly arithmetic in loops that cannot be guarded up front.

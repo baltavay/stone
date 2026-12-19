@@ -1,0 +1,16 @@
+module Tests::PanicLoopBounds
+
+  def self.run
+    a = Array(Int).new(3, 0)
+    i = 0
+    x = 0
+    while i < 5
+      x = a[i]
+      i += 1
+    end
+    puts x
+  end
+
+end
+
+Tests::PanicLoopBounds.run

@@ -104,6 +104,9 @@ compile_and_check collections-release "$ROOT/tests/cases/collections.tash" "$COL
 ARRAY_NEW_OUT=$'5\n0\n7\n0\n3\n0\nx\n0\n4\n5'
 compile_and_check array-new-native "$ROOT/tests/cases/array_new.tash" "$ARRAY_NEW_OUT" native
 compile_and_check array-new-release "$ROOT/tests/cases/array_new.tash" "$ARRAY_NEW_OUT" release
+LOOP_BOUNDS_OUT=$'23\n12\n0\n0\n0\n45\n3'
+compile_and_check loop-bounds-native "$ROOT/tests/cases/loop_bounds.tash" "$LOOP_BOUNDS_OUT" native
+compile_and_check loop-bounds-release "$ROOT/tests/cases/loop_bounds.tash" "$LOOP_BOUNDS_OUT" release
 PROC_OUT=$'42\n14\n6\n5\n1\n3\n6\nHi Bob\n115\n15'
 compile_and_check procs-native "$ROOT/tests/cases/procs.tash" "$PROC_OUT" native
 compile_and_check procs-release "$ROOT/tests/cases/procs.tash" "$PROC_OUT" release
@@ -182,9 +185,11 @@ compile_and_expect_error bad-top-extend "$ROOT/tests/cases/bad_extend.tash" \
     "top-level extend refers to unknown module 'MissingModule'"
 
 check_runtime_panic() {
-    local name="$1" src="$2" expected_msg="$3"
+    local name="$1" src="$2" expected_msg="$3" mode="${4:-native}"
     local bin="$TMP/$name"
-    if ! "$TASHC" "$src" -o "$bin" >/dev/null 2>&1; then
+    local args=()
+    if [ "$mode" = "release" ]; then args+=(--release); fi
+    if ! "$TASHC" "${args[@]}" "$src" -o "$bin" >/dev/null 2>&1; then
         fail_test "$name: compile failed"
         return
     fi
@@ -201,6 +206,13 @@ check_runtime_panic() {
 check_runtime_panic panic-unwrap "$ROOT/tests/cases/panic_unwrap.tash" "panic: unwrap on Err"
 check_runtime_panic panic-builtin "$ROOT/tests/cases/panic_builtin.tash" "panic: fatal error"
 check_runtime_panic panic-array-new "$ROOT/tests/cases/panic_array_new.tash" "panic: Array.new length must be non-negative"
+check_runtime_panic panic-array-new-release "$ROOT/tests/cases/panic_array_new.tash" "panic: Array.new length must be non-negative" release
+check_runtime_panic panic-loop-bounds-native "$ROOT/tests/cases/panic_loop_bounds.tash" "panic: Array index out of bounds" native
+check_runtime_panic panic-loop-bounds-release "$ROOT/tests/cases/panic_loop_bounds.tash" "panic: Array index out of bounds" release
+check_runtime_panic panic-loop-mutated-native "$ROOT/tests/cases/panic_loop_mutated.tash" "panic: Array index out of bounds" native
+check_runtime_panic panic-loop-mutated-release "$ROOT/tests/cases/panic_loop_mutated.tash" "panic: Array index out of bounds" release
+check_runtime_panic panic-loop-negative-native "$ROOT/tests/cases/panic_loop_negative.tash" "panic: Array index out of bounds" native
+check_runtime_panic panic-loop-negative-release "$ROOT/tests/cases/panic_loop_negative.tash" "panic: Array index out of bounds" release
 
 mkdir -p "$TMP/reqapp/models/deep" "$TMP/reqapp/controllers"
 printf 'not source\n' > "$TMP/reqapp/models/README.md"

@@ -5,6 +5,16 @@
 #include <stdint.h>
 #include <setjmp.h>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define TASH_NORETURN __attribute__((noreturn))
+#define TASH_COLD __attribute__((cold))
+#define TASH_LIKELY(x) __builtin_expect(!!(x), 1)
+#else
+#define TASH_NORETURN
+#define TASH_COLD
+#define TASH_LIKELY(x) (x)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,6 +59,7 @@ void *tash_array_with_len(int64_t length, int64_t value);
 void tash_array_push(void *array, int64_t value);
 int64_t tash_array_get(void *array, int64_t index);
 void tash_array_set(void *array, int64_t index, int64_t value);
+TASH_NORETURN TASH_COLD void tash_array_oob(void *array, int64_t index);
 int64_t tash_array_len(void *array);
 int64_t tash_array_pop(void *array);
 void tash_array_clear(void *array);
@@ -85,7 +96,7 @@ int64_t tash_trait_type(void *box);
 void *tash_result_new(int32_t tag, int64_t payload);
 int32_t tash_result_tag(void *box);
 int64_t tash_result_payload(void *box);
-void tash_panic(void *message);
+TASH_NORETURN void tash_panic(void *message);
 
 /* JSON values are opaque GC-managed handles passed around as Int64. */
 void *tash_json_parse(void *s);

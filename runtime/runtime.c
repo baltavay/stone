@@ -481,21 +481,37 @@ void tash_array_set(void *array, int64_t index, int64_t value) {
     a->data[index] = value;
 }
 
+void tash_array_oob(void *array, int64_t index) {
+    (void)array;
+    (void)index;
+    tash_panic(tash_str_new("Array index out of bounds", 25));
+}
+
 int64_t tash_array_get_fast(void *array, int64_t index) {
     TashArray *a = (TashArray *)array;
-    if (a != NULL && index >= 0 && index < a->len) {
+    if (TASH_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
         return a->data[index];
     }
-    return tash_array_get(array, index);
+    tash_array_oob(array, index);
 }
 
 void tash_array_set_fast(void *array, int64_t index, int64_t value) {
     TashArray *a = (TashArray *)array;
-    if (a != NULL && index >= 0 && index < a->len) {
+    if (TASH_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
         a->data[index] = value;
         return;
     }
-    tash_array_set(array, index, value);
+    tash_array_oob(array, index);
+}
+
+int64_t tash_array_get_unchecked(void *array, int64_t index) {
+    TashArray *a = (TashArray *)array;
+    return a->data[index];
+}
+
+void tash_array_set_unchecked(void *array, int64_t index, int64_t value) {
+    TashArray *a = (TashArray *)array;
+    a->data[index] = value;
 }
 
 int64_t tash_array_len(void *array) {

@@ -1,0 +1,16 @@
+module Tests::PanicLoopNegative
+
+  def self.run
+    a = Array(Int).new(3, 0)
+    i = -1
+    x = 0
+    while i < 2
+      x = a[i]
+      i += 1
+    end
+    puts x
+  end
+
+end
+
+Tests::PanicLoopNegative.run
