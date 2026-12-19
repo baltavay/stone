@@ -1,0 +1,144 @@
+module Bench
+
+  def self.fib(n : Int) : Int
+    return n if n < 2
+
+    Bench.fib(n - 1) + Bench.fib(n - 2)
+  end
+
+  def self.sieve(n : Int) : Int
+    flags : Array(Int) = []
+    i = 0
+    while i <= n
+      flags.push 1
+      i += 1
+    end
+    flags[0] = 0
+    flags[1] = 0
+
+    p = 2
+    while p * p <= n
+      if flags[p] == 1
+        j = p * p
+        while j <= n
+          flags[j] = 0
+          j += p
+        end
+      end
+      p += 1
+    end
+
+    count = 0
+    k = 0
+    while k <= n
+      count += 1 if flags[k] == 1
+      k += 1
+    end
+    count
+  end
+
+  def self.matmul(n : Int) : Int
+    a : Array(Int) = []
+    b : Array(Int) = []
+    c : Array(Int) = []
+    size = n * n
+    i = 0
+    while i < size
+      a.push((i * 7 + 3) % 97)
+      b.push((i * 11 + 5) % 89)
+      c.push 0
+      i += 1
+    end
+
+    i = 0
+    while i < n
+      j = 0
+      while j < n
+        sum = 0
+        k = 0
+        row = i * n
+        while k < n
+          sum += a[row + k] * b[k * n + j]
+          k += 1
+        end
+        c[row + j] = sum
+        j += 1
+      end
+      i += 1
+    end
+
+    total = 0
+    idx = 0
+    while idx < size
+      total += c[idx]
+      idx += 1
+    end
+    total
+  end
+
+  def self.partition(a : Array(Int), lo : Int, hi : Int) : Int
+    pivot = a[hi]
+    i = lo
+    j = lo
+    while j < hi
+      if a[j] < pivot
+        tmp = a[i]
+        a[i] = a[j]
+        a[j] = tmp
+        i += 1
+      end
+      j += 1
+    end
+    tmp = a[i]
+    a[i] = a[hi]
+    a[hi] = tmp
+    i
+  end
+
+  def self.qsort(a : Array(Int), lo : Int, hi : Int) : Void
+    if lo < hi
+      p = Bench.partition(a, lo, hi)
+      Bench.qsort(a, lo, p - 1)
+      Bench.qsort(a, p + 1, hi)
+    end
+  end
+
+  def self.sort_bench(n : Int) : Int
+    a : Array(Int) = []
+    x = 123_456_789
+    i = 0
+    while i < n
+      x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+      a.push x
+      i += 1
+    end
+
+    Bench.qsort(a, 0, n - 1)
+
+    total = 0
+    i = 0
+    while i < n
+      total += (a[i] % 1000) * (i % 17)
+      i += 1
+    end
+    total + a[0] + a[n - 1]
+  end
+
+  def self.main
+    workload = Std::Env.get("BENCH")
+    case workload
+    when "fib"
+      puts Bench.fib(40)
+    when "sieve"
+      puts Bench.sieve(20_000_000)
+    when "matmul"
+      puts Bench.matmul(500)
+    when "qsort"
+      puts Bench.sort_bench(2_000_000)
+    else
+      puts "unknown workload: #{workload}"
+    end
+  end
+end
+
+Bench.main

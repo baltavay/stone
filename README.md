@@ -203,6 +203,7 @@ make                     # build/tashc, build/chips, build/tash-lsp, runtime obj
 ./build/tashc --check --json-diagnostics bad.tash            # machine-readable diagnostics
 make test
 bash bench/hello_web.sh                                      # release hello world + oha benchmark
+bash bench/algorithms/run.sh                                 # algorithms vs C/C++/Rust/Crystal/Zig
 ```
 
 Successful `tashc` builds print a Cargo-style status line to stderr, for example
@@ -232,6 +233,7 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 - `std/` — minimal standard library (`Math`, `String`, `Assert`, `Json`, `Sqlite`, `Redis`, `Http`)
 - `runtime/std_runtime.c` — C runtime backing JSON, SQLite, Redis, epoll HTTP server
 - `bench/hello_web.sh` — reproducible release hello-world HTTP benchmark
+- `bench/algorithms/` — algorithmic benchmark against C, C++, Rust, Crystal, and Zig
 - `tools/` — `chips` package manager, `tash-lsp` (nested-module-aware definitions/symbols,
   directory requires), and `tashfmt`
 - `editors/tree-sitter-tash/` — Tree-sitter grammar, generated parser, and highlight queries
