@@ -1,6 +1,6 @@
 # Request/path/query/cookie parsing helpers for Std::Web.
 module Std::Web::Params
-  def self.empty_hash() : Hash(String, String)
+  def self.empty_hash : Hash(String, String)
     h : Hash(String, String) = {}
     h
   end
@@ -191,7 +191,7 @@ module Std::Web::Params
       end
       return base
     end
-    if !tail.starts_with("/")
+    unless tail.starts_with("/")
       tail = "/" + tail
     end
     if base == ""

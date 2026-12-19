@@ -214,7 +214,7 @@ for code in \
     Naming/ClassAndModuleCamelCase Naming/MethodName Naming/VariableName \
     Style/DefWithParentheses Style/NegatedIf Style/NumericLiterals Style/RedundantSelf \
     Layout/ExtraSpacing Layout/SpaceInsideParens Layout/SpaceBeforeComma \
-    Layout/SpaceBeforeColon Layout/SpaceAfterColon Layout/SpaceAfterKeyword \
+    Layout/SpaceAfterColon Layout/SpaceAfterKeyword \
     Layout/SpaceAroundBlockParameters Layout/LeadingCommentSpace Layout/EmptyComment \
     Lint/LiteralAsCondition Lint/BinaryOperatorWithIdenticalOperands Lint/SelfAssignment
 do
@@ -227,6 +227,57 @@ if [ "$RULES_OK" -eq 1 ]; then
     pass_test "linter-rubocop-rules"
 else
     fail_test "linter-rubocop-rules: $(head -c 2000 <<< "$RULES_OUT")"
+fi
+cat > "$TMP/lint_regressions.tash" <<'EOF'
+module LintRegression
+  def self.build : Int
+    1
+  end
+
+  def defaulted(x : Int = 1) : Int
+    x
+  end
+
+  def named(a : Int, *, b : Int = 2, c : Int) : Int
+    a + b + c
+  end
+
+  def apply(context : Ctx, value : String) : Int
+    context.response.body = value
+    if context.limit > value.length || value.length - context.limit > 10
+      return 2
+    end
+    if !context.enabled
+      return 3
+    else
+      return 4
+    end
+  end
+
+  def trailing(a : Int,
+               b : Int) : Int
+    a + b
+  end
+end
+
+alias Shape = LintRegression | String
+EOF
+REG_OUT=$("$ROOT/build/tashfmt" --lint "$TMP/lint_regressions.tash" 2>&1 || true)
+REG_OK=1
+for code in Style/RedundantSelf Lint/SelfAssignment Naming/VariableName \
+            Lint/BinaryOperatorWithIdenticalOperands Layout/SpaceAfterComma \
+            Layout/SpaceBeforeColon Layout/SpaceAroundOperators Layout/IndentationWidth \
+            Style/NegatedIf Style/UnlessElse
+do
+    if [[ "$REG_OUT" == *"$code"* ]]; then
+        REG_OK=0
+        echo "false positive $code"
+    fi
+done
+if [ "$REG_OK" -eq 1 ]; then
+    pass_test "linter-false-positive-regressions"
+else
+    fail_test "linter-false-positive-regressions: $(head -c 2000 <<< "$REG_OUT")"
 fi
 cat > "$TMP/lint_metrics.tash" <<'EOF'
 def many(a : Int, b : Int, c : Int, d : Int, e : Int, f : Int) : Int

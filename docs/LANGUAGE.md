@@ -1466,7 +1466,7 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   `EndOfLine` (CRLF), `EmptyLines` (consecutive blank lines), `TrailingEmptyLines`,
   `LineLength` (>120 Unicode chars), `EndOfFileNewline`, `LeadingCommentSpace`,
   `SpaceBeforeComment`, `EmptyComment`, `ExtraSpacing`, `SpaceAroundOperators`,
-  `SpaceAfterComma`, `SpaceBeforeComma`, `SpaceBeforeColon`, `SpaceAfterColon`,
+  `SpaceAfterComma`, `SpaceBeforeComma`, `SpaceAfterColon`,
   `SpaceAfterKeyword`, `SpaceInsideParens`, `SpaceAroundBlockParameters`.
 - **Style:** `Semicolon`, `DefWithParentheses`, `NegatedIf`, `NumericLiterals`,
   `RedundantSelf`, `CaseLikeIf` (repeated `if var == literal` comparisons), `IfUnlessModifier`

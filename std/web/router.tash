@@ -42,7 +42,7 @@ module Std::Web::Router
   def add(methods : String, pattern : String, handler : Proc(Std::Web::Context, Void))
     any_method = methods == "*"
     names : Array(String) = []
-    if !any_method
+    unless any_method
       words = Std::Web::Params.split_words(methods)
       i = 0
       while i < words.length

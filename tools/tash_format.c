@@ -621,6 +621,37 @@ static bool is_assignment_op(const char *s) {
     return false;
 }
 
+static int source_line_trimmed_chars(const char *source, int target_line) {
+    int line = 0;
+    const char *p = source;
+    while (*p && line < target_line) {
+        if (*p == '\n') line++;
+        p++;
+    }
+    if (line < target_line) return 0;
+    const char *e = p;
+    while (*e && *e != '\n') e++;
+    while (p < e && (*p == ' ' || *p == '\t')) p++;
+    while (e > p && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r')) e--;
+    int count = 0;
+    for (const char *q = p; q < e; q++) {
+        if ((((unsigned char)*q) & 0xC0) != 0x80) count++;
+    }
+    return count;
+}
+
+static bool condition_starts_negated(const TokList *tl, int kw_index) {
+    int j = kw_index + 1;
+    if (j >= tl->count) return false;
+    int line = tl->items[kw_index].line;
+    if (tl->items[j].line != line) return false;
+    if (tl->items[j].kind == TK_PUNCT && strcmp(tl->items[j].text, "(") == 0) {
+        j++;
+        if (j >= tl->count || tl->items[j].line != line) return false;
+    }
+    return tl->items[j].kind == TK_OP && strcmp(tl->items[j].text, "!") == 0;
+}
+
 static bool is_identical_operand_op(const char *s) {
     static const char *const ops[] = {
         "==", "!=", "<=", ">=", "<", ">", "&&", "||", "+", "-", "*", "/", "%", NULL
@@ -663,6 +694,9 @@ typedef struct MetricFrame {
     int complexity;
     int body_lines;
     bool has_branch;
+    bool negated;
+    bool expression;
+    int body_line;
     int assigns;
     int conditions;
     int branches;
@@ -741,6 +775,7 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
     int blank_run = 0;
     int last_nonblank = -1;
     bool has_nonblank = false;
+    bool prev_continues = false;
     int line_no = 0;
     const char *p = source;
     while (*p || line_no == 0) {
@@ -765,9 +800,25 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
             }
             lead++;
         }
-        if (lead > 0 && line[0] == ' ' && (lead % 2) != 0) {
+        if (lead > 0 && line[0] == ' ' && (lead % 2) != 0 && !prev_continues) {
             diag_push(&v, line_no, 0, (int)lead, "Layout/IndentationWidth",
                       "indentation width is not a multiple of 2 spaces");
+        }
+        /* Record whether this line leaves an expression open (e.g. trailing
+         * comma in a multiline call/definition), so the next line's
+         * continuation indentation is not reported as a block indentation
+         * error. */
+        prev_continues = false;
+        for (size_t i = content_len; i > 0; i--) {
+            char ch = line[i - 1];
+            if (ch == ' ' || ch == '\t' || ch == '\r') continue;
+            if (ch == ',' || ch == '(' || ch == '[' || ch == '{' ||
+                ch == '+' || ch == '-' || ch == '*' || ch == '/' ||
+                ch == '=' || ch == '>' || ch == '<' || ch == '&' ||
+                ch == '|' || ch == '.') {
+                prev_continues = true;
+            }
+            break;
         }
         bool blank = true;
         for (size_t i = 0; i < content_len; i++) {
@@ -862,10 +913,6 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                 diag_push(&v, t->line, prev->end_col, gap, "Layout/SpaceBeforeComma",
                           "space before comma detected");
             }
-            if (t->kind == TK_PUNCT && strcmp(t->text, ":") == 0 && gap == 0) {
-                diag_push(&v, t->line, t->col, 1, "Layout/SpaceBeforeColon",
-                          "space missing before colon");
-            }
             if (prev->kind == TK_PUNCT && strcmp(prev->text, ":") == 0 && gap == 0) {
                 diag_push(&v, t->line, t->col, 1, "Layout/SpaceAfterColon",
                           "space missing after colon");
@@ -915,16 +962,22 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
             }
         }
         bool unary = token_is_unary(t, prev);
+        bool keyword_star = t->kind == TK_OP && strcmp(t->text, "*") == 0 &&
+            i + 1 < tl.count && tl.items[i + 1].kind == TK_PUNCT &&
+            (strcmp(tl.items[i + 1].text, ",") == 0 || strcmp(tl.items[i + 1].text, ")") == 0) &&
+            (prev == NULL || (prev->kind == TK_PUNCT &&
+             (strcmp(prev->text, ",") == 0 || strcmp(prev->text, "(") == 0)));
         if (t->kind == TK_PUNCT && strcmp(t->text, ",") == 0) {
             if (i + 1 < tl.count && tl.items[i + 1].line == t->line &&
                 tl.items[i + 1].kind != TK_COMMENT &&
+                tl.items[i + 1].kind != TK_NEWLINE &&
                 !(tl.items[i + 1].kind == TK_PUNCT && strcmp(tl.items[i + 1].text, ")") == 0) &&
                 tl.items[i + 1].col == t->end_col) {
                 diag_push(&v, t->line, t->col, 1, "Layout/SpaceAfterComma",
                           "space missing after comma");
             }
         }
-        if (t->kind == TK_OP && is_binary_op(t->text) && !unary &&
+        if (t->kind == TK_OP && is_binary_op(t->text) && !unary && !keyword_star &&
             strcmp(t->text, "|") != 0) {
             if (prev && prev->line == t->line && prev->end_col < t->col &&
                 prev->kind != TK_COMMENT) {
@@ -968,7 +1021,11 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                 Tok *b = &tl.items[i + 1];
                 bool operand_a = a->kind == TK_WORD || a->kind == TK_NUMBER || a->kind == TK_STRING;
                 bool operand_b = b->kind == TK_WORD || b->kind == TK_NUMBER || b->kind == TK_STRING;
+                bool left_standalone = !(i >= 2 && tl.items[i - 2].kind == TK_OP);
+                bool right_standalone = !(i + 2 < tl.count && tl.items[i + 2].kind == TK_OP &&
+                                          tl.items[i + 2].line == t->line);
                 if (a->line == t->line && b->line == t->line && operand_a && operand_b &&
+                    left_standalone && right_standalone &&
                     strcmp(a->text, b->text) == 0) {
                     diag_push(&v, t->line, t->col, (int)strlen(t->text),
                               "Lint/BinaryOperatorWithIdenticalOperands",
@@ -1024,25 +1081,13 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                 break;
             }
         } else if (strcmp(w, "self") == 0) {
-            if (i + 2 < tl.count && tl.items[i + 1].line == t->line &&
+            bool def_self = i > 0 && tl.items[i - 1].kind == TK_WORD &&
+                            strcmp(tl.items[i - 1].text, "def") == 0;
+            if (!def_self && i + 2 < tl.count && tl.items[i + 1].line == t->line &&
                 tl.items[i + 1].kind == TK_PUNCT && strcmp(tl.items[i + 1].text, ".") == 0 &&
                 tl.items[i + 2].line == t->line && tl.items[i + 2].kind == TK_WORD) {
                 diag_push(&v, t->line, t->col, 4, "Style/RedundantSelf",
                           "redundant self receiver");
-            }
-        }
-        if (strcmp(w, "if") == 0 || strcmp(w, "unless") == 0) {
-            int j = i + 1;
-            if (j < tl.count && tl.items[j].line == t->line &&
-                tl.items[j].kind == TK_PUNCT && strcmp(tl.items[j].text, "(") == 0) {
-                j++;
-            }
-            if (j < tl.count && tl.items[j].line == t->line &&
-                tl.items[j].kind == TK_OP && strcmp(tl.items[j].text, "!") == 0) {
-                char msg[96];
-                snprintf(msg, sizeof(msg), "use `%s` instead of `%s !`",
-                         strcmp(w, "if") == 0 ? "unless" : "if", w);
-                diag_push(&v, t->line, t->col, (int)strlen(w), "Style/NegatedIf", msg);
             }
         }
         if (strcmp(w, "if") == 0 || strcmp(w, "unless") == 0 ||
@@ -1061,11 +1106,19 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
         }
         if (i + 1 < tl.count && tl.items[i + 1].line == t->line &&
             tl.items[i + 1].kind == TK_OP && strcmp(tl.items[i + 1].text, "=") == 0) {
-            if (!is_snake_case_name(w)) {
+            bool member_or_typed = i > 0 &&
+                ((tl.items[i - 1].kind == TK_PUNCT &&
+                  (strcmp(tl.items[i - 1].text, ".") == 0 ||
+                   strcmp(tl.items[i - 1].text, "@") == 0 ||
+                   strcmp(tl.items[i - 1].text, ":") == 0 ||
+                   strcmp(tl.items[i - 1].text, "::") == 0)) ||
+                 (tl.items[i - 1].kind == TK_WORD &&
+                  strcmp(tl.items[i - 1].text, "alias") == 0));
+            if (!member_or_typed && !is_snake_case_name(w)) {
                 diag_push(&v, t->line, t->col, (int)strlen(w), "Naming/VariableName",
                           "local variable name should be snake_case");
             }
-            if (i + 2 < tl.count && tl.items[i + 2].line == t->line &&
+            if (!member_or_typed && i + 2 < tl.count && tl.items[i + 2].line == t->line &&
                 tl.items[i + 2].kind == TK_WORD && strcmp(tl.items[i + 2].text, w) == 0) {
                 bool end_of_stmt = true;
                 if (i + 3 < tl.count) {
@@ -1148,14 +1201,33 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                     MetricFrame *ad = active_def_frame(frames, frame_count);
                     if (ad && has_code) ad->code_lines++;
                     if ((top->kind == MB_IF || top->kind == MB_UNLESS) &&
-                        !top->has_branch && top->body_lines == 1) {
-                        char msg[128];
-                        snprintf(msg, sizeof(msg),
-                                 "favor modifier `%s` usage when having a single-line body",
+                        top->negated && !top->has_branch) {
+                        char msg[96];
+                        snprintf(msg, sizeof(msg), "use `%s` instead of `%s !`",
+                                 top->kind == MB_IF ? "unless" : "if",
                                  top->kind == MB_IF ? "if" : "unless");
                         diag_push(&v, top->line, top->col,
                                   top->name_len > 0 ? top->name_len : 2,
-                                  "Style/IfUnlessModifier", msg);
+                                  "Style/NegatedIf", msg);
+                    }
+                    if ((top->kind == MB_IF || top->kind == MB_UNLESS) &&
+                        !top->expression && !top->has_branch && top->body_lines == 1 &&
+                        top->body_line >= 0) {
+                        int cond_line = source_line_trimmed_chars(source, top->line);
+                        int body_len = source_line_trimmed_chars(source, top->body_line);
+                        int kw_len = top->kind == MB_IF ? 2 : 6;
+                        int sep_len = top->kind == MB_IF ? 4 : 8;
+                        int cond_len = cond_line > kw_len + 1 ? cond_line - kw_len - 1 : 0;
+                        int modifier_len = top->col + body_len + sep_len + cond_len;
+                        if (modifier_len <= 120) {
+                            char msg[128];
+                            snprintf(msg, sizeof(msg),
+                                     "favor modifier `%s` usage when having a single-line body",
+                                     top->kind == MB_IF ? "if" : "unless");
+                            diag_push(&v, top->line, top->col,
+                                      top->name_len > 0 ? top->name_len : 2,
+                                      "Style/IfUnlessModifier", msg);
+                        }
                     }
                     metric_free_frame(top);
                     frame_count--;
@@ -1166,7 +1238,13 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
         if (!has_code) continue;
         MetricFrame *ad = active_def_frame(frames, frame_count);
         if (ad) ad->code_lines++;
-        for (int fi = 0; fi < frame_count; fi++) frames[fi].body_lines++;
+        for (int fi = 0; fi < frame_count; fi++) {
+            frames[fi].body_lines++;
+            if ((frames[fi].kind == MB_IF || frames[fi].kind == MB_UNLESS) &&
+                frames[fi].body_lines == 1) {
+                frames[fi].body_line = tl.items[start].line;
+            }
+        }
         if (fw && frame_count > 0 && frames[frame_count - 1].kind == MB_IF &&
             (strcmp(fw, "else") == 0 || strcmp(fw, "elsif") == 0)) {
             frames[frame_count - 1].has_branch = true;
@@ -1341,6 +1419,9 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                 f.line = t->line;
                 f.col = t->col;
                 f.name_len = (int)strlen(w);
+                f.negated = condition_starts_negated(&tl, k);
+                f.expression = prev_expr;
+                f.body_line = -1;
                 push_metric_frame(&frames, &frame_count, &frame_cap, f);
             } else if (strcmp(w, "unless") == 0 && (first || prev_expr)) {
                 MetricFrame f;
@@ -1349,6 +1430,9 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                 f.line = t->line;
                 f.col = t->col;
                 f.name_len = (int)strlen(w);
+                f.negated = condition_starts_negated(&tl, k);
+                f.expression = prev_expr;
+                f.body_line = -1;
                 push_metric_frame(&frames, &frame_count, &frame_cap, f);
             } else if (strcmp(w, "case") == 0 && (first || prev_expr)) {
                 MetricFrame f;

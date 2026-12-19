@@ -1,22 +1,16 @@
 # Std::Web: Kemal/router.cr-style web framework for Tash.
-#
 #   require "std/web"
-#
 #   app = Std::Web::Application.new
 #   app.static("public")
-#
 #   app.get("/users/:id") do |ctx|
 #     ctx.json_value(...) # or ctx.html / ctx.text / ctx.redirect
 #   end
-#
 #   admin = app.scope("/admin")
 #   admin.use(MyAuthMiddleware.new())
 #   admin.get("/") do |ctx|
 #     ctx.html("dashboard")
 #   end
-#
 #   app.run(3004)
-#
 # Features: path patterns (:param and *wildcard), GET/HEAD auto-matching,
 # route specificity + 405 Allow headers, scoped routers, composable
 # middleware via Std::Web::Middleware, before/after hooks, pre-routing hooks,

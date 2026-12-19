@@ -1,5 +1,4 @@
 # Std::Http: runtime epoll HTTP/1.1 server with a Crystal-like context handler.
-#
 #   server = Std::Http::Server.new do |context|
 #     context.response.content_type = "text/plain"
 #     context.response.print "Hello world, got #{context.request.path}!"

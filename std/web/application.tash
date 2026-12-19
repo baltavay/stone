@@ -9,7 +9,7 @@ module Std::Web::Application
   error_handler : Proc(Std::Web::Context, String, Void)
   static_root : String
 
-  def initialize()
+  def initialize
     @router = Std::Web::Router.new("")
     @middlewares = []
     @before_routing_hooks = []

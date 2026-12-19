@@ -1,5 +1,4 @@
 # Middleware contract and pipeline execution.
-#
 # A middleware implements call(ctx, nxt). It may inspect/mutate ctx, wrap
 # nxt.call() for before/after behaviour, or return without calling nxt to
 # short-circuit the request.
@@ -32,7 +31,7 @@ end
 module Std::Web::Pipeline
   def self.run(middlewares : Array(Std::Web::Middleware), ctx : Std::Web::Context, handler : Proc(Std::Web::Context, Void))
     fn : Proc(Void) = proc do
-      if !ctx.halted
+      unless ctx.halted
         handler.call(ctx)
       end
     end
