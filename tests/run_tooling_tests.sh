@@ -583,6 +583,39 @@ else
     fail_test "lsp-nested-modules-and-directory-require: $(head -c 1600 "$TMP/lsp_nested.out")"
 fi
 
+mkdir -p "$TMP/qual/src/core"
+cat > "$TMP/qual/src/core/widget.tash" <<'EOF'
+module App::Widget
+  def self.name : String
+    "widget"
+  end
+end
+EOF
+cat > "$TMP/qual/src/core/factory.tash" <<'EOF'
+module App::Factory
+  def build : App::Widget
+    App::Widget.name
+  end
+end
+EOF
+QUAL_URI="file://$TMP/qual/src/core/factory.tash"
+WIDGET_URI="file://$TMP/qual/src/core/widget.tash"
+{
+    send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    send '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$QUAL_URI\",\"languageId\":\"tash\",\"version\":1,\"text\":\"module App::Factory\\n  def build : App::Widget\\n    App::Widget.name\\n  end\\nend\\n\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$QUAL_URI\"},\"position\":{\"line\":2,\"character\":9}}}"
+    send '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}'
+    send '{"jsonrpc":"2.0","method":"exit","params":{}}'
+} | timeout 10 "$ROOT/build/tash-lsp" >"$TMP/lsp_qual.out" 2>"$TMP/lsp_qual.err" || true
+LQUAL=$(cat "$TMP/lsp_qual.out")
+if [[ "$LQUAL" == *'"id":2,"result":{"uri":"'"$WIDGET_URI"'"'* ]] && \
+   [[ "$LQUAL" != *'"id":2,"result":{"uri":"'"$QUAL_URI"'"'* ]]; then
+    pass_test "lsp-qualified-type-definition"
+else
+    fail_test "lsp-qualified-type-definition: $(head -c 1600 "$TMP/lsp_qual.out")"
+fi
+
 if command -v tree-sitter >/dev/null 2>&1; then
     ts_ok=1
     for f in \

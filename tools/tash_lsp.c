@@ -1082,7 +1082,7 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
                 while (*q && (isalnum((unsigned char)*q) || *q == '_')) q++;
                 char *r = q;
                 while (*r == ' ' || *r == '\t') r++;
-                if (*r == '=' || *r == ':') {
+                if ((*r == '=' && r[1] != '=') || (*r == ':' && r[1] != ':')) {
                     name = s;
                     name_col = (long)(s - tmp);
                 }
