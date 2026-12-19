@@ -1,0 +1,104 @@
+# A single route: HTTP methods, compiled pattern segments, handler and
+# scoped middleware list.
+module Std::Web::Route
+  methods : Array(String)
+  any_method : Bool
+  allowed_header : String
+  pattern : String
+  segments : Array(String)
+  handler : Proc(Std::Web::Context, Void)
+  middlewares : Array(Std::Web::Middleware)
+  specificity : Int
+
+  def initialize(@methods : Array(String), @any_method : Bool, @pattern : String,
+                 @handler : Proc(Std::Web::Context, Void),
+                 @middlewares : Array(Std::Web::Middleware))
+    @segments = Std::Web::Params.split_path(@pattern)
+    if @any_method
+      @allowed_header = "*"
+      @methods = []
+    else
+      @allowed_header = ""
+      i = 0
+      while i < @methods.length
+        if @allowed_header != ""
+          @allowed_header = @allowed_header + ", "
+        end
+        @allowed_header = @allowed_header + @methods[i]
+        i = i + 1
+      end
+    end
+    static = 0
+    param = 0
+    i = 0
+    while i < @segments.length
+      seg = @segments[i]
+      if seg.starts_with("*")
+        # wildcard contributes no specificity
+      elsif seg.starts_with(":")
+        param = param + 1
+      else
+        static = static + 1
+      end
+      i = i + 1
+    end
+    @specificity = static * 100 + param * 10
+  end
+
+  def method_rank(m : String) : Int
+    if @any_method
+      return 1
+    end
+    i = 0
+    while i < @methods.length
+      if @methods[i] == m
+        return 2
+      end
+      i = i + 1
+    end
+    0
+  end
+
+  def allows(m : String) : Bool
+    method_rank(m) > 0
+  end
+
+  def match_path(segs : Array(String), params : Hash(String, String)) : Bool
+    i = 0
+    while i < @segments.length
+      p = @segments[i]
+      if p.starts_with("*")
+        name = p.substring(1, p.length - 1)
+        if name == ""
+          name = "wildcard"
+        end
+        rem = ""
+        j = i
+        while j < segs.length
+          if j > i
+            rem = rem + "/"
+          end
+          rem = rem + segs[j]
+          j = j + 1
+        end
+        params[name] = rem
+        return true
+      end
+      if i >= segs.length
+        return false
+      end
+      v = segs[i]
+      if p.starts_with(":")
+        name = p.substring(1, p.length - 1)
+        if v == ""
+          return false
+        end
+        params[name] = v
+      elsif p != v
+        return false
+      end
+      i = i + 1
+    end
+    i == segs.length
+  end
+end

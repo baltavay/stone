@@ -706,6 +706,19 @@ void *tash_app_root(void) {
     return tash_str_new(g_app_public_root, (int64_t)strlen(g_app_public_root));
 }
 
+/* Current web framework application installed by Std::Web::Application#run.
+ * The HTTP server handler block cannot capture locals, so the framework
+ * dispatches through this process-wide pointer. */
+static void *g_web_application = NULL;
+
+void tash_web_set_application(void *app) {
+    g_web_application = app;
+}
+
+void *tash_web_application(void) {
+    return g_web_application;
+}
+
 /* In-process full-page cache for anonymous GET pages. Entries hold GC string
  * pointers; the static cache array keeps them reachable. */
 #define TASH_CACHE_MAX 256

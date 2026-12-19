@@ -1253,6 +1253,8 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_app_configure", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
     { "tash_app_db", TYG_I64, 0, { 0 } },
     { "tash_app_root", TYG_PTR, 0, { 0 } },
+    { "tash_web_set_application", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_web_application", TYG_PTR, 0, { 0 } },
     { "tash_cache_get", TYG_PTR, 1, { TYG_PTR } },
     { "tash_cache_set", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
     { "tash_cache_clear", TYG_VOID, 0, { 0 } },
@@ -1378,6 +1380,8 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::App.configure", "tash_app_configure", "Void", 2, { "Int", "String" } },
     { "Std::App.db", "tash_app_db", "Int", 0, { 0 } },
     { "Std::App.root", "tash_app_root", "String", 0, { 0 } },
+    { "Std::Web.set_application", "tash_web_set_application", "Void", 1, { "Std::Web::Application" } },
+    { "Std::Web.application", "tash_web_application", "Std::Web::Application", 0, { 0 } },
     { "Std::Cache.get", "tash_cache_get", "String", 1, { "String" } },
     { "Std::Cache.set", "tash_cache_set", "Void", 2, { "String", "String" } },
     { "Std::Cache.clear", "tash_cache_clear", "Void", 0, { 0 } },
@@ -3811,15 +3815,15 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
                 Type ptype;
                 if (proc_block_for_decl(ctx, e, me->decl, &ptype, &pv)) {
                     FuncSpec *spec = ensure_method_spec(ctx, ctx->module, me);
-                    int n = spec->param_count;
-                    tyg_val *vals = xcalloc((size_t)(n > 0 ? n : 1), sizeof(tyg_val));
+                    int total = spec->param_count + 1;
+                    tyg_val *vals = xcalloc((size_t)(total > 0 ? total : 1), sizeof(tyg_val));
                     vals[0] = current_self_ptr(ctx, e->line);
                     for (int i = 0; i < argc; i++) {
                         CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
                         vals[i + 1] = v.val;
                     }
                     vals[argc + 1] = pv.val;
-                    CVal r = call_spec(ctx, spec, vals, n);
+                    CVal r = call_spec(ctx, spec, vals, total);
                     free(vals);
                     return r;
                 }
@@ -3906,6 +3910,22 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
     MethodEntry *me = find_resolved_method(m, name);
     if (!me) fatal_line(e->line, "module '%s' has no method '%s'", m->name, name);
     if (me->decl->forall_count > 0) fatal_line(e->line, "generic methods with blocks are not supported");
+    CVal pv;
+    Type ptype;
+    if (proc_block_for_decl(ctx, e, me->decl, &ptype, &pv)) {
+        FuncSpec *spec = ensure_method_spec(ctx, m, me);
+        int total = spec->param_count + 1;
+        tyg_val *vals = xcalloc((size_t)(total > 0 ? total : 1), sizeof(tyg_val));
+        vals[0] = base.val;
+        for (int i = 0; i < argc; i++) {
+            CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
+            vals[i + 1] = v.val;
+        }
+        vals[argc + 1] = pv.val;
+        CVal r = call_spec(ctx, spec, vals, total);
+        free(vals);
+        return r;
+    }
     FuncSpec *spec = ensure_block_method_spec(ctx, m, me, block, false);
     tyg_val prefix[1] = { base.val };
     return invoke_block_spec(ctx, spec, prefix, 1, args, argc, block, e->line);

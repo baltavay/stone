@@ -1,0 +1,154 @@
+require "std/http"
+# Web application: route table, global middleware, pre-routing hooks, static
+# files, 404/405/500 handling, and the blocking HTTP server runner.
+module Std::Web::Application
+  router : Std::Web::Router
+  middlewares : Array(Std::Web::Middleware)
+  before_routing_hooks : Array(Proc(Std::Web::Context, Void))
+  not_found_handler : Proc(Std::Web::Context, Void)
+  error_handler : Proc(Std::Web::Context, String, Void)
+  static_root : String
+
+  def initialize()
+    @router = Std::Web::Router.new("")
+    @middlewares = []
+    @before_routing_hooks = []
+    @static_root = ""
+    nf : Proc(Std::Web::Context, Void) = proc do |ctx|
+      ctx.response.status = 404
+      ctx.text("Not Found")
+    end
+    @not_found_handler = nf
+    eh : Proc(Std::Web::Context, String, Void) = proc do |ctx, message|
+      ctx.response.status = 500
+      ctx.text("Internal Server Error")
+    end
+    @error_handler = eh
+  end
+
+  def use(middleware : Std::Web::Middleware)
+    @middlewares.push(middleware)
+  end
+
+  def before(handler : Proc(Std::Web::Context, Void))
+    use(Std::Web::CallbackMiddleware.new(handler, false))
+  end
+
+  def after(handler : Proc(Std::Web::Context, Void))
+    use(Std::Web::CallbackMiddleware.new(handler, true))
+  end
+
+  def before_routing(handler : Proc(Std::Web::Context, Void))
+    @before_routing_hooks.push(handler)
+  end
+
+  def not_found(handler : Proc(Std::Web::Context, Void))
+    @not_found_handler = handler
+  end
+
+  def error(handler : Proc(Std::Web::Context, String, Void))
+    @error_handler = handler
+  end
+
+  def static(root : String)
+    @static_root = root
+  end
+
+  def scope(prefix : String) : Std::Web::Router
+    @router.scope(prefix)
+  end
+
+  def get(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.get(pattern, handler)
+  end
+
+  def head(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.head(pattern, handler)
+  end
+
+  def post(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.post(pattern, handler)
+  end
+
+  def put(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.put(pattern, handler)
+  end
+
+  def patch(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.patch(pattern, handler)
+  end
+
+  def delete(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.delete(pattern, handler)
+  end
+
+  def options(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.options(pattern, handler)
+  end
+
+  def any(pattern : String, handler : Proc(Std::Web::Context, Void))
+    @router.any(pattern, handler)
+  end
+
+  def handle(http : Std::Http::Context)
+    if @static_root != ""
+      if Std::Http.serve_static(http, @static_root, http.request.path)
+        return
+      end
+    end
+    ctx = Std::Web::Context.new(http)
+    begin
+      dispatch(ctx)
+    rescue => e
+      @error_handler.call(ctx, e)
+    end
+  end
+
+  def dispatch(ctx : Std::Web::Context)
+    i = 0
+    while i < @before_routing_hooks.length
+      if ctx.halted
+        return
+      end
+      @before_routing_hooks[i].call(ctx)
+      i = i + 1
+    end
+    if ctx.halted
+      return
+    end
+    idx = @router.resolve(ctx)
+    if idx < 0
+      if ctx.path_matched
+        ctx.response.status = 405
+        ctx.text("Method Not Allowed")
+        if ctx.allowed_methods != ""
+          ctx.header("Allow", ctx.allowed_methods)
+        end
+      else
+        @not_found_handler.call(ctx)
+      end
+      return
+    end
+    route = @router.routes[idx]
+    mws : Array(Std::Web::Middleware) = []
+    @middlewares.each do |m|
+      mws.push(m)
+    end
+    route.middlewares.each do |m|
+      mws.push(m)
+    end
+    Std::Web::Pipeline.run(mws, ctx, route.handler)
+  end
+
+  # Blocking server runner. Returns the bound address if the server stops.
+  def run(port : Int) : String
+    Std::Web.set_application(self)
+    server = Std::Http::Server.new do |context|
+      Std::Web.application().handle(context)
+    end
+    address = server.bind_tcp(port)
+    puts "Listening on http://#{address}"
+    server.listen
+    address
+  end
+end

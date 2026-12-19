@@ -90,6 +90,23 @@ It also includes runtime-backed modules for real programs:
 - `Std::Http` — epoll HTTP/1.1 server with keep-alive, worker threads, request headers
   (`referer`, `user_agent`, `remote_addr`), security headers, and a Crystal-style
   `HTTP::Server.new do |context| ... end` handler API
+- `Std::Web` — Kemal-style web framework on top of `Std::Http`: route table (`:param`
+  and `*wildcard` matching, specificity, 405 `Allow`), scoped routers, middleware
+  pipeline (`Std::Web::Middleware`), before/after/pre-routing hooks, request context
+  (params/query/form/cookies/attributes, response helpers, cookies, redirects, halts),
+  static files, custom 404/500 handlers, and `Application#run(port)`
+
+```tash
+require "std/web"
+
+app = Std::Web::Application.new
+app.get("/users/:id") do |ctx|
+  ctx.text("user " + ctx.path_param("id"))
+end
+app.run(3004)
+```
+
+Low-level `Std::Http`:
 
 ```tash
 require "std/http"

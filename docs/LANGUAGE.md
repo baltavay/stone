@@ -294,6 +294,7 @@ Available modules:
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`) and `response` (`status`, `content_type`, `body`, `headers`, `print`) |
+| `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; `Context` params/query/form/cookies/attributes + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
 Built-in `String` methods are available on any string value:
 `length`/`size`, `byte_at(i)`, `substring(start, len)`, `contains(s)`, `starts_with(s)`,
@@ -390,6 +391,63 @@ server.listen
   enclosing scope yet and may reference top-level functions/modules. Use
   `Std::App.configure(db, root)` / `Std::App.db()` / `Std::App.root()` to pass shared
   configuration into handlers without closures.
+
+### Web framework (`std/web`)
+
+`Std::Web` is a small Kemal/router.cr-style framework layered on `Std::Http`:
+
+```tash
+require "std/web"
+
+module Auth
+  include Std::Web::Middleware
+  def call(ctx : Std::Web::Context, nxt : Proc(Void))
+    if ctx.cookie("sid") == ""
+      ctx.redirect("/sign_in")
+      return
+    end
+    nxt.call()
+  end
+end
+
+app = Std::Web::Application.new
+app.static("public")
+app.use(LoggerMiddleware.new())
+
+app.get("/users/:id") do |ctx|
+  ctx.json_string("{\"id\":\"" + ctx.path_param("id") + "\"}")
+end
+
+admin = app.scope("/admin")
+admin.use(Auth.new())
+admin.get("/") do |ctx|
+  ctx.html("dashboard")
+end
+
+app.not_found do |ctx|
+  ctx.response.status = 404
+  ctx.html("Not Found")
+end
+
+app.run(3004)
+```
+
+- `Std::Web::Router` stores `Route` objects with methods, patterns (`:param`, `*wildcard`),
+  handlers (`Proc(Std::Web::Context, Void)`) and route-scoped middleware. Matching chooses the
+  most specific path (static > param > wildcard), prefers exact methods over `any`, matches
+  `HEAD` on `get` routes, and returns 405 with `Allow` when a path exists for another method.
+- `scope(prefix)` returns a router sharing the route table with an added prefix and a snapshot
+  of its middleware stack. `use(middleware)`, `before(handler)` and `after(handler)` compose a
+  `Std::Web::Middleware` pipeline; middleware may call `nxt.call()` or short-circuit.
+- `Application` owns the root router, global middleware, `before_routing` hooks (run before
+  matching for auth/method override/locale), `static(root)`, custom `not_found`/`error`
+  handlers, and `run(port)`. `Context` provides `path_param`/`query_param`/`form_param`/`param`,
+  `cookie`, `attr`/`set_attr`, `set_effective_method`, `text`/`html`/`json_string`/`json_value`,
+  `redirect`, `set_cookie`/`clear_cookie`, `header`, `halt`/`stop`, and route metadata.
+- Application dispatch state reaches the HTTP handler through a runtime pointer
+  (`Std::Web.set_application`/`Std::Web.application` internals) because
+  `Std::Http::Server.new` blocks cannot capture locals. The route table is read-only after setup
+  and safe across HTTP worker threads.
 
 ### Web/string helper intrinsics
 

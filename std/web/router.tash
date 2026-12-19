@@ -1,0 +1,137 @@
+# Declarative route table with scopes and route-level middleware.
+module Std::Web::Router
+  routes : Array(Std::Web::Route)
+  prefix : String
+  middlewares : Array(Std::Web::Middleware)
+
+  def initialize(prefix : String = "")
+    @routes = []
+    @prefix = prefix
+    @middlewares = []
+  end
+
+  def self.copy_middlewares(src : Array(Std::Web::Middleware)) : Array(Std::Web::Middleware)
+    out : Array(Std::Web::Middleware) = []
+    src.each do |m|
+      out.push(m)
+    end
+    out
+  end
+
+  # Return a router sharing this route table with an added path prefix and a
+  # snapshot of the current middleware stack.
+  def scope(prefix : String) : Std::Web::Router
+    child = Std::Web::Router.new(Std::Web::Params.join_path(@prefix, prefix))
+    child.routes = @routes
+    child.middlewares = Std::Web::Router.copy_middlewares(@middlewares)
+    child
+  end
+
+  def use(middleware : Std::Web::Middleware)
+    @middlewares.push(middleware)
+  end
+
+  def before(handler : Proc(Std::Web::Context, Void))
+    use(Std::Web::CallbackMiddleware.new(handler, false))
+  end
+
+  def after(handler : Proc(Std::Web::Context, Void))
+    use(Std::Web::CallbackMiddleware.new(handler, true))
+  end
+
+  def add(methods : String, pattern : String, handler : Proc(Std::Web::Context, Void))
+    any_method = methods == "*"
+    names : Array(String) = []
+    if !any_method
+      words = Std::Web::Params.split_words(methods)
+      i = 0
+      while i < words.length
+        names.push(Std::Web::Params.normalize_method(words[i]))
+        i = i + 1
+      end
+    end
+    full = Std::Web::Params.join_path(@prefix, pattern)
+    route = Std::Web::Route.new(names, any_method, full, handler, Std::Web::Router.copy_middlewares(@middlewares))
+    @routes.push(route)
+  end
+
+  def get(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("GET HEAD", pattern, handler)
+  end
+
+  def head(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("HEAD", pattern, handler)
+  end
+
+  def post(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("POST", pattern, handler)
+  end
+
+  def put(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("PUT", pattern, handler)
+  end
+
+  def patch(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("PATCH", pattern, handler)
+  end
+
+  def delete(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("DELETE", pattern, handler)
+  end
+
+  def options(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("OPTIONS", pattern, handler)
+  end
+
+  def any(pattern : String, handler : Proc(Std::Web::Context, Void))
+    add("*", pattern, handler)
+  end
+
+  # Resolve the best matching route index for ctx. Writes matched path
+  # parameters and method-mismatch metadata into ctx (request-scoped), never
+  # into the shared router, so concurrent worker threads are safe.
+  def resolve(ctx : Std::Web::Context) : Int
+    segs = Std::Web::Params.split_path(ctx.path)
+    best = -1
+    best_score = -1
+    best_rank = -1
+    best_params = Std::Web::Params.empty_hash()
+    path_matched = false
+    allowed = ""
+    i = 0
+    while i < @routes.length
+      route = @routes[i]
+      tmp = Std::Web::Params.empty_hash()
+      if route.match_path(segs, tmp)
+        path_matched = true
+        rank = route.method_rank(ctx.effective_method)
+        if rank > 0
+          score = route.specificity
+          if score > best_score || (score == best_score && rank > best_rank)
+            best = i
+            best_score = score
+            best_rank = rank
+            best_params = tmp
+          end
+        else
+          if route.allowed_header != "*"
+            if allowed != ""
+              allowed = allowed + ", "
+            end
+            allowed = allowed + route.allowed_header
+          end
+        end
+      end
+      i = i + 1
+    end
+    ctx.path_matched = path_matched
+    if path_matched && best < 0
+      ctx.allowed_methods = allowed
+    end
+    if best >= 0
+      ctx.path_params = best_params
+      ctx.matched_pattern = @routes[best].pattern
+    end
+    best
+  end
+end

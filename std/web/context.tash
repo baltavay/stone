@@ -1,0 +1,177 @@
+require "std/http"
+# Per-request framework context: wraps Std::Http::Context with parsed params,
+# cookies, request attributes, response helpers and halt state.
+module Std::Web::Context
+  http : Std::Http::Context
+  request : Std::Http::Request
+  response : Std::Http::Response
+  method : String
+  effective_method : String
+  path : String
+  query : String
+  body : String
+  content_type : String
+  locale : String
+  referer : String
+  user_agent : String
+  remote_addr : String
+  path_params : Hash(String, String)
+  query_params : Hash(String, String)
+  form_params : Hash(String, String)
+  cookies : Hash(String, String)
+  attributes : Hash(String, String)
+  halted : Bool
+  path_matched : Bool
+  allowed_methods : String
+  matched_pattern : String
+
+  def initialize(@http : Std::Http::Context)
+    @request = @http.request
+    @response = @http.response
+    @method = Std::Web::Params.normalize_method(@request.method)
+    @effective_method = @method
+    @path = Std::Url.decode(@request.path)
+    @query = @request.query
+    @body = @request.body
+    @content_type = @request.content_type
+    @locale = @request.locale
+    @referer = @request.referer
+    @user_agent = @request.user_agent
+    @remote_addr = @request.remote_addr
+    @path_params = Std::Web::Params.empty_hash()
+    @query_params = Std::Web::Params.parse_query(@query)
+    @form_params = Std::Web::Params.empty_hash()
+    ct = @content_type.downcase()
+    if ct.starts_with("application/x-www-form-urlencoded")
+      @form_params = Std::Web::Params.parse_query(@body)
+    end
+    @cookies = Std::Web::Params.parse_cookies(@request.cookies)
+    @attributes = Std::Web::Params.empty_hash()
+    @halted = false
+    @path_matched = false
+    @allowed_methods = ""
+    @matched_pattern = ""
+  end
+
+  def set_effective_method(m : String)
+    @effective_method = Std::Web::Params.normalize_method(m)
+  end
+
+  def path_param(name : String) : String
+    if @path_params.has?(name)
+      return @path_params[name]
+    end
+    ""
+  end
+
+  def query_param(name : String) : String
+    if @query_params.has?(name)
+      return @query_params[name]
+    end
+    ""
+  end
+
+  def form_param(name : String) : String
+    if @form_params.has?(name)
+      return @form_params[name]
+    end
+    ""
+  end
+
+  def param(name : String) : String
+    if @path_params.has?(name)
+      return @path_params[name]
+    end
+    if @query_params.has?(name)
+      return @query_params[name]
+    end
+    if @form_params.has?(name)
+      return @form_params[name]
+    end
+    ""
+  end
+
+  def has_param(name : String) : Bool
+    @path_params.has?(name) || @query_params.has?(name) || @form_params.has?(name)
+  end
+
+  def id() : Int
+    path_param("id").to_i
+  end
+
+  def cookie(name : String) : String
+    if @cookies.has?(name)
+      return @cookies[name]
+    end
+    ""
+  end
+
+  def attr(name : String) : String
+    if @attributes.has?(name)
+      return @attributes[name]
+    end
+    ""
+  end
+
+  def attr_int(name : String) : Int
+    attr(name).to_i
+  end
+
+  def set_attr(name : String, value : String)
+    @attributes[name] = value
+  end
+
+  def set_status(code : Int)
+    @response.status = code
+  end
+
+  def header(name : String, value : String)
+    @response.headers = @response.headers + name + ": " + value + "\r\n"
+  end
+
+  def text(body : String)
+    @response.content_type = "text/plain; charset=utf-8"
+    @response.body = body
+  end
+
+  def html(body : String)
+    @response.content_type = "text/html; charset=utf-8"
+    @response.body = body
+  end
+
+  def json_string(body : String)
+    @response.content_type = "application/json; charset=utf-8"
+    @response.body = body
+  end
+
+  def json_value(value : Int)
+    @response.content_type = "application/json; charset=utf-8"
+    @response.body = Std::Json.stringify(value)
+  end
+
+  def redirect(location : String, code : Int = 303)
+    @response.status = code
+    @response.content_type = "text/html; charset=utf-8"
+    @response.body = ""
+    header("Location", location)
+  end
+
+  def set_cookie(name : String, value : String, path : String = "/")
+    header("Set-Cookie", name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=Lax")
+  end
+
+  def clear_cookie(name : String, path : String = "/")
+    header("Set-Cookie", name + "=; Path=" + path + "; HttpOnly; SameSite=Lax; Max-Age=0")
+  end
+
+  def halt(code : Int, body : String)
+    @response.status = code
+    @response.content_type = "text/plain; charset=utf-8"
+    @response.body = body
+    @halted = true
+  end
+
+  def stop()
+    @halted = true
+  end
+end

@@ -35,6 +35,7 @@ test: all
 	bash tests/run_std_tests.sh
 	bash tests/run_extended_std_tests.sh
 	bash tests/run_tooling_tests.sh
+	bash tests/run_web_tests.sh
 
 clean:
 	rm -rf build

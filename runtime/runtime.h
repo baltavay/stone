@@ -139,6 +139,8 @@ void *tash_cache_get(void *key);
 void tash_cache_set(void *key, void *value);
 void tash_cache_clear(void);
 void *tash_app_root(void);
+void tash_web_set_application(void *app);
+void *tash_web_application(void);
 int8_t tash_bcrypt_verify(void *password, void *hash);
 void *tash_session_create(int64_t user_id, int64_t ttl_seconds);
 int64_t tash_session_user(void *token);
