@@ -17,7 +17,7 @@
   "if" "elsif" "else" "unless" "while" "until" "loop" "for" "in"
   "begin" "do" "case" "when" "return" "continue" "next"
   "self" "true" "false" "try" "forall" "where" "includes"
-  "rescue" "ensure" "raise" "private" "public" "protected"
+  "rescue" "ensure" "raise" "private" "public" "protected" "abstract"
 ] @keyword
 
 (break_stmt) @keyword

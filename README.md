@@ -27,6 +27,12 @@ slices, assignment, methods (`length`/`push`/`pop`/`has?`/`delete`/`clear`), and
 blocks; first-class `Proc(Arg..., Ret)` closures (`proc do |x| ... end`, `.call`, captured
 locals/`self` with persistent mutation), auto block-to-Proc conversion/forwarding.
 
+Module traits: `abstract def` contracts inside modules, `include Trait` conformance,
+generic traits (`Show(Int)`), default trait methods with signature-checked overrides,
+trait-typed values (`x : Named`, `Array(Named)`) with whole-program type-id dispatch,
+`is_a?`, trait `case` narrowing, and trait values in fields, collections, options,
+procs, generic modules, and `where T includes` constraints.
+
 Modules and arguments: generic functions/methods and generic modules (`module Box(T)`),
 field defaults, reopening/partial declarations, method visibility
 (`private`/`protected`/`public`), optional and keyword-only parameters with defaults, and

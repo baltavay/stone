@@ -264,6 +264,7 @@ typedef struct DefDecl {
     char *return_type; /* NULL means Void */
     StmtList body;
     bool is_type_method;
+    bool is_abstract;
     int visibility; /* 0 public, 1 private, 2 protected */
     char **forall;
     int forall_count;
@@ -309,11 +310,13 @@ typedef struct ModuleDecl {
     struct MethodEntry *resolved_type_methods;
     int resolved_type_method_count;
     int struct_size;
+    int type_id;
 } ModuleDecl;
 
 typedef struct MethodEntry {
     char *name;
     DefDecl *decl;
+    ModuleDecl *owner;
 } MethodEntry;
 
 typedef struct AliasDecl {

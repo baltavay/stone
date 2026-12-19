@@ -326,6 +326,30 @@ void *tash_union_new(int32_t tag, void *obj) {
     return box;
 }
 
+typedef struct TashTraitBox {
+    void *data;
+    int64_t type_id;
+} TashTraitBox;
+
+void *tash_trait_new(void *data, int64_t type_id) {
+    TashTraitBox *box = (TashTraitBox *)GC_MALLOC(sizeof(TashTraitBox));
+    if (box == NULL) {
+        fputs("tash: out of memory\n", stderr);
+        abort();
+    }
+    box->data = data;
+    box->type_id = type_id;
+    return box;
+}
+
+void *tash_trait_data(void *box) {
+    return ((TashTraitBox *)box)->data;
+}
+
+int64_t tash_trait_type(void *box) {
+    return ((TashTraitBox *)box)->type_id;
+}
+
 void *tash_result_new(int32_t tag, int64_t payload) {
     TashResultBox *box = (TashResultBox *)GC_MALLOC(sizeof(TashResultBox));
     if (box == NULL) {

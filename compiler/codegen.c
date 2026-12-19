@@ -25,7 +25,8 @@ typedef enum TypeKind {
     TY_ARRAY,
     TY_HASH,
     TY_SLICE,
-    TY_PROC
+    TY_PROC,
+    TY_TRAIT
 } TypeKind;
 
 typedef struct Type {
@@ -53,6 +54,7 @@ static Type ty_float64(void) { Type t = { TY_FLOAT64, "Float64" }; return t; }
 static Type ty_bool(void) { Type t = { TY_BOOL, "Bool" }; return t; }
 static Type ty_string(void) { Type t = { TY_STRING, "String" }; return t; }
 static Type ty_module(const char *name) { Type t = { TY_MODULE, name }; return t; }
+static Type ty_trait(const char *name) { Type t = { TY_TRAIT, name }; return t; }
 static Type ty_union(const char *name) { Type t = { TY_UNION, name }; return t; }
 static Type ty_result(Type ok, Type err) {
     Type t;
@@ -140,6 +142,7 @@ static void type_render(Type t, StrBuf *sb) {
         case TY_BOOL: sb_puts(sb, "Bool"); break;
         case TY_STRING: sb_puts(sb, "String"); break;
         case TY_MODULE: sb_puts(sb, t.name); break;
+        case TY_TRAIT: sb_puts(sb, t.name); break;
         case TY_UNION: sb_puts(sb, t.name); break;
         case TY_RESULT:
             sb_puts(sb, "Result(");
@@ -312,6 +315,7 @@ static int scalar_for_type(Type t) {
         case TY_BOOL: return TYG_I8;
         case TY_STRING:
         case TY_MODULE:
+        case TY_TRAIT:
         case TY_UNION:
         case TY_RESULT:
         case TY_OPTION:
@@ -432,6 +436,14 @@ static int split_type_args(const char *inside, char ***out_args) {
 static ModuleDecl *instantiate_generic_module(Compiler *c, ModuleDecl *tmpl,
                                               char **type_args, int type_arg_count, int line);
 static void resolve_module(Compiler *c, ModuleDecl *m);
+
+static bool module_is_trait(const ModuleDecl *m) {
+    for (int i = 0; i < m->method_count; i++) {
+        if (m->methods[i]->is_abstract) return true;
+    }
+    return false;
+}
+
 static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst, int line, int depth) {
     bool found = false;
     Type st = subst_lookup(subst, name, &found);
@@ -525,12 +537,12 @@ static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst
                     canonical[i] = xstrdup(type_str(at));
                 }
                 ModuleDecl *inst = instantiate_generic_module(c, tmpl, canonical, count, line);
-                return ty_module(inst->name);
+                return module_is_trait(inst) ? ty_trait(inst->name) : ty_module(inst->name);
             }
         }
     }
     ModuleDecl *m = find_module_scoped(c->prog, c->scope, name);
-    if (m != NULL) return ty_module(m->name);
+    if (m != NULL) return module_is_trait(m) ? ty_trait(m->name) : ty_module(m->name);
     fatal_line(line, "unknown type '%s'", name);
 }
 
@@ -538,11 +550,43 @@ static Type resolve_type(Compiler *c, const char *name, const Subst *subst, int 
     return resolve_type_depth(c, name, subst, line, 0);
 }
 
+static ModuleDecl *find_module_spec(Compiler *c, const char *scope, const char *name, int line) {
+    size_t n = strlen(name);
+    if (n > 0 && name[n - 1] == ')') {
+        const char *open = strchr(name, '(');
+        if (open != NULL) {
+            char *base = xstrndup(name, (size_t)(open - name));
+            ModuleDecl *tmpl = find_module_scoped(c->prog, scope, base);
+            free(base);
+            if (tmpl != NULL && tmpl->type_param_count > 0) {
+                char *inner = xstrndup(open + 1, n - (size_t)(open - name) - 2);
+                char **raw = NULL;
+                int count = split_type_args(inner, &raw);
+                free(inner);
+                if (count != tmpl->type_param_count) {
+                    fatal_line(line, "module '%s' expects %d type argument(s), got %d",
+                               tmpl->name, tmpl->type_param_count, count);
+                }
+                char **canonical = xcalloc((size_t)count, sizeof(char *));
+                const char *saved_scope = c->scope;
+                c->scope = scope;
+                for (int i = 0; i < count; i++) {
+                    Type at = resolve_type_depth(c, raw[i], NULL, line, 0);
+                    canonical[i] = xstrdup(type_str(at));
+                }
+                c->scope = saved_scope;
+                return instantiate_generic_module(c, tmpl, canonical, count, line);
+            }
+        }
+    }
+    return find_module_scoped(c->prog, scope, name);
+}
+
 static bool module_includes(Compiler *c, ModuleDecl *m, const char *mixin, int depth) {
     if (depth > 64) fatal("include cycle involving '%s'", m->name);
     if (strcmp(m->name, mixin) == 0) return true;
     for (int i = 0; i < m->include_count; i++) {
-        ModuleDecl *inc = find_module_scoped(c->prog, m->name, m->includes[i]);
+        ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
         if (!inc) continue;
         if (strcmp(inc->name, mixin) == 0) return true;
         if (module_includes(c, inc, mixin, depth + 1)) return true;
@@ -749,6 +793,69 @@ static void resolved_add(ModuleDecl *m, MethodEntry **entries, int *count, int *
     (*entries)[(*count)++] = e;
 }
 
+static Type resolve_owner_type(Compiler *c, ModuleDecl *owner, const char *type_name, int line) {
+    const char *saved_scope = c->scope;
+    c->scope = owner != NULL ? owner->name : NULL;
+    Type t = type_name != NULL ? resolve_type(c, type_name, NULL, line) : ty_void();
+    c->scope = saved_scope;
+    return t;
+}
+
+static bool defs_match_signature(Compiler *c, ModuleDecl *expected_owner, DefDecl *expected,
+                                 ModuleDecl *actual_owner, DefDecl *actual) {
+    if (expected == actual) return true;
+    if (expected->is_type_method != actual->is_type_method) return false;
+    if (expected->forall_count != 0 || actual->forall_count != 0) return false;
+    if (expected->param_count != actual->param_count) return false;
+    for (int i = 0; i < expected->param_count; i++) {
+        Param *pa = &expected->params[i];
+        Param *pb = &actual->params[i];
+        if (strcmp(pa->name, pb->name) != 0) return false;
+        if (pa->keyword != pb->keyword || pa->optional != pb->optional || pa->ivar != pb->ivar) return false;
+        Type at = resolve_owner_type(c, expected_owner, pa->type_name, expected->line);
+        Type bt = resolve_owner_type(c, actual_owner, pb->type_name, actual->line);
+        if (!type_eq(at, bt)) return false;
+    }
+    Type ar = resolve_owner_type(c, expected_owner, expected->return_type, expected->line);
+    Type br = resolve_owner_type(c, actual_owner, actual->return_type, actual->line);
+    return type_eq(ar, br);
+}
+
+static void validate_module_traits(Compiler *c, ModuleDecl *m) {
+    if (module_is_trait(m)) return;
+    int total = c->prog->module_count;
+    for (int i = 0; i < total; i++) {
+        ModuleDecl *t = c->prog->modules[i];
+        if (!module_is_trait(t)) continue;
+        if (t->type_param_count > 0 && (t->type_args == NULL || t->type_arg_count == 0)) continue;
+        if (!module_includes(c, m, t->name, 0)) continue;
+        resolve_module(c, t);
+        for (int j = 0; j < t->resolved_method_count; j++) {
+            MethodEntry *te = &t->resolved_methods[j];
+            if (te->decl->is_type_method || te->decl->visibility != 0) continue;
+            MethodEntry *impl = resolved_find(m->resolved_methods, m->resolved_method_count, te->name);
+            if (te->decl->is_abstract) {
+                if (!impl || impl->decl->is_abstract) {
+                    fatal_line(m->line, "trait method '%s#%s' must be implemented by '%s'",
+                               t->name, te->name, m->name);
+                }
+            } else if (!impl || impl->decl->is_abstract) {
+                fatal_line(m->line, "trait method '%s#%s' is missing in '%s'", t->name, te->name, m->name);
+            }
+            if (impl->decl->visibility != 0) {
+                fatal_line(impl->decl->line, "method '%s#%s' implementing trait '%s' must be public",
+                           m->name, te->name, t->name);
+            }
+            if (!defs_match_signature(c, te->owner != NULL ? te->owner : t, te->decl,
+                                      m, impl->decl)) {
+                fatal_line(impl->decl->line,
+                           "method '%s#%s' does not match trait method '%s#%s' signature",
+                           m->name, te->name, t->name, te->name);
+            }
+        }
+    }
+}
+
 static void resolve_module(Compiler *c, ModuleDecl *m) {
     if (m->resolve_state == 3) return;
     if (m->resolve_state == 2) fatal_line(m->line, "module include/extend cycle involving '%s'", m->name);
@@ -757,11 +864,26 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         return;
     }
     m->resolve_state = 2;
+    bool is_trait = module_is_trait(m);
+    if (is_trait) {
+        if (m->field_count > 0) {
+            fatal_line(m->line, "trait module '%s' cannot declare fields", m->name);
+        }
+        for (int i = 0; i < m->method_count; i++) {
+            DefDecl *d = m->methods[i];
+            if (d->forall_count > 0) {
+                fatal_line(d->line, "generic methods in trait modules are not supported");
+            }
+            if (d->is_abstract && d->visibility != 0) {
+                fatal_line(d->line, "abstract trait method '%s#%s' must be public", m->name, d->name);
+            }
+        }
+    }
     const char *saved_scope = c->scope;
     c->scope = m->name;
 
     for (int i = 0; i < m->include_count; i++) {
-        ModuleDecl *inc = find_module_scoped(c->prog, m->name, m->includes[i]);
+        ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
         if (!inc) fatal_line(m->line, "module '%s' includes unknown module '%s'", m->name, m->includes[i]);
         resolve_module(c, inc);
         if (inc->field_count > 0) {
@@ -769,7 +891,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         }
     }
     for (int i = 0; i < m->extend_count; i++) {
-        ModuleDecl *ext = find_module_scoped(c->prog, m->name, m->extends[i]);
+        ModuleDecl *ext = find_module_spec(c, m->name, m->extends[i], m->line);
         if (!ext) fatal_line(m->line, "module '%s' extends unknown module '%s'", m->name, m->extends[i]);
         resolve_module(c, ext);
     }
@@ -781,20 +903,27 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         if (resolved_find(m->resolved_methods, m->resolved_method_count, d->name)) {
             fatal_line(d->line, "duplicate method '%s' in module '%s'", d->name, m->name);
         }
-        resolved_add(m, &m->resolved_methods, &m->resolved_method_count, &cap, (MethodEntry){ d->name, d });
+        resolved_add(m, &m->resolved_methods, &m->resolved_method_count, &cap,
+                     (MethodEntry){ d->name, d, m });
     }
     for (int i = 0; i < m->include_count; i++) {
-        ModuleDecl *inc = find_module_scoped(c->prog, m->name, m->includes[i]);
+        ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
         for (int j = 0; j < inc->resolved_method_count; j++) {
             MethodEntry *e = &inc->resolved_methods[j];
+            if (e->decl->is_abstract && !is_trait) continue;
             MethodEntry *existing = resolved_find(m->resolved_methods, m->resolved_method_count, e->name);
             if (existing != NULL) {
                 if (existing->decl == e->decl) continue;
                 if (module_own_method(m, e->name) != NULL) continue; /* own wins */
+                if (existing->decl->is_abstract && !e->decl->is_abstract) {
+                    *existing = (MethodEntry){ e->name, e->decl, e->owner };
+                    continue;
+                }
+                if (e->decl->is_abstract) continue; /* existing concrete implementation wins */
                 fatal_line(m->line, "conflicting mixin method '%s' in module '%s'", e->name, m->name);
             }
             resolved_add(m, &m->resolved_methods, &m->resolved_method_count, &cap,
-                         (MethodEntry){ e->name, e->decl });
+                         (MethodEntry){ e->name, e->decl, e->owner });
         }
     }
 
@@ -805,10 +934,10 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
             fatal_line(d->line, "duplicate type method '%s' in module '%s'", d->name, m->name);
         }
         resolved_add(m, &m->resolved_type_methods, &m->resolved_type_method_count, &cap,
-                     (MethodEntry){ d->name, d });
+                     (MethodEntry){ d->name, d, m });
     }
     for (int i = 0; i < m->extend_count; i++) {
-        ModuleDecl *ext = find_module_scoped(c->prog, m->name, m->extends[i]);
+        ModuleDecl *ext = find_module_spec(c, m->name, m->extends[i], m->line);
         for (int j = 0; j < ext->resolved_type_method_count; j++) {
             MethodEntry *e = &ext->resolved_type_methods[j];
             MethodEntry *existing = resolved_find(m->resolved_type_methods, m->resolved_type_method_count, e->name);
@@ -817,7 +946,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
                 fatal_line(m->line, "conflicting extended type method '%s' in module '%s'", e->name, m->name);
             }
             resolved_add(m, &m->resolved_type_methods, &m->resolved_type_method_count, &cap,
-                         (MethodEntry){ e->name, e->decl });
+                         (MethodEntry){ e->name, e->decl, e->owner });
         }
     }
 
@@ -842,6 +971,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     }
     c->scope = saved_scope;
     m->resolve_state = 3;
+    validate_module_traits(c, m);
 }
 
 static char *subst_type_name_str(const char *type_name, ModuleDecl *tmpl, ModuleDecl *inst) {
@@ -878,6 +1008,7 @@ static DefDecl *clone_def_subst(DefDecl *src, ModuleDecl *tmpl, ModuleDecl *inst
     d->name = src->name;
     d->line = src->line;
     d->is_type_method = src->is_type_method;
+    d->is_abstract = src->is_abstract;
     d->visibility = src->visibility;
     d->return_type = subst_type_name_str(src->return_type, tmpl, inst);
     d->param_count = src->param_count;
@@ -887,6 +1018,9 @@ static DefDecl *clone_def_subst(DefDecl *src, ModuleDecl *tmpl, ModuleDecl *inst
             d->params[i].name = src->params[i].name;
             d->params[i].type_name = subst_type_name_str(src->params[i].type_name, tmpl, inst);
             d->params[i].ivar = src->params[i].ivar;
+            d->params[i].optional = src->params[i].optional;
+            d->params[i].keyword = src->params[i].keyword;
+            d->params[i].default_expr = src->params[i].default_expr;
         }
     }
     d->body = src->body;
@@ -1005,6 +1139,9 @@ typedef struct RuntimeDef {
 
 static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_alloc", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "tash_trait_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "tash_trait_data", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_trait_type", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_str_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
     { "tash_str_concat", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
     { "tash_str_concat3", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR, 0 } },
@@ -1484,6 +1621,7 @@ static tyg_val encode_payload(Ctx *ctx, CVal v) {
         case TY_FLOAT64: return convert(ctx, TYG_BITCAST, TYG_I64, v.val);
         case TY_STRING:
         case TY_MODULE:
+        case TY_TRAIT:
         case TY_UNION:
         case TY_RESULT:
         case TY_OPTION:
@@ -1505,6 +1643,7 @@ static CVal decode_payload(Ctx *ctx, tyg_val bits, Type t) {
         case TY_FLOAT64: return cval(convert(ctx, TYG_BITCAST, TYG_F64, bits), t);
         case TY_STRING:
         case TY_MODULE:
+        case TY_TRAIT:
         case TY_UNION:
         case TY_RESULT:
         case TY_OPTION:
@@ -1520,6 +1659,41 @@ static CVal decode_payload(Ctx *ctx, tyg_val bits, Type t) {
 
 static CVal coerce_value(Ctx *ctx, CVal v, Type target, int line) {
     if (type_eq(v.type, target)) return v;
+    if (v.type.kind == TY_MODULE && target.kind == TY_TRAIT) {
+        ModuleDecl *cm = program_find_module(ctx->c->prog, v.type.name);
+        if (cm == NULL) fatal_line(line, "unknown module type '%s'", v.type.name);
+        resolve_module(ctx->c, cm);
+        if (!module_includes(ctx->c, cm, target.name, 0)) {
+            fatal_line(line, "type mismatch: expected %s, got %s", type_str(target), type_str(v.type));
+        }
+        tyg_val args[2] = { v.val, iconst(ctx, TYG_I64, (int64_t)cm->type_id) };
+        tyg_val box = runtime_call(ctx, "tash_trait_new", args, 2);
+        return cval(box, target);
+    }
+    if (v.type.kind == TY_TRAIT && target.kind == TY_TRAIT) {
+        ModuleDecl *src = program_find_module(ctx->c->prog, v.type.name);
+        ModuleDecl *dst = program_find_module(ctx->c->prog, target.name);
+        if (src == NULL || dst == NULL) {
+            fatal_line(line, "type mismatch: expected %s, got %s", type_str(target), type_str(v.type));
+        }
+        bool allowed = module_includes(ctx->c, src, target.name, 0);
+        if (!allowed) {
+            bool any = false;
+            int total = ctx->c->prog->module_count;
+            allowed = true;
+            for (int i = 0; i < total; i++) {
+                ModuleDecl *m = ctx->c->prog->modules[i];
+                if (module_is_trait(m)) continue;
+                if (m->type_param_count > 0 && (m->type_args == NULL || m->type_arg_count == 0)) continue;
+                if (!module_includes(ctx->c, m, src->name, 0)) continue;
+                any = true;
+                if (!module_includes(ctx->c, m, target.name, 0)) { allowed = false; break; }
+            }
+            if (!any) allowed = false;
+        }
+        if (!allowed) fatal_line(line, "type mismatch: expected %s, got %s", type_str(target), type_str(v.type));
+        return cval(v.val, target);
+    }
     if (v.type.kind == TY_MODULE && target.kind == TY_UNION) {
         AliasDecl *a = program_find_alias(ctx->c->prog, target.name);
         if (!a) fatal_line(line, "unknown union alias '%s'", target.name);
@@ -2078,7 +2252,7 @@ static CVal call_generic_function(Ctx *ctx, DefDecl *f, Expr **args, int argc, i
         if (!found) fatal_line(line, "constraint refers to unbound type variable '%s'", con->tvar);
         ModuleDecl *mixin = program_find_module(ctx->c->prog, con->mixin);
         if (!mixin) fatal_line(line, "constraint refers to unknown module '%s'", con->mixin);
-        if (actual.kind != TY_MODULE) {
+        if (actual.kind != TY_MODULE && actual.kind != TY_TRAIT) {
             fatal_line(line, "constraint violation: %s does not include %s", type_str(actual), con->mixin);
         }
         ModuleDecl *actual_mod = program_find_module(ctx->c->prog, actual.name);
@@ -2247,7 +2421,7 @@ static Subst infer_generic_subst(Ctx *ctx, DefDecl *d, Expr **args, int argc,
         if (!found) fatal_line(line, "constraint refers to unbound type variable '%s'", con->tvar);
         ModuleDecl *mixin = program_find_module(ctx->c->prog, con->mixin);
         if (!mixin) fatal_line(line, "constraint refers to unknown module '%s'", con->mixin);
-        if (actual.kind != TY_MODULE) {
+        if (actual.kind != TY_MODULE && actual.kind != TY_TRAIT) {
             fatal_line(line, "constraint violation: %s does not include %s", type_str(actual), con->mixin);
         }
         ModuleDecl *actual_mod = program_find_module(ctx->c->prog, actual.name);
@@ -2322,6 +2496,9 @@ static CVal call_extended_instance(Ctx *ctx, ModuleDecl *m, const char *name,
 
 static CVal compile_new(Ctx *ctx, ModuleDecl *m, Expr **args, int argc, int line) {
     if (!m) fatal_line(line, "unknown module");
+    if (module_is_trait(m)) {
+        fatal_line(line, "trait module '%s' cannot be instantiated", m->name);
+    }
     if (m->type_param_count > 0 && (m->type_args == NULL || m->type_arg_count == 0)) {
         fatal_line(line, "module '%s' is generic; instantiate it as %s(...).new",
                    m->name, m->name);
@@ -2759,6 +2936,142 @@ static char *expr_type_name(Expr *e) {
     fatal_line(e->line, "expected a type name in generic module arguments");
 }
 
+static void resolve_type_expr(Ctx *ctx, Expr *e, Type *out, int line) {
+    if (e->kind == EX_IDENT) {
+        *out = resolve_type(ctx->c, e->u.ident.name, &ctx->subst, line);
+        return;
+    }
+    if (e->kind == EX_CALL) {
+        char *tn = expr_type_name(e);
+        *out = resolve_type(ctx->c, tn, &ctx->subst, line);
+        free(tn);
+        return;
+    }
+    fatal_line(e->line, "is_a? expects a module or trait type name");
+}
+
+static CVal compile_is_a(Ctx *ctx, CVal base, Expr **args, int argc, int line) {
+    if (argc != 1) fatal_line(line, "is_a? expects exactly one type argument");
+    Type target;
+    resolve_type_expr(ctx, args[0], &target, line);
+    if (base.type.kind == TY_MODULE) {
+        ModuleDecl *bm = program_find_module(ctx->c->prog, base.type.name);
+        if (!bm) fatal_line(line, "unknown module type '%s'", base.type.name);
+        bool result = false;
+        if (target.kind == TY_TRAIT) {
+            result = module_includes(ctx->c, bm, target.name, 0);
+        } else if (target.kind == TY_MODULE) {
+            result = strcmp(base.type.name, target.name) == 0;
+        } else {
+            fatal_line(line, "is_a? argument must be a module or trait type, got %s", type_str(target));
+        }
+        return cval(iconst(ctx, TYG_I8, result ? 1 : 0), ty_bool());
+    }
+    if (base.type.kind != TY_TRAIT) {
+        fatal_line(line, "is_a? requires a module or trait value, got %s", type_str(base.type));
+    }
+    ModuleDecl *src = program_find_module(ctx->c->prog, base.type.name);
+    if (!src) fatal_line(line, "unknown trait '%s'", base.type.name);
+    tyg_val tid_args[1] = { base.val };
+    tyg_val tid = runtime_call(ctx, "tash_trait_type", tid_args, 1);
+    if (target.kind == TY_MODULE) {
+        ModuleDecl *tm = program_find_module(ctx->c->prog, target.name);
+        if (!tm) fatal_line(line, "unknown module type '%s'", target.name);
+        tyg_val eq = cmp(ctx, TYG_EQ, tid, iconst(ctx, TYG_I64, (int64_t)tm->type_id));
+        return cval(eq, ty_bool());
+    }
+    if (target.kind == TY_TRAIT) {
+        tyg_local res = new_local(ctx);
+        store_local(ctx, res, TYG_I8, iconst(ctx, TYG_I8, 0));
+        int total = ctx->c->prog->module_count;
+        for (int i = 0; i < total; i++) {
+            ModuleDecl *m = ctx->c->prog->modules[i];
+            if (module_is_trait(m)) continue;
+            if (m->type_param_count > 0 && (m->type_args == NULL || m->type_arg_count == 0)) continue;
+            if (!module_includes(ctx->c, m, src->name, 0)) continue;
+            if (!module_includes(ctx->c, m, target.name, 0)) continue;
+            tyg_val eq = cmp(ctx, TYG_EQ, tid, iconst(ctx, TYG_I64, (int64_t)m->type_id));
+            tyg_val old = load_local(ctx, res, TYG_I8);
+            store_local(ctx, res, TYG_I8, bin(ctx, TYG_OR, old, eq));
+        }
+        return cval(load_local(ctx, res, TYG_I8), ty_bool());
+    }
+    fatal_line(line, "is_a? argument must be a module or trait type, got %s", type_str(target));
+    return cval(0, ty_bool());
+}
+
+static CVal compile_trait_dispatch(Ctx *ctx, CVal base, const char *name,
+                                   Expr **args, int argc, int line) {
+    ModuleDecl *trait = program_find_module(ctx->c->prog, base.type.name);
+    if (!trait) fatal_line(line, "unknown trait '%s'", base.type.name);
+    resolve_module(ctx->c, trait);
+    MethodEntry *te = find_resolved_method(trait, name);
+    if (!te) fatal_line(line, "trait '%s' has no method '%s'", trait->name, name);
+    check_method_visibility(ctx, trait, te->decl, line);
+    if (te->decl->forall_count > 0) {
+        fatal_line(line, "generic trait methods are not supported");
+    }
+    ModuleDecl *owner = te->owner != NULL ? te->owner : trait;
+    Type ret = resolve_owner_type(ctx->c, owner, te->decl->return_type, te->decl->line);
+    ModuleDecl **impls = NULL;
+    int impl_count = 0;
+    int total_modules = ctx->c->prog->module_count;
+    for (int i = 0; i < total_modules; i++) {
+        ModuleDecl *m = ctx->c->prog->modules[i];
+        if (module_is_trait(m)) continue;
+        if (m->type_param_count > 0 && (m->type_args == NULL || m->type_arg_count == 0)) continue;
+        if (!module_includes(ctx->c, m, trait->name, 0)) continue;
+        impls = xrealloc(impls, sizeof(ModuleDecl *) * (size_t)(impl_count + 1));
+        impls[impl_count++] = m;
+    }
+    if (impl_count == 0) {
+        fatal_line(line, "trait '%s' has no implementing modules", trait->name);
+    }
+    tyg_val tid_args[1] = { base.val };
+    tyg_val tid = runtime_call(ctx, "tash_trait_type", tid_args, 1);
+    tyg_val data = runtime_call(ctx, "tash_trait_data", tid_args, 1);
+    tyg_local result_local = 0;
+    if (ret.kind != TY_VOID) {
+        result_local = new_local(ctx);
+        CVal z = zero_value(ctx, ret);
+        store_local(ctx, result_local, scalar_for_type(ret), z.val);
+    }
+    int64_t *values = xcalloc((size_t)impl_count, sizeof(int64_t));
+    int *cases = xcalloc((size_t)impl_count, sizeof(int));
+    for (int i = 0; i < impl_count; i++) {
+        values[i] = (int64_t)impls[i]->type_id;
+        cases[i] = i;
+    }
+    tyg_switch(ctx->p, tid, impl_count, values, cases, impl_count);
+    for (int i = 0; i < impl_count; i++) {
+        tyg_case(ctx->p, i);
+        ModuleDecl *impl = impls[i];
+        MethodEntry *ime = find_resolved_method(impl, name);
+        if (!ime || ime->decl->is_abstract) {
+            fatal_line(line, "trait method '%s#%s' is not implemented by '%s'", trait->name, name, impl->name);
+        }
+        if (ime->decl->forall_count > 0) fatal_line(line, "generic trait methods are not supported");
+        FuncSpec *spec = ensure_method_spec(ctx, impl, ime);
+        int full_count = 0;
+        tyg_val *vals = bind_call_args(ctx, spec, impl, data, true, args, argc, line, &full_count);
+        CVal r = call_spec(ctx, spec, vals, full_count);
+        free(vals);
+        if (ret.kind != TY_VOID) {
+            CVal cv = coerce_value(ctx, r, ret, line);
+            store_local(ctx, result_local, scalar_for_type(ret), cv.val);
+        }
+    }
+    tyg_default(ctx->p);
+    emit_panic_message(ctx, "trait dispatch: unknown implementation");
+    tyg_trap(ctx->p);
+    tyg_endswitch(ctx->p);
+    free(values);
+    free(cases);
+    free(impls);
+    if (ret.kind == TY_VOID) return cval(0, ty_void());
+    return cval(load_local(ctx, result_local, scalar_for_type(ret)), ret);
+}
+
 static CVal compile_member(Ctx *ctx, Expr *e) {
     Expr *obj = e->u.member.obj;
     const char *name = e->u.member.name;
@@ -2805,6 +3118,10 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     }
 
     CVal base = compile_expr_raw(ctx, obj);
+    if (strcmp(name, "is_a?") == 0 &&
+        (base.type.kind == TY_MODULE || base.type.kind == TY_TRAIT)) {
+        return compile_is_a(ctx, base, args, argc, e->line);
+    }
     if (base.type.kind == TY_STRING) {
         return compile_string_method(ctx, base, name, args, argc, e->line);
     }
@@ -2820,6 +3137,9 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     }
     if (base.type.kind == TY_OPTION) {
         return compile_option_method(ctx, base, name, argc, e->line);
+    }
+    if (base.type.kind == TY_TRAIT) {
+        return compile_trait_dispatch(ctx, base, name, args, argc, e->line);
     }
     if (base.type.kind != TY_MODULE) {
         fatal_line(e->line, "member '%s' is only supported on module, Result, or Option values, not %s",
@@ -4410,6 +4730,147 @@ static void case_store_value(Ctx *ctx, tyg_local tmp, Type *result, bool *have,
     store_local(ctx, tmp, scalar_for_type(*result), v.val);
 }
 
+static CVal compile_case_trait(Ctx *ctx, CVal sv, Expr *subject, CaseWhen *whens, int when_count,
+                               StmtList *else_body, bool has_else, bool value_result,
+                               Type *expected, int line) {
+    ModuleDecl *src = program_find_module(ctx->c->prog, sv.type.name);
+    if (!src) fatal_line(line, "unknown trait '%s'", sv.type.name);
+    tyg_val tid_args[1] = { sv.val };
+    tyg_val tid = runtime_call(ctx, "tash_trait_type", tid_args, 1);
+    tyg_val data = runtime_call(ctx, "tash_trait_data", tid_args, 1);
+    ModuleDecl **impls = NULL;
+    int impl_count = 0;
+    int total = ctx->c->prog->module_count;
+    for (int i = 0; i < total; i++) {
+        ModuleDecl *m = ctx->c->prog->modules[i];
+        if (module_is_trait(m)) continue;
+        if (m->type_param_count > 0 && (m->type_args == NULL || m->type_arg_count == 0)) continue;
+        if (!module_includes(ctx->c, m, src->name, 0)) continue;
+        impls = xrealloc(impls, sizeof(ModuleDecl *) * (size_t)(impl_count + 1));
+        impls[impl_count++] = m;
+    }
+    bool *covered = xcalloc((size_t)(impl_count > 0 ? impl_count : 1), sizeof(bool));
+    tyg_local tmp = 0;
+    if (value_result) {
+        tmp = new_local(ctx);
+        store_local(ctx, tmp, TYG_I64, iconst(ctx, TYG_I64, 0));
+    }
+    Type result;
+    memset(&result, 0, sizeof(result));
+    bool have = false;
+    const char *subj_name = subject->kind == EX_IDENT ? subject->u.ident.name : NULL;
+    for (int i = 0; i < when_count; i++) {
+        if (i > 0) tyg_else(ctx->p);
+        CaseWhen *cw = &whens[i];
+        if (cw->pattern_count == 0) fatal_line(line, "when needs at least one pattern");
+        tyg_local matched = new_local(ctx);
+        store_local(ctx, matched, TYG_I8, iconst(ctx, TYG_I8, 0));
+        for (int j = 0; j < cw->pattern_count; j++) {
+            Expr *pe = cw->patterns[j].expr;
+            Type pt;
+            resolve_type_expr(ctx, pe, &pt, pe->line);
+            tyg_val eq = iconst(ctx, TYG_I8, 0);
+            if (pt.kind == TY_MODULE) {
+                ModuleDecl *pm = program_find_module(ctx->c->prog, pt.name);
+                if (!pm) fatal_line(pe->line, "unknown module type '%s'", pt.name);
+                if (!module_includes(ctx->c, pm, src->name, 0)) {
+                    fatal_line(pe->line, "case pattern '%s' does not implement trait '%s'",
+                               pt.name, src->name);
+                }
+                for (int k = 0; k < impl_count; k++) {
+                    if (impls[k]->type_id == pm->type_id) covered[k] = true;
+                }
+                eq = cmp(ctx, TYG_EQ, tid, iconst(ctx, TYG_I64, (int64_t)pm->type_id));
+            } else if (pt.kind == TY_TRAIT) {
+                ModuleDecl *tm = program_find_module(ctx->c->prog, pt.name);
+                if (!tm) fatal_line(pe->line, "unknown trait '%s'", pt.name);
+                for (int k = 0; k < impl_count; k++) {
+                    if (!module_includes(ctx->c, impls[k], tm->name, 0)) continue;
+                    covered[k] = true;
+                    tyg_val cmpv = cmp(ctx, TYG_EQ, tid,
+                                       iconst(ctx, TYG_I64, (int64_t)impls[k]->type_id));
+                    eq = bin(ctx, TYG_OR, eq, cmpv);
+                }
+            } else {
+                fatal_line(pe->line, "case pattern must be a module or trait type, got %s",
+                           type_str(pt));
+            }
+            tyg_val old = load_local(ctx, matched, TYG_I8);
+            store_local(ctx, matched, TYG_I8, bin(ctx, TYG_OR, old, eq));
+        }
+        tyg_val cond = load_local(ctx, matched, TYG_I8);
+        tyg_if(ctx->p, cond);
+        int saved = ctx->var_count;
+        if (subj_name != NULL) {
+            Type narrow_type = sv.type;
+            tyg_val narrow_val = sv.val;
+            if (cw->pattern_count == 1) {
+                Type pt;
+                resolve_type_expr(ctx, cw->patterns[0].expr, &pt, cw->patterns[0].expr->line);
+                if (pt.kind == TY_MODULE) {
+                    narrow_type = pt;
+                    narrow_val = data;
+                } else if (pt.kind == TY_TRAIT) {
+                    narrow_type = pt;
+                    narrow_val = sv.val;
+                }
+            }
+            Var v;
+            v.name = xstrdup(subj_name);
+            v.type = narrow_type;
+            v.has_local = false;
+            v.local = -1;
+            v.direct = narrow_val;
+            ctx_push_var(ctx, v);
+        }
+        if (value_result) {
+            CVal v = compile_block_value(ctx, &whens[i].body, have ? &result : expected, line);
+            ctx->var_count = saved;
+            case_store_value(ctx, tmp, &result, &have, expected, v, line);
+        } else {
+            compile_stmt_list(ctx, &whens[i].body);
+            ctx->var_count = saved;
+        }
+    }
+    if (has_else) {
+        tyg_else(ctx->p);
+        int saved = ctx->var_count;
+        if (value_result) {
+            CVal v = compile_block_value(ctx, else_body, have ? &result : expected, line);
+            ctx->var_count = saved;
+            case_store_value(ctx, tmp, &result, &have, expected, v, line);
+        } else {
+            compile_stmt_list(ctx, else_body);
+            ctx->var_count = saved;
+        }
+    }
+    for (int i = 0; i < when_count; i++) tyg_endif(ctx->p);
+    bool exhaustive = impl_count > 0;
+    for (int i = 0; i < impl_count; i++) {
+        if (!covered[i]) { exhaustive = false; break; }
+    }
+    if (value_result && !has_else && !exhaustive) {
+        fatal_line(line, "case expression requires an else branch unless trait cases are exhaustive");
+    }
+    if (!value_result) {
+        bool all_branches_return = true;
+        for (int i = 0; i < when_count; i++) {
+            if (!block_always_returns(&whens[i].body)) { all_branches_return = false; break; }
+        }
+        bool else_returns = has_else && block_always_returns(else_body);
+        if (all_branches_return && (else_returns || (!has_else && exhaustive))) {
+            tyg_unreachable(ctx->p);
+        }
+    }
+    free(covered);
+    free(impls);
+    if (value_result) {
+        if (!have) fatal_line(line, "case expression has no value");
+        return cval(load_local(ctx, tmp, scalar_for_type(result)), result);
+    }
+    return cval(0, ty_void());
+}
+
 static CVal compile_case_common(Ctx *ctx, Expr *subject, CaseWhen *whens, int when_count,
                                 StmtList *else_body, bool has_else, bool value_result,
                                 Type *expected, int line) {
@@ -4425,6 +4886,10 @@ static CVal compile_case_common(Ctx *ctx, Expr *subject, CaseWhen *whens, int wh
 
     if (subject != NULL) {
         CVal sv = compile_expr_raw(ctx, subject);
+        if (sv.type.kind == TY_TRAIT) {
+            return compile_case_trait(ctx, sv, subject, whens, when_count, else_body,
+                                      has_else, value_result, expected, line);
+        }
         if (sv.type.kind == TY_UNION) {
             int total = 0;
             for (int i = 0; i < when_count; i++) {
@@ -4993,6 +5458,9 @@ static Subst module_subst_merge(Ctx *ctx, ModuleDecl *m, Subst *base) {
 
 static FuncSpec *ensure_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEntry *me, Subst *subst) {
     DefDecl *d = me->decl;
+    if (d->is_abstract) {
+        fatal_line(d->line, "cannot call abstract method '%s#%s' directly", m->name, d->name);
+    }
     Subst local_subst = module_subst_merge(ctx, m, subst);
     Subst *use_subst = &local_subst;
     char *key = d->forall_count > 0 ? mangle_generic_member("_", m, d, subst)
@@ -5361,14 +5829,14 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
         if (m->field_count > 0) {
             for (int j = 0; j < m->resolved_method_count; j++) {
                 DefDecl *md = m->resolved_methods[j].decl;
-                if (md->forall_count == 0 && !def_contains_yield(md)) {
+                if (md->forall_count == 0 && !md->is_abstract && !def_contains_yield(md)) {
                     (void)ensure_method_spec(&bootstrap, m, &m->resolved_methods[j]);
                 }
             }
         }
         for (int j = 0; j < m->resolved_type_method_count; j++) {
             DefDecl *md = m->resolved_type_methods[j].decl;
-            if (md->forall_count == 0 && !def_contains_yield(md)) {
+            if (md->forall_count == 0 && !md->is_abstract && !def_contains_yield(md)) {
                 (void)ensure_type_method_spec(&bootstrap, m, &m->resolved_type_methods[j]);
             }
         }

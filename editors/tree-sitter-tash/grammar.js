@@ -12,6 +12,7 @@ module.exports = grammar({
     [$.function_def, $.visibility_stmt],
     [$.module_def, $.primary_expression],
     [$.field_decl, $.assignment],
+    [$.abstract_method],
   ],
 
   rules: {
@@ -40,6 +41,7 @@ module.exports = grammar({
       repeat(choice(
         $.module_def,
         $.function_def,
+        $.abstract_method,
         $.alias_decl,
         $.field_decl,
         $.include_stmt,
@@ -50,8 +52,16 @@ module.exports = grammar({
       'end',
     ),
 
-    include_stmt: $ => seq('include', commaSep1($.qualified_name)),
-    extend_stmt: $ => seq('extend', commaSep1($.qualified_name)),
+    include_stmt: $ => seq('include', commaSep1($.type)),
+    extend_stmt: $ => seq('extend', commaSep1($.type)),
+    abstract_method: $ => seq(
+      'abstract',
+      'def',
+      field('name', $.identifier),
+      optional($.parameter_list),
+      optional(seq(':', $.type)),
+      optional($.generic_clause),
+    ),
     field_decl: $ => seq(field('name', $.identifier), ':', $.type, optional(seq('=', $.expression))),
 
     function_def: $ => seq(

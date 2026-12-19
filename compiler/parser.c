@@ -257,7 +257,7 @@ static bool is_parser_keyword(const char *s) {
         "do", "if", "unless", "while", "until", "end", "else", "elsif", "when", "in",
         "then", "and", "or", "not", "case", "begin", "return", "break", "continue",
         "next", "redo", "module", "def", "require", "alias", "extend", "include",
-        "for", "loop", "yield", "private", "public", "protected",
+        "for", "loop", "yield", "private", "public", "protected", "abstract",
         "rescue", "ensure", "raise", NULL
     };
     for (int i = 0; kws[i] != NULL; i++) {
@@ -1249,9 +1249,17 @@ static Stmt *parse_stmt(Parser *p) {
 static DefDecl *parse_def(Parser *p, bool inside_module) {
     int line = cur(p)->line;
     int visibility = -1;
-    if (is_kw(p, "private", 0)) { visibility = 1; advance(p); }
-    else if (is_kw(p, "protected", 0)) { visibility = 2; advance(p); }
-    else if (is_kw(p, "public", 0)) { visibility = 0; advance(p); }
+    bool is_abstract = false;
+    for (;;) {
+        if (is_kw(p, "private", 0)) { visibility = 1; advance(p); continue; }
+        if (is_kw(p, "protected", 0)) { visibility = 2; advance(p); continue; }
+        if (is_kw(p, "public", 0)) { visibility = 0; advance(p); continue; }
+        if (is_kw(p, "abstract", 0)) { is_abstract = true; advance(p); continue; }
+        break;
+    }
+    if (is_abstract && !inside_module) {
+        perr(p, "'abstract def' is only allowed inside a module");
+    }
     expect_kw(p, "def");
     bool is_type_method = false;
     char *name = NULL;
@@ -1266,6 +1274,7 @@ static DefDecl *parse_def(Parser *p, bool inside_module) {
     DefDecl *d = xcalloc(1, sizeof(DefDecl));
     d->name = name;
     d->is_type_method = is_type_method;
+    d->is_abstract = is_abstract;
     d->visibility = visibility;
     d->line = line;
 
@@ -1360,6 +1369,15 @@ static DefDecl *parse_def(Parser *p, bool inside_module) {
         }
     }
 
+    if (is_abstract) {
+        if (is_type_method) {
+            perr(p, "abstract type methods are not supported");
+        }
+        if (cur(p)->kind != TK_NEWLINE && cur(p)->kind != TK_EOF) {
+            perr(p, "abstract method declaration cannot have a body");
+        }
+        return d;
+    }
     skip_newlines(p);
     const char *stops[] = {"end"};
     d->body = parse_block(p, stops, 1);
@@ -1418,25 +1436,26 @@ static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit)
         } else if (is_kw(p, "include", 0)) {
             advance(p);
             module_add_string(&m->includes, &m->include_count, &m->include_cap,
-                              expect_qualified_name(p, "module name"));
+                              expect_type_name(p));
             while (cur(p)->kind == TK_COMMA) {
                 advance(p);
                 module_add_string(&m->includes, &m->include_count, &m->include_cap,
-                                  expect_qualified_name(p, "module name"));
+                                  expect_type_name(p));
             }
             skip_newlines(p);
         } else if (is_kw(p, "extend", 0)) {
             advance(p);
             module_add_string(&m->extends, &m->extend_count, &m->extend_cap,
-                              expect_qualified_name(p, "module name"));
+                              expect_type_name(p));
             while (cur(p)->kind == TK_COMMA) {
                 advance(p);
                 module_add_string(&m->extends, &m->extend_count, &m->extend_cap,
-                                  expect_qualified_name(p, "module name"));
+                                  expect_type_name(p));
             }
             skip_newlines(p);
         } else if (is_kw(p, "def", 0) || is_kw(p, "private", 0) ||
-                   is_kw(p, "public", 0) || is_kw(p, "protected", 0)) {
+                   is_kw(p, "public", 0) || is_kw(p, "protected", 0) ||
+                   is_kw(p, "abstract", 0)) {
             DefDecl *d = parse_def(p, true);
             if (d->visibility < 0) d->visibility = default_visibility;
             if (d->is_type_method) {

@@ -1,5 +1,39 @@
 [
   {
+    "type": "abstract_method",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "generic_clause",
+          "named": true
+        },
+        {
+          "type": "parameter_list",
+          "named": true
+        },
+        {
+          "type": "type",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "alias_decl",
     "named": true,
     "fields": {
@@ -521,7 +555,7 @@
       "required": true,
       "types": [
         {
-          "type": "qualified_name",
+          "type": "type",
           "named": true
         }
       ]
@@ -861,7 +895,7 @@
       "required": true,
       "types": [
         {
-          "type": "qualified_name",
+          "type": "type",
           "named": true
         }
       ]
@@ -1033,6 +1067,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "abstract_method",
+          "named": true
+        },
         {
           "type": "alias_decl",
           "named": true
@@ -1907,6 +1945,10 @@
   },
   {
     "type": "]",
+    "named": false
+  },
+  {
+    "type": "abstract",
     "named": false
   },
   {

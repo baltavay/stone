@@ -1,0 +1,4 @@
+module Named
+  x : Int
+  abstract def label : String
+end

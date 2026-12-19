@@ -335,6 +335,7 @@ void program_add_module(Program *p, ModuleDecl *m) {
         p->module_cap = p->module_cap ? p->module_cap * 2 : 8;
         p->modules = xrealloc(p->modules, sizeof(ModuleDecl *) * (size_t)p->module_cap);
     }
+    m->type_id = p->module_count + 1;
     p->modules[p->module_count++] = m;
 }
 

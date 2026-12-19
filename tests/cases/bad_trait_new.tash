@@ -1,0 +1,4 @@
+module Named
+  abstract def label : String
+end
+x = Named.new

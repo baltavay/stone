@@ -117,6 +117,17 @@ compile_and_expect_error bad-keyword "$ROOT/tests/cases/bad_keyword.tash" \
 EXC_OUT=$'6\ncaught: negative\nafter\nrescued negative\nensure\nensure inner\nouter caught inner\nin rescue first\nensure runs\nouter: second\ninner again\nouter again\nensure return\n10\ndone'
 compile_and_check exceptions-native "$ROOT/tests/cases/exceptions.tash" "$EXC_OUT" native
 compile_and_check exceptions-release "$ROOT/tests/cases/exceptions.tash" "$EXC_OUT" release
+TRAITS_OUT=$'circle\nhi circle\nrect\ncircle\nhi circle\ntrue\nfalse\ntrue\ncase circle circle\nhi Ann\n30\ntrue\ntrue\ntrue\nAnn\ntrue\nmixin\nhi mixin\nheld rect\n3\ncircle\nrect\ncircle\ncircle\nrect\nrect\nrect\nT:circle\nT:circle\n10\n0\nrect\n42\n1\n2\n3\ntouch one'
+compile_and_check traits-native "$ROOT/tests/cases/traits.tash" "$TRAITS_OUT" native
+compile_and_check traits-release "$ROOT/tests/cases/traits.tash" "$TRAITS_OUT" release
+compile_and_expect_error bad-trait-missing "$ROOT/tests/cases/bad_trait_missing.tash" \
+    "trait method 'Named#label' must be implemented by 'Bad'"
+compile_and_expect_error bad-trait-signature "$ROOT/tests/cases/bad_trait_signature.tash" \
+    "method 'Bad#label' does not match trait method 'Named#label' signature"
+compile_and_expect_error bad-trait-fields "$ROOT/tests/cases/bad_trait_fields.tash" \
+    "trait module 'Named' cannot declare fields"
+compile_and_expect_error bad-trait-new "$ROOT/tests/cases/bad_trait_new.tash" \
+    "trait module 'Named' cannot be instantiated"
 
 compile_and_expect_error bad-constraint "$ROOT/tests/cases/bad_constraint.tash" \
     "constraint violation: Int64 does not include Named"

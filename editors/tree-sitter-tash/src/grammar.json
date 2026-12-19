@@ -172,6 +172,10 @@
               },
               {
                 "type": "SYMBOL",
+                "name": "abstract_method"
+              },
+              {
+                "type": "SYMBOL",
                 "name": "alias_decl"
               },
               {
@@ -215,7 +219,7 @@
           "members": [
             {
               "type": "SYMBOL",
-              "name": "qualified_name"
+              "name": "type"
             },
             {
               "type": "REPEAT",
@@ -228,7 +232,7 @@
                   },
                   {
                     "type": "SYMBOL",
-                    "name": "qualified_name"
+                    "name": "type"
                   }
                 ]
               }
@@ -249,7 +253,7 @@
           "members": [
             {
               "type": "SYMBOL",
-              "name": "qualified_name"
+              "name": "type"
             },
             {
               "type": "REPEAT",
@@ -262,10 +266,76 @@
                   },
                   {
                     "type": "SYMBOL",
-                    "name": "qualified_name"
+                    "name": "type"
                   }
                 ]
               }
+            }
+          ]
+        }
+      ]
+    },
+    "abstract_method": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "abstract"
+        },
+        {
+          "type": "STRING",
+          "value": "def"
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "parameter_list"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": ":"
+                },
+                {
+                  "type": "SYMBOL",
+                  "name": "type"
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "generic_clause"
+            },
+            {
+              "type": "BLANK"
             }
           ]
         }
@@ -2721,6 +2791,9 @@
     [
       "field_decl",
       "assignment"
+    ],
+    [
+      "abstract_method"
     ]
   ],
   "precedences": [],

@@ -69,6 +69,9 @@ void tash_exc_reraise(void);
 void tash_exc_pop(void);
 
 void *tash_union_new(int32_t tag, void *obj);
+void *tash_trait_new(void *data, int64_t type_id);
+void *tash_trait_data(void *box);
+int64_t tash_trait_type(void *box);
 
 void *tash_result_new(int32_t tag, int64_t payload);
 int32_t tash_result_tag(void *box);

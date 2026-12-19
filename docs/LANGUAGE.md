@@ -561,8 +561,8 @@ x : Outer::Thing = t
 - Calling `obj.method(args)` is statically resolved to the receiver module's flattened
   method list. Unqualified zero-arg names inside an instance method may refer to a method
   of the same receiver if no local shadows it.
-- There is no dynamic dispatch/vtable/method table; calls are direct functions taking the
-  receiver pointer as an implicit first argument.
+- Concrete receiver calls are statically resolved and pass the receiver pointer directly.
+  Trait-typed values (`x : Named`) use boxed runtime type-id dispatch as described in §7.3.
 
 ### Type methods and `extend`
 
@@ -650,8 +650,9 @@ x : Outer::Thing = t
 
 ## 7. Polymorphism
 
-Tash has no implementation inheritance and no virtual dispatch tables. Polymorphism has
-three forms:
+Tash has no implementation inheritance. Polymorphism has four forms: monomorphized
+generics, static `includes` constraints, module traits with optional runtime interface
+values, and closed tagged unions.
 
 ### 7.1 Parametric (generics)
 
@@ -666,7 +667,82 @@ concrete module type at each generic call, using the transitive `include` graph.
 called on `x : T` are resolved after substitution against the concrete receiver, giving
 static structural-style behavior without virtual tables.
 
-### 7.3 Tagged unions and `case`
+### 7.3 Module traits (`abstract def`) and trait values
+
+A module declaring an `abstract def` is a **trait module**. `abstract def` writes only the
+signature (no body and no `end` line):
+
+```tash
+module Named
+  abstract def label : String
+
+  def greet : String          # optional concrete default
+    "hi #{label}"
+  end
+end
+
+module Circle
+  include Named
+
+  def label : String
+    "circle"
+  end
+end
+
+module Rect
+  include Named
+
+  def label : String
+    "rect"
+  end
+end
+```
+
+- `include Trait` is the implementation declaration. Every concrete module transitively
+  including a trait must provide a public implementation for each abstract method whose
+  parameter count/names/types, optional/keyword shape, and return type match the trait
+  signature. Missing or mismatched methods are compile errors at the module definition.
+- Concrete methods inside a trait are default implementations copied by `include`; when an
+  implementing module defines its own method with that name, its signature must match.
+- Trait modules must be fieldless, abstract trait methods must be public, and generic
+  trait methods (`abstract def ... forall T`) are not supported. Generic trait modules are
+  supported: `module Show(T); abstract def value : T; end`, implemented via
+  `include Show(Int)`.
+- A trait module cannot be instantiated (`Named.new` is an error).
+
+Using a trait module as a type creates a **trait/interface value**:
+
+```tash
+def label_of(x : Named) : String
+  x.label
+end
+
+circle : Named = Circle.new
+rects : Array(Named) = [Circle.new, Rect.new]
+```
+
+- Concrete modules and trait values coerce implicitly when the concrete module includes
+  the trait. Trait values can be stored in locals, fields, parameters, return types,
+  arrays, slices, hashes, `Option`/`Result`, `Proc` parameters/results, and generic module
+  instantiations such as `Box(Named)`.
+- A trait value is represented as a GC `{data pointer, concrete type id}` box. Calling a
+  trait method dispatches on the concrete module's type id across all concrete modules in
+  the program that include the trait; static concrete calls and generic specializations
+  remain direct calls.
+- `x.is_a?(Circle)` tests the runtime concrete type; `x.is_a?(Named)` tests trait membership.
+  `case x when Circle ... when Rect ... end` matches concrete modules or traits and narrows
+  a single-pattern branch variable to that concrete module type. Exhaustive trait cases
+  allow `case` expressions without `else`.
+- Trait-to-supertrait conversion is implicit; converting between unrelated traits is
+  allowed only when every concrete implementer of the source trait also implements the
+  target trait.
+- `where T includes M` constraints still monomorphize for concrete types; passing a
+  trait-typed value specializes `T` to the trait value type, so calls such as `x.label`
+  in the generic body use dynamic trait dispatch.
+- Dynamic dispatch through trait values currently targets whole-program concrete modules;
+  blocks/`yield` through trait-typed calls and generic trait methods are not supported.
+
+### 7.4 Tagged unions and `case`
 
 ```tash
 alias Shape = Circle | Rect
@@ -700,8 +776,8 @@ end
 - Tagged unions provide heterogeneous dynamic polymorphism (closed set of types) without
   inheritance or vtables.
 
-There is no explicit open-world interface/vtable value in v0. If truly open dynamic dispatch
-is needed later, it should be added as an explicit opt-in construct, not via inheritance.
+Trait values provide open-world interface-style polymorphism without inheritance or
+classes; tagged unions remain the closed set-of-types alternative.
 
 ---
 
@@ -1222,8 +1298,8 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   header/ABI bindgen, calling arbitrary C functions/libraries, C callbacks.
 - **Generics/modules:** constrained module generics, explicit type-argument call syntax
   beyond module instantiation, alias to generic instantiations, packing/generics layout.
-- **Object model:** abstract/protocol declarations checked at definition rather than call,
-  exhaustive union case checking diagnostics, explicit interface/vtable values.
+- **Object model:** exhaustiveness diagnostics for value cases, and more granular trait
+  features (generic trait methods, block/yield dispatch through trait values).
 - **Expressions/runtime:** `print`/format, `to_s` protocol, exception hierarchy/multiple
   rescue clauses, threading/fibers, async/event loop runtime.
 - **Tooling:** richer package resolution/semver constraints, multi-file module
@@ -1233,8 +1309,8 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 
 The design constraint remains: C-level capabilities are added without classes/inheritance;
 the single `module` construct can later gain a `packed`/value modifier for inline C-layout
-records, and explicit interface/vtable values can be added for open-world polymorphism
-without reintroducing subclassing.
+records; trait modules already provide contract checking and open-world interface-style
+values without reintroducing subclassing.
 
 ---
 
