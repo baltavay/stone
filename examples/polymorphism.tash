@@ -84,6 +84,6 @@ shape2 : Shape = r
 puts c.label
 puts describe_one(c)
 puts identity(42)
-puts Point.origin().norm
+puts Point.origin.norm
 puts area_of(shape1)
 puts area_of(shape2)

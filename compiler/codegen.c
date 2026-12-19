@@ -2772,6 +2772,14 @@ static CVal compile_binary(Ctx *ctx, Expr *e) {
     return apply_binary_values(ctx, op, l, r, e->line);
 }
 
+static bool def_params_all_optional(DefDecl *d) {
+    if (d == NULL) return false;
+    for (int i = 0; i < d->param_count; i++) {
+        if (d->params[i].default_expr == NULL) return false;
+    }
+    return true;
+}
+
 static CVal compile_ident(Ctx *ctx, Expr *e) {
     Var *v = ctx_find_var(ctx, e->u.ident.name);
     if (v == NULL && strcmp(e->u.ident.name, "None") == 0) {
@@ -2785,13 +2793,19 @@ static CVal compile_ident(Ctx *ctx, Expr *e) {
     }
     /* Ruby-like zero-argument call without parentheses. Locals shadow functions. */
     DefDecl *f = program_find_function(ctx->c->prog, e->u.ident.name);
-    if (f != NULL && f->forall_count == 0 && f->param_count == 0) {
+    if (f != NULL && f->forall_count == 0 && (f->param_count == 0 || def_params_all_optional(f))) {
         FuncSpec *spec = ensure_top_function(ctx, f, NULL);
-        return call_spec(ctx, spec, NULL, 0);
+        if (f->param_count == 0) return call_spec(ctx, spec, NULL, 0);
+        int total = 0;
+        tyg_val *vals = bind_call_args(ctx, spec, NULL, 0, false, NULL, 0, e->line, &total);
+        CVal r = call_spec(ctx, spec, vals, total);
+        free(vals);
+        return r;
     }
     if (ctx->has_self) {
         MethodEntry *me = find_resolved_method(ctx->module, e->u.ident.name);
-        if (me != NULL && me->decl->forall_count == 0 && me->decl->param_count == 0) {
+        if (me != NULL && me->decl->forall_count == 0 &&
+            (me->decl->param_count == 0 || def_params_all_optional(me->decl))) {
             tyg_val selfp = current_self_ptr(ctx, e->line);
             return call_instance_method(ctx, ctx->module, selfp, e->u.ident.name, NULL, 0, e->line);
         }
@@ -2802,12 +2816,14 @@ static CVal compile_ident(Ctx *ctx, Expr *e) {
         if (find_extended_method(ctx->c, e->u.ident.name, e->line, &ext, &is_type)) {
             if (is_type) {
                 MethodEntry *te = find_resolved_type_method(ext, e->u.ident.name);
-                if (te->decl->forall_count == 0 && te->decl->param_count == 0) {
+                if (te->decl->forall_count == 0 &&
+                    (te->decl->param_count == 0 || def_params_all_optional(te->decl))) {
                     return call_type_method(ctx, ext, e->u.ident.name, NULL, 0, e->line);
                 }
             } else {
                 MethodEntry *me = find_resolved_method(ext, e->u.ident.name);
-                if (me->decl->forall_count == 0 && me->decl->param_count == 0) {
+                if (me->decl->forall_count == 0 &&
+                    (me->decl->param_count == 0 || def_params_all_optional(me->decl))) {
                     return call_extended_instance(ctx, ext, e->u.ident.name, NULL, 0, e->line);
                 }
             }
@@ -3127,7 +3143,9 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
         const StdFunctionDef *sd = find_std_function(full);
         free(full);
         if (sd != NULL) {
-            if (!e->u.member.parens) fatal_line(e->line, "%s must be called with parentheses", sd->name);
+            if (!e->u.member.parens && sd->nparams != 0) {
+                fatal_line(e->line, "%s must be called with parentheses", sd->name);
+            }
             return compile_std_call(ctx, sd, args, argc, e->line);
         }
         const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;

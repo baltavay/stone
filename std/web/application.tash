@@ -91,11 +91,7 @@ module Std::Web::Application
   end
 
   def handle(http : Std::Http::Context)
-    if @static_root != ""
-      if Std::Http.serve_static(http, @static_root, http.request.path)
-        return
-      end
-    end
+    return if Std::Http.serve_static(http, @static_root, http.request.path) if @static_root != ""
     ctx = Std::Web::Context.new(http)
     begin
       dispatch(ctx)
@@ -107,23 +103,17 @@ module Std::Web::Application
   def dispatch(ctx : Std::Web::Context)
     i = 0
     while i < @before_routing_hooks.length
-      if ctx.halted
-        return
-      end
+      return if ctx.halted
       @before_routing_hooks[i].call(ctx)
       i = i + 1
     end
-    if ctx.halted
-      return
-    end
+    return if ctx.halted
     idx = @router.resolve(ctx)
     if idx < 0
       if ctx.path_matched
         ctx.response.status = 405
         ctx.text("Method Not Allowed")
-        if ctx.allowed_methods != ""
-          ctx.header("Allow", ctx.allowed_methods)
-        end
+        ctx.header("Allow", ctx.allowed_methods) if ctx.allowed_methods != ""
       else
         @not_found_handler.call(ctx)
       end
@@ -144,7 +134,7 @@ module Std::Web::Application
   def run(port : Int) : String
     Std::Web.set_application(self)
     server = Std::Http::Server.new do |context|
-      Std::Web.application().handle(context)
+      Std::Web.application.handle(context)
     end
     address = server.bind_tcp(port)
     puts "Listening on http://#{address}"

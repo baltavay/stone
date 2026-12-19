@@ -27,15 +27,13 @@ puts numbers[1]
 
 evens : Array(Int) = []
 numbers.each do |n|
-  if n % 2 == 0
-    evens.push n
-  end
+  evens.push n if n % 2 == 0
 end
 evens.each do |e|
   puts "even=#{e}"
 end
 
-empty_nums = make_empty()
+empty_nums = make_empty
 puts empty_nums.length
 
 hash : Hash(String, Int) = {"a" => 1, "b" => 2}

@@ -201,6 +201,7 @@ module foo
         puts x
       end
       puts 100000
+      foo()
       self.bad
     end
     #comment
@@ -213,6 +214,7 @@ RULES_OK=1
 for code in \
     Naming/ClassAndModuleCamelCase Naming/MethodName Naming/VariableName \
     Style/DefWithParentheses Style/NegatedIf Style/NumericLiterals Style/RedundantSelf \
+    Style/MethodCallWithoutArgsParentheses \
     Layout/ExtraSpacing Layout/SpaceInsideParens Layout/SpaceBeforeComma \
     Layout/SpaceAfterColon Layout/SpaceAfterKeyword \
     Layout/SpaceAroundBlockParameters Layout/LeadingCommentSpace Layout/EmptyComment \
@@ -284,29 +286,21 @@ def many(a : Int, b : Int, c : Int, d : Int, e : Int, f : Int) : Int
   i = i + 1
   if a == 1
     return 1
-  end
-  if a == 2
+  elsif a == 2
     return 2
-  end
-  if a == 3
+  elsif a == 3
     return 3
-  end
-  if a == 4
+  elsif a == 4
     return 4
-  end
-  if a == 5
+  elsif a == 5
     return 5
-  end
-  if a == 6
+  elsif a == 6
     return 6
-  end
-  if a == 7
+  elsif a == 7
     return 7
-  end
-  if a == 8
+  elsif a == 8
     return 8
-  end
-  if a == 9 && b == 9 && c == 9 && d == 9 && e == 9 && f == 9
+  elsif a == 9 && b == 9 && c == 9 && d == 9 && e == 9 && f == 9
     return 9
   end
   unless a == 0
@@ -314,13 +308,16 @@ def many(a : Int, b : Int, c : Int, d : Int, e : Int, f : Int) : Int
   else
     2
   end
+  if b == 0
+    i = 1
+  end
   a
   a
   a
   i
 end
 EOF
-METRICS_OUT=$("$ROOT/build/tashfmt" --lint "$TMP/lint_metrics.tash" 2>&1 || true)
+METRICS_OUT=$(TASH_LINT_METRICS=1 "$ROOT/build/tashfmt" --lint "$TMP/lint_metrics.tash" 2>&1 || true)
 METRICS_OK=1
 for code in \
     Metrics/MethodLength Metrics/CyclomaticComplexity Metrics/AbcSize \

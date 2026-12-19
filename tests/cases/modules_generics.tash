@@ -58,7 +58,7 @@ puts user.role
 module Safe
   secret : Int = 7
   def public_value : Int
-    internal() + 1
+    internal + 1
   end
   private
   def internal : Int

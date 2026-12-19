@@ -21,9 +21,7 @@ module Std::Web::Route
       @allowed_header = ""
       i = 0
       while i < @methods.length
-        if @allowed_header != ""
-          @allowed_header = @allowed_header + ", "
-        end
+        @allowed_header = @allowed_header + ", " if @allowed_header != ""
         @allowed_header = @allowed_header + @methods[i]
         i = i + 1
       end
@@ -46,14 +44,10 @@ module Std::Web::Route
   end
 
   def method_rank(m : String) : Int
-    if @any_method
-      return 1
-    end
+    return 1 if @any_method
     i = 0
     while i < @methods.length
-      if @methods[i] == m
-        return 2
-      end
+      return 2 if @methods[i] == m
       i = i + 1
     end
     0
@@ -69,30 +63,22 @@ module Std::Web::Route
       p = @segments[i]
       if p.starts_with("*")
         name = p.substring(1, p.length - 1)
-        if name == ""
-          name = "wildcard"
-        end
+        name = "wildcard" if name == ""
         rem = ""
         j = i
         while j < segs.length
-          if j > i
-            rem = rem + "/"
-          end
+          rem = rem + "/" if j > i
           rem = rem + segs[j]
           j = j + 1
         end
         params[name] = rem
         return true
       end
-      if i >= segs.length
-        return false
-      end
+      return false if i >= segs.length
       v = segs[i]
       if p.starts_with(":")
         name = p.substring(1, p.length - 1)
-        if v == ""
-          return false
-        end
+        return false if v == ""
         params[name] = v
       elsif p != v
         return false

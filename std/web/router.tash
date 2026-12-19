@@ -95,13 +95,13 @@ module Std::Web::Router
     best = -1
     best_score = -1
     best_rank = -1
-    best_params = Std::Web::Params.empty_hash()
+    best_params = Std::Web::Params.empty_hash
     path_matched = false
     allowed = ""
     i = 0
     while i < @routes.length
       route = @routes[i]
-      tmp = Std::Web::Params.empty_hash()
+      tmp = Std::Web::Params.empty_hash
       if route.match_path(segs, tmp)
         path_matched = true
         rank = route.method_rank(ctx.effective_method)
@@ -115,9 +115,7 @@ module Std::Web::Router
           end
         else
           if route.allowed_header != "*"
-            if allowed != ""
-              allowed = allowed + ", "
-            end
+            allowed = allowed + ", " if allowed != ""
             allowed = allowed + route.allowed_header
           end
         end
@@ -125,9 +123,7 @@ module Std::Web::Router
       i = i + 1
     end
     ctx.path_matched = path_matched
-    if path_matched && best < 0
-      ctx.allowed_methods = allowed
-    end
+    ctx.allowed_methods = allowed if path_matched && best < 0
     if best >= 0
       ctx.path_params = best_params
       ctx.matched_pattern = @routes[best].pattern

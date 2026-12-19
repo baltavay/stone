@@ -17,23 +17,20 @@ module Std::Web::CallbackMiddleware
   def call(ctx : Std::Web::Context, nxt : Proc(Void))
     if !@after_next
       @callback.call(ctx)
-      if ctx.halted
-        return
-      end
-      nxt.call()
+      return if ctx.halted
+      nxt.call
     else
-      nxt.call()
+      nxt.call
       @callback.call(ctx)
     end
   end
 end
 
 module Std::Web::Pipeline
-  def self.run(middlewares : Array(Std::Web::Middleware), ctx : Std::Web::Context, handler : Proc(Std::Web::Context, Void))
+  def self.run(middlewares : Array(Std::Web::Middleware), ctx : Std::Web::Context,
+               handler : Proc(Std::Web::Context, Void))
     fn : Proc(Void) = proc do
-      unless ctx.halted
-        handler.call(ctx)
-      end
+      handler.call(ctx) unless ctx.halted
     end
     i = middlewares.length - 1
     while i >= 0
@@ -44,6 +41,6 @@ module Std::Web::Pipeline
       end
       i = i - 1
     end
-    fn.call()
+    fn.call
   end
 end

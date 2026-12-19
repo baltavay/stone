@@ -24,7 +24,7 @@ module Box
   def initialize(@x : Int, @y : Int = 3)
   end
   def sum : Int
-    @x + @y + default_val()
+    @x + @y + default_val
   end
   def default_val(extra : Int = 1) : Int
     extra

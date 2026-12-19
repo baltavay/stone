@@ -27,27 +27,19 @@ module Std::Web::Params
     while rest != "" && guard < 2000
       idx = rest.index_of(sep)
       seg = rest
-      if idx >= 0
-        seg = rest.substring(0, idx)
-      end
+      seg = rest.substring(0, idx) if idx >= 0
       if seg != ""
         eq = seg.index_of("=")
         if eq >= 0
           k = Std::Web::Params.decode_component(seg.substring(0, eq))
           v = Std::Web::Params.decode_component(seg.substring(eq + 1, seg.length - eq - 1))
-          if k != ""
-            out[k] = v
-          end
+          out[k] = v if k != ""
         else
           k = Std::Web::Params.decode_component(seg)
-          if k != ""
-            out[k] = ""
-          end
+          out[k] = "" if k != ""
         end
       end
-      if idx < 0
-        break
-      end
+      break if idx < 0
       step = idx + sep.length
       rest = rest.substring(step, rest.length - step)
       guard = guard + 1
@@ -66,27 +58,19 @@ module Std::Web::Params
     while rest != "" && guard < 200
       idx = rest.index_of(";")
       seg = rest
-      if idx >= 0
-        seg = rest.substring(0, idx)
-      end
-      seg = seg.strip()
+      seg = rest.substring(0, idx) if idx >= 0
+      seg = seg.strip
       if seg != ""
         eq = seg.index_of("=")
         if eq >= 0
-          k = seg.substring(0, eq).strip()
-          v = seg.substring(eq + 1, seg.length - eq - 1).strip()
-          if k != ""
-            out[k] = Std::Url.decode(v)
-          end
+          k = seg.substring(0, eq).strip
+          v = seg.substring(eq + 1, seg.length - eq - 1).strip
+          out[k] = Std::Url.decode(v) if k != ""
         else
-          if seg != ""
-            out[seg] = ""
-          end
+          out[seg] = "" if seg != ""
         end
       end
-      if idx < 0
-        break
-      end
+      break if idx < 0
       step = idx + 1
       rest = rest.substring(step, rest.length - step)
       guard = guard + 1
@@ -107,15 +91,9 @@ module Std::Web::Params
     while rest != "" && guard < 60
       slash = rest.index_of("/")
       seg = rest
-      if slash >= 0
-        seg = rest.substring(0, slash)
-      end
-      if seg != ""
-        segs.push(Std::Url.decode(seg))
-      end
-      if slash < 0
-        break
-      end
+      seg = rest.substring(0, slash) if slash >= 0
+      segs.push(Std::Url.decode(seg)) if seg != ""
+      break if slash < 0
       step = slash + 1
       rest = rest.substring(step, rest.length - step)
       guard = guard + 1
@@ -135,47 +113,25 @@ module Std::Web::Params
           start = -1
         end
       else
-        if start < 0
-          start = i
-        end
+        start = i if start < 0
       end
       i = i + 1
     end
-    if start >= 0
-      out.push(s.substring(start, s.length - start))
-    end
+    out.push(s.substring(start, s.length - start)) if start >= 0
     out
   end
 
   def self.normalize_method(m : String) : String
-    d = m.downcase()
-    if d == "get"
-      return "GET"
-    end
-    if d == "head"
-      return "HEAD"
-    end
-    if d == "post"
-      return "POST"
-    end
-    if d == "put"
-      return "PUT"
-    end
-    if d == "patch"
-      return "PATCH"
-    end
-    if d == "delete"
-      return "DELETE"
-    end
-    if d == "options"
-      return "OPTIONS"
-    end
-    if d == "trace"
-      return "TRACE"
-    end
-    if d == "connect"
-      return "CONNECT"
-    end
+    d = m.downcase
+    return "GET" if d == "get"
+    return "HEAD" if d == "head"
+    return "POST" if d == "post"
+    return "PUT" if d == "put"
+    return "PATCH" if d == "patch"
+    return "DELETE" if d == "delete"
+    return "OPTIONS" if d == "options"
+    return "TRACE" if d == "trace"
+    return "CONNECT" if d == "connect"
     m
   end
 
@@ -186,17 +142,11 @@ module Std::Web::Params
     end
     tail = path
     if tail == "" || tail == "/"
-      if base == ""
-        return "/"
-      end
+      return "/" if base == ""
       return base
     end
-    unless tail.starts_with("/")
-      tail = "/" + tail
-    end
-    if base == ""
-      return tail
-    end
+    tail = "/" + tail unless tail.starts_with("/")
+    return tail if base == ""
     base + tail
   end
 end

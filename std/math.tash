@@ -71,9 +71,7 @@ module Std::Math
   end
 
   def self.pow(base : Int, exp : Int) : Int
-    if exp < 0
-      panic("Std::Math.pow requires a non-negative exponent")
-    end
+    panic("Std::Math.pow requires a non-negative exponent") if exp < 0
     result = 1
     i = 0
     while i < exp

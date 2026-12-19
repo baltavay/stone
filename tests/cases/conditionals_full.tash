@@ -1,11 +1,11 @@
 x = 5
 
-unless false
+if !false
   puts "unless-true"
 else
   puts "bad"
 end
-unless true
+if !true
   puts "bad"
 else
   puts "unless-else"
@@ -30,14 +30,14 @@ else
 end
 puts label
 
-other = unless x > 10
+other = if !(x > 10)
   7
 else
   8
 end
 puts other
 
-assigned = if true
+assigned = if x == 5
   z = 9
 else
   z = 0

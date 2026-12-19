@@ -19,9 +19,10 @@ end
 alias U = A | B | C
 
 def make(n : Int) : U
-  if n == 1
+  case n
+  when 1
     A.new(10)
-  elsif n == 2
+  when 2
     B.new(20)
   else
     C.new(30)

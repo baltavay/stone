@@ -1,4 +1,5 @@
-unless false
+flag = false
+unless flag
   puts 1
 elsif true
   puts 2

@@ -23,12 +23,8 @@ def count_to_five : Int
   total = 0
   while i < 10
     i += 1
-    if i == 3
-      continue
-    end
-    if i > 5
-      break
-    end
+    continue if i == 3
+    break if i > 5
     total += i
   end
   total
@@ -40,5 +36,6 @@ puts classify(0)
 puts classify(7)
 puts count_to_five
 puts "a" + "b"
-puts "abc" == "abc"
+text = "abc"
+puts text == "abc"
 puts "sum=#{sum_to(4)}, ok=#{true}"

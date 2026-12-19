@@ -49,7 +49,7 @@ puts forward(4) do |v|
   v + 1
 end
 
-c : Proc(Int, Int) = make_counter()
+c : Proc(Int, Int) = make_counter
 puts c.call(1)
 puts c.call(2)
 puts c.call(3)

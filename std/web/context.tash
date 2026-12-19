@@ -38,15 +38,13 @@ module Std::Web::Context
     @referer = @request.referer
     @user_agent = @request.user_agent
     @remote_addr = @request.remote_addr
-    @path_params = Std::Web::Params.empty_hash()
+    @path_params = Std::Web::Params.empty_hash
     @query_params = Std::Web::Params.parse_query(@query)
-    @form_params = Std::Web::Params.empty_hash()
-    ct = @content_type.downcase()
-    if ct.starts_with("application/x-www-form-urlencoded")
-      @form_params = Std::Web::Params.parse_query(@body)
-    end
+    @form_params = Std::Web::Params.empty_hash
+    ct = @content_type.downcase
+    @form_params = Std::Web::Params.parse_query(@body) if ct.starts_with("application/x-www-form-urlencoded")
     @cookies = Std::Web::Params.parse_cookies(@request.cookies)
-    @attributes = Std::Web::Params.empty_hash()
+    @attributes = Std::Web::Params.empty_hash
     @halted = false
     @path_matched = false
     @allowed_methods = ""
@@ -58,36 +56,24 @@ module Std::Web::Context
   end
 
   def path_param(name : String) : String
-    if @path_params.has?(name)
-      return @path_params[name]
-    end
+    return @path_params[name] if @path_params.has?(name)
     ""
   end
 
   def query_param(name : String) : String
-    if @query_params.has?(name)
-      return @query_params[name]
-    end
+    return @query_params[name] if @query_params.has?(name)
     ""
   end
 
   def form_param(name : String) : String
-    if @form_params.has?(name)
-      return @form_params[name]
-    end
+    return @form_params[name] if @form_params.has?(name)
     ""
   end
 
   def param(name : String) : String
-    if @path_params.has?(name)
-      return @path_params[name]
-    end
-    if @query_params.has?(name)
-      return @query_params[name]
-    end
-    if @form_params.has?(name)
-      return @form_params[name]
-    end
+    return @path_params[name] if @path_params.has?(name)
+    return @query_params[name] if @query_params.has?(name)
+    return @form_params[name] if @form_params.has?(name)
     ""
   end
 
@@ -100,16 +86,12 @@ module Std::Web::Context
   end
 
   def cookie(name : String) : String
-    if @cookies.has?(name)
-      return @cookies[name]
-    end
+    return @cookies[name] if @cookies.has?(name)
     ""
   end
 
   def attr(name : String) : String
-    if @attributes.has?(name)
-      return @attributes[name]
-    end
+    return @attributes[name] if @attributes.has?(name)
     ""
   end
 

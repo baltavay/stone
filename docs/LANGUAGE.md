@@ -191,9 +191,11 @@ end
 
 - Parameter list parentheses may be omitted only when there are no parameters:
   `def main : Int` and `def value : Int` are valid.
-- Calls use parentheses (`add(2, 3)`). Zero-argument calls may omit parentheses when the
-  identifier is not a local variable (`foo` calls `def foo` if it has no params; a local
-  shadows it).
+- Calls use parentheses for arguments (`add(2, 3)`). Zero-argument calls omit parentheses
+  when the identifier is not a local variable (`foo` calls `def foo` if it has no required
+  params; a local shadows it). Zero-argument module methods, `Proc#call`, and zero-argument
+  `Std::*` intrinsics also accept the parentheses-free form; the linter enforces omitting
+  empty `()`.
 - Parentheses may be omitted for function calls with arguments when they appear on the same
   line and start with a literal, `@field`, or non-keyword identifier:
   `greet "Bob", 2`. Evaluation and type checking are identical to `greet("Bob", 2)`.
@@ -1464,15 +1466,20 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
 
 - **Layout:** `TrailingWhitespace`, `Tab`, `IndentationWidth` (odd leading spaces),
   `EndOfLine` (CRLF), `EmptyLines` (consecutive blank lines), `TrailingEmptyLines`,
-  `LineLength` (>120 Unicode chars), `EndOfFileNewline`, `LeadingCommentSpace`,
+  `LineLength` (>120 Unicode chars on lines without string literals; Tash has no
+  heredocs, so HTML/SQL string lines are ignored), `EndOfFileNewline`, `LeadingCommentSpace`,
   `SpaceBeforeComment`, `EmptyComment`, `ExtraSpacing`, `SpaceAroundOperators`,
   `SpaceAfterComma`, `SpaceBeforeComma`, `SpaceAfterColon`,
   `SpaceAfterKeyword`, `SpaceInsideParens`, `SpaceAroundBlockParameters`.
 - **Style:** `Semicolon`, `DefWithParentheses`, `NegatedIf`, `NumericLiterals`,
-  `RedundantSelf`, `CaseLikeIf` (repeated `if var == literal` comparisons), `IfUnlessModifier`
-  (single-line `if`/`unless` bodies), `UnlessElse`.
-- **Metrics:** `MethodLength` (max 10 code lines), `CyclomaticComplexity` (max 7),
-  `AbcSize` (max 17), `ParameterLists` (max 5 parameters).
+  `RedundantSelf`, `CaseLikeIf` (an `if`/`elsif` chain comparing the same variable with
+  `==` literals), `IfUnlessModifier` (single-line `if`/`unless` bodies, excluding
+  expression-valued conditionals and suggestions over 120 chars), `UnlessElse`,
+  `MethodCallWithoutArgsParentheses` (write `call`, not `call()`).
+- **Metrics (opt-in):** set `TASH_LINT_METRICS=1` to enable `MethodLength` (max 10 code
+  lines), `CyclomaticComplexity` (max 7), `AbcSize` (max 17), and `ParameterLists`
+  (max 5 parameters). Tash's module/rendering style makes these advisory rather than
+  default lint failures.
 - **Naming:** `MethodName` (snake_case), `ClassAndModuleCamelCase`, `VariableName`
   (snake_case on `name = ...`).
 - **Lint:** `LiteralAsCondition`, `BinaryOperatorWithIdenticalOperands`,
