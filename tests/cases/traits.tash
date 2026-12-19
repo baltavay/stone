@@ -1,5 +1,7 @@
 module Named
+
   abstract def label : String
+
   def greet : String
     "hi #{label}"
   end
@@ -7,14 +9,17 @@ end
 
 module Aged
   include Named
+
   abstract def age : Int
 end
 
 module Circle
   radius : Int
+
   def initialize(@radius : Int = 0)
   end
   include Named
+
   def label : String
     "circle"
   end
@@ -22,6 +27,7 @@ end
 
 module Rect
   include Named
+
   def label : String
     "rect"
   end
@@ -29,12 +35,15 @@ end
 
 module Person
   name : String
+
   def initialize(@name : String)
   end
   include Aged
+
   def label : String
     @name
   end
+
   def age : Int
     30
   end
@@ -42,6 +51,7 @@ end
 
 module NamedMixin
   include Named
+
   def label : String
     "mixin"
   end
@@ -53,8 +63,10 @@ end
 
 module Holder
   item : Named
+
   def initialize(@item : Named)
   end
+
   def label : String
     "held #{@item.label}"
   end
@@ -62,19 +74,23 @@ end
 
 module Box(T)
   item : T
+
   def initialize(@item : T)
   end
+
   def get : T
     @item
   end
 end
 
 module Show(T)
+
   abstract def value : T
 end
 
 module Answer
   include Show(Int)
+
   def value : Int
     42
   end
@@ -169,8 +185,11 @@ s : Show(Int) = Answer.new
 puts s.value
 
 module Scalar
+
   abstract def n : Int
+
   abstract def touch : Void
+
   def twice(x : Int = 2) : Int
     n * x
   end
@@ -178,9 +197,11 @@ end
 
 module One
   include Scalar
+
   def n : Int
     1
   end
+
   def touch : Void
     puts "touch one"
   end

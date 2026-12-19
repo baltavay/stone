@@ -39,6 +39,7 @@ module Box
 end
 
 module Dsl
+
   def self.section(title : String) : Void
     puts "begin #{title}"
     yield

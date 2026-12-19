@@ -1,10 +1,12 @@
 module Named
+
   def label : String
     "name=#{@name}"
   end
 end
 
 module Factory
+
   def self.origin : Point
     Point.new("origin", 0, 0)
   end

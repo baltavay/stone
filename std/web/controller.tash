@@ -3,6 +3,7 @@
 # `initialize(@ctx : Std::Web::Context)`, includes this module, and exposes
 # actions (methods) that inspect the request and render a response.
 module Std::Web::Controller
+
   def request : Std::Http::Request
     @ctx.request
   end

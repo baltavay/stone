@@ -11,8 +11,8 @@ module Std::Web::Route
   specificity : Int
 
   def initialize(@methods : Array(String), @any_method : Bool, @pattern : String,
-                 @handler : Proc(Std::Web::Context, Void),
-                 @middlewares : Array(Std::Web::Middleware))
+    @handler : Proc(Std::Web::Context, Void),
+    @middlewares : Array(Std::Web::Middleware))
     @segments = Std::Web::Params.split_path(@pattern)
     if @any_method
       @allowed_header = "*"

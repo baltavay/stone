@@ -1,8 +1,11 @@
 module Named
+
   abstract def label : String
 end
+
 module Bad
   include Named
+
   def label : Int
     1
   end

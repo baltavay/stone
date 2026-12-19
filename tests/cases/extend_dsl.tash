@@ -1,4 +1,5 @@
 module Dsl
+
   def self.greet(name : String, times : Int) : Void
     i = 0
     while i < times
@@ -13,6 +14,7 @@ module Dsl
 end
 
 module PlainDsl
+
   def shout(text : String) : Void
     puts "shout #{text}"
   end

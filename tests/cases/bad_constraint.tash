@@ -1,4 +1,5 @@
 module Named
+
   def label : String
     "x"
   end

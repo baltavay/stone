@@ -1,3 +1,4 @@
 module Std::Web::Middleware
+
   abstract def call(ctx : Std::Web::Context, nxt : Proc(Void))
 end

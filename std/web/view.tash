@@ -3,6 +3,7 @@
 # module and define a `ctx : Std::Web::Context` field, or use the static
 # helpers directly while receiving application data explicitly.
 module Std::Web::View
+
   def context : Std::Web::Context
     @ctx
   end

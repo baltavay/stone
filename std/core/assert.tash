@@ -1,4 +1,5 @@
 module Std::Core::Assert
+
   def self.assert(condition : Bool, message : String) : Void
     panic(message) unless condition
   end

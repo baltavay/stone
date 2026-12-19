@@ -21,11 +21,14 @@ puts scale(3, b: 4)
 module Box
   x : Int
   y : Int = 9
+
   def initialize(@x : Int, @y : Int = 3)
   end
+
   def sum : Int
     @x + @y + default_val
   end
+
   def default_val(extra : Int = 1) : Int
     extra
   end
@@ -39,6 +42,7 @@ puts b.default_val(extra: 4)
 
 module M
   v : Int = 5
+
   def show(extra : Int = @v) : Int
     extra
   end

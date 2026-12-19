@@ -1,4 +1,5 @@
 module Greeter
+
   def self.message : String
     "Hello from required module!"
   end

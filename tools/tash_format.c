@@ -335,6 +335,7 @@ static bool need_space(const Tok *prev, const Tok *cur, bool prev_unary, bool cu
             return false;
         }
         if (strcmp(c, "(") == 0) {
+            if (prev_unary) return false;
             if (prev->kind == TK_WORD && !is_space_before_paren_keyword(p)) return false;
             if (prev->kind == TK_PUNCT && (strcmp(p, "(") == 0 || strcmp(p, "@") == 0 ||
                                            strcmp(p, ".") == 0 || strcmp(p, "::") == 0)) return false;
@@ -342,9 +343,10 @@ static bool need_space(const Tok *prev, const Tok *cur, bool prev_unary, bool cu
         }
         if (strcmp(c, ":") == 0 || strcmp(c, "?") == 0) return true;
         if (strcmp(c, "@") == 0) {
+            if (prev_unary) return false;
             if (prev->kind == TK_PUNCT && (strcmp(p, "(") == 0 || strcmp(p, "@") == 0 ||
                                            strcmp(p, ".") == 0 || strcmp(p, "::") == 0 ||
-                                           strcmp(p, "[") == 0 || strcmp(p, ",") == 0)) return false;
+                                           strcmp(p, "[") == 0)) return false;
             return true;
         }
         if (strcmp(c, "|") == 0) return true;
@@ -380,11 +382,25 @@ static bool need_space(const Tok *prev, const Tok *cur, bool prev_unary, bool cu
     return false;
 }
 
+static bool tokens_start_def(Tok **toks, int n) {
+    int i = 0;
+    while (i < n && toks[i]->kind == TK_WORD &&
+           (strcmp(toks[i]->text, "private") == 0 ||
+            strcmp(toks[i]->text, "public") == 0 ||
+            strcmp(toks[i]->text, "protected") == 0 ||
+            strcmp(toks[i]->text, "abstract") == 0)) {
+        i++;
+    }
+    return i < n && toks[i]->kind == TK_WORD && strcmp(toks[i]->text, "def") == 0;
+}
+
 static void render_tokens(SB *out, Tok **toks, int n, int indent) {
     for (int i = 0; i < indent * 2; i++) sb_putc(out, ' ');
     const Tok *prev = NULL;
     bool prev_unary = false;
     bool pipe_open = false;
+    bool def_line = tokens_start_def(toks, n);
+    int paren_depth = 0;
     for (int i = 0; i < n; i++) {
         Tok *t = toks[i];
         if (t->kind == TK_COMMENT) {
@@ -419,8 +435,14 @@ static void render_tokens(SB *out, Tok **toks, int n, int indent) {
                 sp = need_space(prev, t, prev_unary, cur_unary);
             }
         }
+        if (t->kind == TK_PUNCT && strcmp(t->text, ":") == 0 &&
+            !def_line && paren_depth > 0 && prev && prev->kind == TK_WORD) {
+            sp = false;
+        }
         if (sp) sb_putc(out, ' ');
         sb_puts(out, t->text);
+        if (t->kind == TK_PUNCT && strcmp(t->text, "(") == 0) paren_depth++;
+        else if (t->kind == TK_PUNCT && strcmp(t->text, ")") == 0 && paren_depth > 0) paren_depth--;
         prev = t;
         prev_unary = cur_unary;
     }
@@ -441,11 +463,11 @@ static int next_level_for_line(Tok **toks, int n, int level, int *display_out) {
     int display = level;
     if ((starts_closer || starts_branch) && display > 0) display--;
     *display_out = display;
-    if (!first_word) return level;
 
     int opens = 0, ends = 0;
-    bool first_is_loop = strcmp(first_word, "while") == 0 || strcmp(first_word, "until") == 0 ||
-                         strcmp(first_word, "for") == 0 || strcmp(first_word, "loop") == 0;
+    bool first_is_loop = first_word && (strcmp(first_word, "while") == 0 ||
+                         strcmp(first_word, "until") == 0 || strcmp(first_word, "for") == 0 ||
+                         strcmp(first_word, "loop") == 0);
     for (int i = 0; i < n; i++) {
         Tok *t = toks[i];
         if (t->kind != TK_WORD) continue;
@@ -458,8 +480,20 @@ static int next_level_for_line(Tok **toks, int n, int level, int *display_out) {
         }
         if (strcmp(w, "end") == 0) {
             ends++;
-        } else if (strcmp(w, "module") == 0 || strcmp(w, "def") == 0 ||
-                   strcmp(w, "if") == 0 || strcmp(w, "unless") == 0 ||
+        } else if (strcmp(w, "module") == 0) {
+            opens++;
+        } else if (strcmp(w, "def") == 0) {
+            bool is_abstract = false;
+            for (int k = i - 1; k >= 0; k--) {
+                if (toks[k]->kind != TK_WORD) continue;
+                const char *pw = toks[k]->text;
+                if (strcmp(pw, "private") == 0 || strcmp(pw, "public") == 0 ||
+                    strcmp(pw, "protected") == 0) continue;
+                if (strcmp(pw, "abstract") == 0) is_abstract = true;
+                break;
+            }
+            if (!is_abstract) opens++;
+        } else if (strcmp(w, "if") == 0 || strcmp(w, "unless") == 0 ||
                    strcmp(w, "while") == 0 || strcmp(w, "until") == 0 ||
                    strcmp(w, "for") == 0 || strcmp(w, "case") == 0 ||
                    strcmp(w, "begin") == 0 || strcmp(w, "loop") == 0) {
@@ -478,6 +512,122 @@ static int next_level_for_line(Tok **toks, int n, int level, int *display_out) {
     if (starts_branch) next++;
     if (next < 0) next = 0;
     return next;
+}
+
+static bool line_is_blank(const char *s, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (s[i] != ' ' && s[i] != '\t' && s[i] != '\r') return false;
+    }
+    return true;
+}
+
+static size_t line_indent_width(const char *s, size_t len) {
+    size_t i = 0, w = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) {
+        w += s[i] == '\t' ? 4 : 1;
+        i++;
+    }
+    return w;
+}
+
+static bool line_is_comment_only(const char *s, size_t len) {
+    size_t i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
+    return i < len && s[i] == '#';
+}
+
+static bool word_equals(const char *s, size_t len, const char *w) {
+    return strlen(w) == len && strncmp(s, w, len) == 0;
+}
+
+/* A declaration block starts with module / def / abstract def / visibility def. */
+static bool line_is_declaration(const char *s, size_t len) {
+    size_t i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
+    bool saw_prefix = false;
+    while (i < len) {
+        size_t start = i;
+        while (i < len && (isalnum((unsigned char)s[i]) || s[i] == '_' || s[i] == '?' || s[i] == '!')) i++;
+        if (i == start) return false;
+        size_t wl = i - start;
+        const char *w = s + start;
+        if (word_equals(w, wl, "module") || word_equals(w, wl, "def")) {
+            if (i < len && s[i] != ' ' && s[i] != '\t') return false;
+            if (word_equals(w, wl, "module") && saw_prefix) return false;
+            return true;
+        }
+        if (word_equals(w, wl, "private") || word_equals(w, wl, "public") ||
+            word_equals(w, wl, "protected") || word_equals(w, wl, "abstract")) {
+            saw_prefix = true;
+            while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
+static char **split_source_lines(const char *src, size_t **lens_out, int *count_out) {
+    int cap = 8, n = 0;
+    char **lines = malloc(sizeof(char *) * (size_t)cap);
+    size_t *lens = malloc(sizeof(size_t) * (size_t)cap);
+    if (!lines || !lens) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    const char *p = src;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        if (len > 0 && p[len - 1] == '\r') len--;
+        if (n == cap) {
+            cap *= 2;
+            lines = realloc(lines, sizeof(char *) * (size_t)cap);
+            lens = realloc(lens, sizeof(size_t) * (size_t)cap);
+            if (!lines || !lens) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+        }
+        lines[n] = strndup(p, len);
+        lens[n] = len;
+        n++;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (n == 0) { free(lines); free(lens); lines = NULL; lens = NULL; }
+    *lens_out = lens;
+    *count_out = n;
+    return lines;
+}
+
+static void free_source_lines(char **lines, int n) {
+    for (int i = 0; i < n; i++) free(lines[i]);
+    free(lines);
+}
+
+static char *apply_decl_blank_lines(const char *text) {
+    size_t *lens = NULL;
+    int n = 0;
+    char **lines = split_source_lines(text, &lens, &n);
+    if (n == 0 || !lines) return xstrdup(text);
+    bool *insert = calloc((size_t)n, sizeof(bool));
+    if (!insert) { fputs("tash_format: out of memory\n", stderr); exit(1); }
+    for (int i = 0; i < n; i++) {
+        if (!line_is_declaration(lines[i], lens[i])) continue;
+        size_t indent = line_indent_width(lines[i], lens[i]);
+        int j = i;
+        while (j > 0 && line_is_comment_only(lines[j - 1], lens[j - 1]) &&
+               line_indent_width(lines[j - 1], lens[j - 1]) == indent) {
+            j--;
+        }
+        if (j > 0 && !line_is_blank(lines[j - 1], lens[j - 1])) insert[j] = true;
+    }
+    SB out;
+    memset(&out, 0, sizeof(out));
+    for (int i = 0; i < n; i++) {
+        if (insert[i]) sb_putc(&out, '\n');
+        sb_puts(&out, lines[i]);
+        sb_putc(&out, '\n');
+    }
+    free(insert);
+    free_source_lines(lines, n);
+    free(lens);
+    return sb_take(&out);
 }
 
 char *tash_format_source(const char *source) {
@@ -522,7 +672,10 @@ char *tash_format_source(const char *source) {
     }
     free(line);
     toks_free(&tl);
-    return sb_take(&out);
+    char *base = sb_take(&out);
+    char *result = apply_decl_blank_lines(base);
+    free(base);
+    return result;
 }
 
 /* ------------------------------------------------------------------ */
@@ -807,6 +960,28 @@ static bool linter_in_type_method_at(const TokList *tl, int idx) {
     return true;
 }
 
+static void lint_declaration_blank_lines(DiagVec *v, const char *source) {
+    size_t *lens = NULL;
+    int n = 0;
+    char **lines = split_source_lines(source, &lens, &n);
+    if (n == 0 || !lines) return;
+    for (int i = 0; i < n; i++) {
+        if (!line_is_declaration(lines[i], lens[i])) continue;
+        size_t indent = line_indent_width(lines[i], lens[i]);
+        int j = i;
+        while (j > 0 && line_is_comment_only(lines[j - 1], lens[j - 1]) &&
+               line_indent_width(lines[j - 1], lens[j - 1]) == indent) {
+            j--;
+        }
+        if (j > 0 && !line_is_blank(lines[j - 1], lens[j - 1])) {
+            diag_push(v, i, (int)indent, 1, "Layout/EmptyLineBetweenDefs",
+                      "add an empty line between methods or modules");
+        }
+    }
+    free_source_lines(lines, n);
+    free(lens);
+}
+
 TashLintDiag *tash_lint_source(const char *source, int *out_count) {
     DiagVec v;
     memset(&v, 0, sizeof(v));
@@ -905,9 +1080,7 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                   "missing newline at end of file");
     }
 
-    if (!v.count) {
-        /* Still run token-based checks even if line checks were clean. */
-    }
+    lint_declaration_blank_lines(&v, source);
     TokList tl = tokenize(source);
     const Tok *prev = NULL;
     bool pipe_open = false;

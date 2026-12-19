@@ -1,4 +1,5 @@
 require "std/http"
+
 # Per-request framework context: wraps Std::Http::Context with parsed params,
 # cookies, request attributes, response helpers and halt state.
 module Std::Web::Context

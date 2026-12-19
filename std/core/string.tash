@@ -1,4 +1,5 @@
 module Std::Core::String
+
   def self.concat(a : String, b : String) : String
     a + b
   end

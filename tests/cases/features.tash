@@ -6,12 +6,15 @@ end
 
 module Box
   value : Int32
+
   def initialize(@value : Int32)
   end
+
   def bump : Int32
     @value += 1
     @value
   end
+
   def doubled : Int32
     @value * 2
   end

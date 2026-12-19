@@ -358,6 +358,7 @@ fi
 
 cat > "$TMP/lint_type_method_self.tash" <<'EOF'
 module M
+
   def self.first : Int
     self.second
   end
@@ -372,6 +373,47 @@ if [ -z "$LINT_TYPE_SELF" ]; then
     pass_test "linter-type-method-self"
 else
     fail_test "linter-type-method-self: $LINT_TYPE_SELF"
+fi
+
+cat > "$TMP/blank_lines.tash" <<'EOF'
+module A
+  def one : Int
+    1
+  end
+  def two : Int
+    2
+  end
+end
+module B
+  def three : Int
+    3
+  end
+end
+EOF
+BLANK_LINT=$("$ROOT/build/tashfmt" --lint "$TMP/blank_lines.tash" 2>&1 || true)
+if [[ "$BLANK_LINT" == *"Layout/EmptyLineBetweenDefs"* ]] && \
+   [[ "$BLANK_LINT" == *"blank_lines.tash:2:"* ]] && \
+   [[ "$BLANK_LINT" == *"blank_lines.tash:5:"* ]] && \
+   [[ "$BLANK_LINT" == *"blank_lines.tash:9:"* ]] && \
+   [[ "$BLANK_LINT" == *"blank_lines.tash:10:"* ]]; then
+    pass_test "linter-empty-line-between-defs"
+else
+    fail_test "linter-empty-line-between-defs: $BLANK_LINT"
+fi
+BLANK_FMT=$("$ROOT/build/tashfmt" "$TMP/blank_lines.tash")
+if [[ "$BLANK_FMT" == *$'module A\n\n  def one'* ]] && \
+   [[ "$BLANK_FMT" == *$'  end\n\n  def two'* ]] && \
+   [[ "$BLANK_FMT" == *$'end\n\nmodule B\n\n  def three'* ]] && \
+   [ -z "$("$ROOT/build/tashfmt" --lint <(printf '%s\n' "$BLANK_FMT") 2>&1 || true)" ]; then
+    pass_test "formatter-empty-line-between-defs"
+else
+    fail_test "formatter-empty-line-between-defs: $BLANK_FMT"
+fi
+NAMED_FMT=$(printf 'puts add(1, c: 20)\n' | "$ROOT/build/tashfmt")
+if [ "$NAMED_FMT" = "puts add(1, c: 20)" ]; then
+    pass_test "formatter-named-argument-colon"
+else
+    fail_test "formatter-named-argument-colon: $NAMED_FMT"
 fi
 
 cat > "$TMP/lint_nested_module.tash" <<'EOF'

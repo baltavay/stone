@@ -1,4 +1,5 @@
 module Std::Core::Math
+
   def self.abs(n : Int) : Int
     if n < 0
       -n

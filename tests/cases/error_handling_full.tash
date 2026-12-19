@@ -1,6 +1,7 @@
 module ErrInfo
   msg : String
   code : Int
+
   def initialize(@msg : String, @code : Int)
   end
 end

@@ -1,17 +1,20 @@
 module A
   x : Int
+
   def initialize(@x : Int)
   end
 end
 
 module B
   y : Int
+
   def initialize(@y : Int)
   end
 end
 
 module C
   z : Int
+
   def initialize(@z : Int)
   end
 end

@@ -3,7 +3,9 @@
 # `initialize(@db : Int)`/`@table = "..."`, then includes this module for
 # query, row lookup, count and mutation helpers.
 require "std/buf"
+
 module Std::Web::Model
+
   def quote(s : String) : String
     Std::Sqlite.quote(s)
   end

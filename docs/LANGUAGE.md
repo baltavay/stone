@@ -1513,6 +1513,8 @@ to the real path while compiling the unsaved buffer text.
 - `do |params|` block parameter spacing; union `|` remains spaced.
 - Comments are re-indented, trailing whitespace is removed, inline comments get one space
   before `#`, bare `#comment` gets `# comment`, and CRLF becomes LF.
+- An empty line is inserted before every `module` / `def` (including visibility and
+  `abstract def`) declaration block, with attached leading doc comments kept together.
 - Consecutive blank lines collapse to one; leading/trailing blank lines are dropped; the file
   ends with one newline.
 - String literals (including interpolation/multiline strings) and comment contents are
@@ -1529,6 +1531,8 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
 
 - **Layout:** `TrailingWhitespace`, `Tab`, `IndentationWidth` (odd leading spaces),
   `EndOfLine` (CRLF), `EmptyLines` (consecutive blank lines), `TrailingEmptyLines`,
+  `EmptyLineBetweenDefs` (methods and modules must be separated by an empty line; the
+  formatter inserts one automatically, after leading doc comments too),
   `LineLength` (>120 Unicode chars on lines without string literals; Tash has no
   heredocs, so HTML/SQL string lines are ignored), `EndOfFileNewline`, `LeadingCommentSpace`,
   `SpaceBeforeComment`, `EmptyComment`, `ExtraSpacing`, `SpaceAroundOperators`,
