@@ -90,14 +90,6 @@ static void toks_free(TokList *tl) {
     memset(tl, 0, sizeof(*tl));
 }
 
-static int utf8_len(const char *s) {
-    int n = 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if ((*p & 0xC0) != 0x80) n++;
-    }
-    return n;
-}
-
 static const char *const PREFIX_KEYWORDS[] = {
     "return", "puts", "yield", "if", "unless", "while", "until", "when", "elsif",
     "else", "case", "in", "do", "then", "and", "or", "not", "rescue", "ensure",
@@ -694,14 +686,6 @@ typedef enum MetricBlockKind {
     MB_DO
 } MetricBlockKind;
 
-typedef struct CmpSeen {
-    const char *var;
-    int line;
-    int col;
-    int len;
-    bool warned;
-} CmpSeen;
-
 typedef struct MetricFrame {
     MetricBlockKind kind;
     int line;
@@ -726,9 +710,6 @@ typedef struct MetricFrame {
     const char **locals;
     int local_count;
     int local_cap;
-    CmpSeen *cmps;
-    int cmp_count;
-    int cmp_cap;
 } MetricFrame;
 
 static MetricFrame *active_def_frame(MetricFrame *frames, int count) {
@@ -766,31 +747,12 @@ static bool metric_has_local(const MetricFrame *f, const char *name) {
     return false;
 }
 
-static CmpSeen *metric_find_cmp(MetricFrame *f, const char *var) {
-    for (int i = 0; i < f->cmp_count; i++) {
-        if (strcmp(f->cmps[i].var, var) == 0) return &f->cmps[i];
-    }
-    return NULL;
-}
-
-static void metric_add_cmp(MetricFrame *f, CmpSeen c) {
-    if (f->cmp_count == f->cmp_cap) {
-        f->cmp_cap = f->cmp_cap ? f->cmp_cap * 2 : 4;
-        f->cmps = realloc(f->cmps, sizeof(CmpSeen) * (size_t)f->cmp_cap);
-        if (!f->cmps) { fputs("tash_format: out of memory\n", stderr); exit(1); }
-    }
-    f->cmps[f->cmp_count++] = c;
-}
-
 static void metric_free_frame(MetricFrame *f) {
     free(f->locals);
-    free(f->cmps);
     free(f->cmp_var);
     f->cmp_var = NULL;
     f->locals = NULL;
-    f->cmps = NULL;
     f->local_count = 0;
-    f->cmp_count = 0;
 }
 
 static int line_code_chars(const char *line, size_t len) {

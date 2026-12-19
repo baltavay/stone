@@ -446,7 +446,7 @@ int64_t tash_array_len(void *array) {
 int64_t tash_array_pop(void *array) {
     TashArray *a = (TashArray *)array;
     if (a == NULL || a->len == 0) {
-        tash_panic(tash_str_new("Array pop on empty array", 25));
+        tash_panic(tash_str_new("Array pop on empty array", 24));
     }
     return a->data[--a->len];
 }
@@ -459,7 +459,7 @@ void tash_array_clear(void *array) {
 void *tash_slice_new(void *array, int64_t start, int64_t len) {
     TashArray *a = (TashArray *)array;
     if (a == NULL || start < 0 || len < 0 || start > a->len || len > a->len - start) {
-        tash_panic(tash_str_new("Slice range out of bounds", 26));
+        tash_panic(tash_str_new("Slice range out of bounds", 25));
     }
     TashSlice *s = (TashSlice *)tash_alloc((int64_t)sizeof(TashSlice));
     s->array = a;
@@ -524,7 +524,7 @@ int8_t tash_hash_has(void *hash, int64_t key, int64_t key_kind) {
 int64_t tash_hash_get(void *hash, int64_t key, int64_t key_kind) {
     TashHashEntry *e = tash_hash_find((TashHash *)hash, key, key_kind, NULL);
     if (e == NULL) {
-        tash_panic(tash_str_new("Hash key not found", 20));
+        tash_panic(tash_str_new("Hash key not found", 18));
     }
     return e->value;
 }
@@ -587,13 +587,13 @@ static TashHashEntry *tash_hash_nth(TashHash *h, int64_t index) {
 
 int64_t tash_hash_key_at(void *hash, int64_t index) {
     TashHashEntry *e = tash_hash_nth((TashHash *)hash, index);
-    if (e == NULL) tash_panic(tash_str_new("Hash index out of bounds", 26));
+    if (e == NULL) tash_panic(tash_str_new("Hash index out of bounds", 24));
     return e->key;
 }
 
 int64_t tash_hash_value_at(void *hash, int64_t index) {
     TashHashEntry *e = tash_hash_nth((TashHash *)hash, index);
-    if (e == NULL) tash_panic(tash_str_new("Hash index out of bounds", 26));
+    if (e == NULL) tash_panic(tash_str_new("Hash index out of bounds", 24));
     return e->value;
 }
 

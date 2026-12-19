@@ -47,15 +47,15 @@ typedef struct Subst {
     int cap;
 } Subst;
 
-static Type ty_void(void) { Type t = { TY_VOID, "Void" }; return t; }
-static Type ty_int64(void) { Type t = { TY_INT64, "Int64" }; return t; }
-static Type ty_int32(void) { Type t = { TY_INT32, "Int32" }; return t; }
-static Type ty_float64(void) { Type t = { TY_FLOAT64, "Float64" }; return t; }
-static Type ty_bool(void) { Type t = { TY_BOOL, "Bool" }; return t; }
-static Type ty_string(void) { Type t = { TY_STRING, "String" }; return t; }
-static Type ty_module(const char *name) { Type t = { TY_MODULE, name }; return t; }
-static Type ty_trait(const char *name) { Type t = { TY_TRAIT, name }; return t; }
-static Type ty_union(const char *name) { Type t = { TY_UNION, name }; return t; }
+static Type ty_void(void) { Type t = { TY_VOID, "Void", NULL, 0 }; return t; }
+static Type ty_int64(void) { Type t = { TY_INT64, "Int64", NULL, 0 }; return t; }
+static Type ty_int32(void) { Type t = { TY_INT32, "Int32", NULL, 0 }; return t; }
+static Type ty_float64(void) { Type t = { TY_FLOAT64, "Float64", NULL, 0 }; return t; }
+static Type ty_bool(void) { Type t = { TY_BOOL, "Bool", NULL, 0 }; return t; }
+static Type ty_string(void) { Type t = { TY_STRING, "String", NULL, 0 }; return t; }
+static Type ty_module(const char *name) { Type t = { TY_MODULE, name, NULL, 0 }; return t; }
+static Type ty_trait(const char *name) { Type t = { TY_TRAIT, name, NULL, 0 }; return t; }
+static Type ty_union(const char *name) { Type t = { TY_UNION, name, NULL, 0 }; return t; }
 static Type ty_result(Type ok, Type err) {
     Type t;
     memset(&t, 0, sizeof(t));
@@ -199,7 +199,7 @@ static const char *type_str(Type t) {
 
 static Type subst_lookup(const Subst *s, const char *var, bool *found) {
     *found = false;
-    Type z = { TY_VOID, "Void" };
+    Type z = { TY_VOID, "Void", NULL, 0 };
     if (s == NULL) return z;
     for (int i = 0; i < s->count; i++) {
         if (strcmp(s->items[i].var, var) == 0) {
@@ -786,6 +786,7 @@ static MethodEntry *resolved_find(MethodEntry *entries, int count, const char *n
 }
 
 static void resolved_add(ModuleDecl *m, MethodEntry **entries, int *count, int *cap, MethodEntry e) {
+    (void)m;
     if (*count == *cap) {
         *cap = *cap ? *cap * 2 : 8;
         *entries = xrealloc(*entries, sizeof(MethodEntry) * (size_t)*cap);
@@ -1510,6 +1511,7 @@ static tyg_val load_local(Ctx *ctx, tyg_local l, int scalar) {
 }
 
 static void store_local(Ctx *ctx, tyg_local l, int scalar, tyg_val v) {
+    (void)scalar;
     tyg_store(ctx->p, tyg_at_local(l, 0), v);
 }
 
@@ -2602,7 +2604,7 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
     if (strcmp(name, "raise") == 0) {
         if (argc > 1) fatal_line(e->line, "raise expects zero or one String argument");
         if (argc == 1) {
-            CVal msg = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
+            CVal msg = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
             tyg_val pargs[1] = { msg.val };
             (void)runtime_call(ctx, "tash_exc_raise", pargs, 1);
         } else {
@@ -2613,7 +2615,7 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
     }
     if (strcmp(name, "panic") == 0) {
         if (argc != 1) fatal_line(e->line, "panic expects exactly one String argument");
-        CVal msg = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
+        CVal msg = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
         tyg_val pargs[1] = { msg.val };
         (void)runtime_call(ctx, "tash_panic", pargs, 1);
         tyg_trap(ctx->p);
@@ -2737,11 +2739,11 @@ static bool is_int_lit_expr(Expr *e) { return e->kind == EX_INT; }
 static CVal compile_binary(Ctx *ctx, Expr *e) {
     const char *op = e->u.binary.op;
     if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0) {
-        CVal left = compile_expr(ctx, e->u.binary.left, &(Type){ TY_BOOL, "Bool" });
+        CVal left = compile_expr(ctx, e->u.binary.left, &(Type){ TY_BOOL, "Bool", NULL, 0 });
         tyg_local tmp = new_local(ctx);
         if (strcmp(op, "&&") == 0) {
             tyg_if(ctx->p, left.val);
-            CVal right = compile_expr(ctx, e->u.binary.right, &(Type){ TY_BOOL, "Bool" });
+            CVal right = compile_expr(ctx, e->u.binary.right, &(Type){ TY_BOOL, "Bool", NULL, 0 });
             store_local(ctx, tmp, TYG_I8, right.val);
             tyg_else(ctx->p);
             store_local(ctx, tmp, TYG_I8, iconst(ctx, TYG_I8, 0));
@@ -2750,7 +2752,7 @@ static CVal compile_binary(Ctx *ctx, Expr *e) {
             tyg_if(ctx->p, left.val);
             store_local(ctx, tmp, TYG_I8, iconst(ctx, TYG_I8, 1));
             tyg_else(ctx->p);
-            CVal right = compile_expr(ctx, e->u.binary.right, &(Type){ TY_BOOL, "Bool" });
+            CVal right = compile_expr(ctx, e->u.binary.right, &(Type){ TY_BOOL, "Bool", NULL, 0 });
             store_local(ctx, tmp, TYG_I8, right.val);
             tyg_endif(ctx->p);
         }
@@ -2912,20 +2914,20 @@ static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **
     }
     if (strcmp(name, "byte_at") == 0) {
         if (argc != 1) fatal_line(line, "String#byte_at expects 1 argument");
-        CVal idx = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64" });
+        CVal idx = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64", NULL, 0 });
         tyg_val a[2] = { base.val, idx.val };
         return cval(runtime_call(ctx, "tash_sm_byte_at", a, 2), ty_int64());
     }
     if (strcmp(name, "substring") == 0) {
         if (argc != 2) fatal_line(line, "String#substring expects 2 arguments");
-        CVal start = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64" });
-        CVal len = compile_expr(ctx, args[1], &(Type){ TY_INT64, "Int64" });
+        CVal start = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64", NULL, 0 });
+        CVal len = compile_expr(ctx, args[1], &(Type){ TY_INT64, "Int64", NULL, 0 });
         tyg_val a[3] = { base.val, start.val, len.val };
         return cval(runtime_call(ctx, "tash_sm_substring", a, 3), ty_string());
     }
     if (strcmp(name, "contains") == 0 || strcmp(name, "starts_with") == 0 || strcmp(name, "ends_with") == 0) {
         if (argc != 1) fatal_line(line, "String#%s expects 1 String argument", name);
-        CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
+        CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
         const char *rt = strcmp(name, "contains") == 0 ? "tash_sm_contains" :
                          strcmp(name, "starts_with") == 0 ? "tash_sm_starts_with" : "tash_sm_ends_with";
         tyg_val a[2] = { base.val, needle.val };
@@ -2933,7 +2935,7 @@ static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **
     }
     if (strcmp(name, "index_of") == 0) {
         if (argc != 1) fatal_line(line, "String#index_of expects 1 String argument");
-        CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String" });
+        CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
         tyg_val a[2] = { base.val, needle.val };
         return cval(runtime_call(ctx, "tash_sm_index_of", a, 2), ty_int64());
     }
@@ -3980,7 +3982,7 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
                 int uop = v.type.kind == TY_FLOAT64 ? TYG_FNEG : TYG_NEG;
                 return cval(tyg_un(ctx->p, uop, v.val), v.type);
             }
-            CVal v = compile_expr(ctx, e->u.unary.expr, &(Type){ TY_BOOL, "Bool" });
+            CVal v = compile_expr(ctx, e->u.unary.expr, &(Type){ TY_BOOL, "Bool", NULL, 0 });
             return cval(cmp(ctx, TYG_EQ, v.val, iconst(ctx, TYG_I8, 0)), ty_bool());
         }
         case EX_BINARY:
@@ -4251,7 +4253,7 @@ static CVal case_branch_result(Ctx *ctx, CVal v, Type *result, bool *have,
 }
 
 static CVal compile_ternary(Ctx *ctx, Expr *e, Type *expected) {
-    CVal cond = compile_expr(ctx, e->u.ternary.cond, &(Type){ TY_BOOL, "Bool" });
+    CVal cond = compile_expr(ctx, e->u.ternary.cond, &(Type){ TY_BOOL, "Bool", NULL, 0 });
     tyg_local tmp = new_local(ctx);
     Type result;
     memset(&result, 0, sizeof(result));
@@ -4286,7 +4288,7 @@ static CVal compile_if_value(Ctx *ctx, IfBranch *branches, int branch_count,
 
     for (int i = 0; i < branch_count; i++) {
         if (i > 0) tyg_else(ctx->p);
-        CVal cond = compile_expr(ctx, branches[i].cond, &(Type){ TY_BOOL, "Bool" });
+        CVal cond = compile_expr(ctx, branches[i].cond, &(Type){ TY_BOOL, "Bool", NULL, 0 });
         tyg_if(ctx->p, cond.val);
         int saved = ctx->var_count;
         CVal v = compile_block_value(ctx, &branches[i].body, have ? &result : expected,
@@ -4345,7 +4347,7 @@ static void compile_if(Ctx *ctx, Stmt *s) {
             tyg_else(ctx->p);
         }
         IfBranch *b = &s->u.if_stmt.branches[i];
-        CVal cond = compile_expr(ctx, b->cond, &(Type){ TY_BOOL, "Bool" });
+        CVal cond = compile_expr(ctx, b->cond, &(Type){ TY_BOOL, "Bool", NULL, 0 });
         tyg_if(ctx->p, cond.val);
         int saved = ctx->var_count;
         compile_stmt_list(ctx, &b->body);
@@ -4446,7 +4448,7 @@ static void emit_iter_cond_break(Ctx *ctx, LoopFrame *f) {
 }
 
 static void emit_do_while_check(Ctx *ctx, LoopFrame *f, int break_depth) {
-    CVal cond = compile_expr(ctx, f->do_cond, &(Type){ TY_BOOL, "Bool" });
+    CVal cond = compile_expr(ctx, f->do_cond, &(Type){ TY_BOOL, "Bool", NULL, 0 });
     if (f->do_until) {
         tyg_if(ctx->p, cond.val);
         tyg_break(ctx->p, break_depth);
@@ -4460,7 +4462,7 @@ static void emit_do_while_check(Ctx *ctx, LoopFrame *f, int break_depth) {
 
 static void compile_while(Ctx *ctx, Stmt *s) {
     tyg_loop(ctx->p);
-    CVal cond = compile_expr(ctx, s->u.while_stmt.cond, &(Type){ TY_BOOL, "Bool" });
+    CVal cond = compile_expr(ctx, s->u.while_stmt.cond, &(Type){ TY_BOOL, "Bool", NULL, 0 });
     if (s->u.while_stmt.is_until) {
         cond.val = cmp(ctx, TYG_EQ, cond.val, iconst(ctx, TYG_I8, 0));
     }
@@ -4765,14 +4767,14 @@ static tyg_val emit_value_match_cond(Ctx *ctx, tyg_local subj_local, Type subj_t
 
 static tyg_val emit_cond_match_cond(Ctx *ctx, CaseWhen *cw, int line) {
     if (cw->pattern_count == 1) {
-        return compile_expr(ctx, cw->patterns[0].expr, &(Type){ TY_BOOL, "Bool" }).val;
+        return compile_expr(ctx, cw->patterns[0].expr, &(Type){ TY_BOOL, "Bool", NULL, 0 }).val;
     }
     tyg_local matched = new_local(ctx);
     store_local(ctx, matched, TYG_I8, iconst(ctx, TYG_I8, 0));
     for (int i = 0; i < cw->pattern_count; i++) {
         tyg_val done = load_local(ctx, matched, TYG_I8);
         tyg_if_not(ctx->p, done);
-        CVal c = compile_expr(ctx, cw->patterns[i].expr, &(Type){ TY_BOOL, "Bool" });
+        CVal c = compile_expr(ctx, cw->patterns[i].expr, &(Type){ TY_BOOL, "Bool", NULL, 0 });
         store_local(ctx, matched, TYG_I8, c.val);
         tyg_endif(ctx->p);
     }

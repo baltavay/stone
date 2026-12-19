@@ -2922,14 +2922,22 @@ static int img_parse_crop(const char *json, ImgCrop *c) {
     c->x = 0.0; c->y = 0.0; c->w = 1.0; c->h = 1.0;
     if (json == NULL || *json == '\0') return 1;
     double v = 0;
-    if (!img_json_number(json, "x", &v)) return 0; c->x = v;
-    if (!img_json_number(json, "y", &v)) return 0; c->y = v;
-    if (!img_json_number(json, "width", &v)) return 0; c->w = v;
-    if (!img_json_number(json, "height", &v)) return 0; c->h = v;
-    if (c->x < 0) c->x = 0; if (c->x > 1) c->x = 1;
-    if (c->y < 0) c->y = 0; if (c->y > 1) c->y = 1;
-    if (c->w < 0) c->w = 0; if (c->w > 1.0 - c->x) c->w = 1.0 - c->x;
-    if (c->h < 0) c->h = 0; if (c->h > 1.0 - c->y) c->h = 1.0 - c->y;
+    if (!img_json_number(json, "x", &v)) return 0;
+    c->x = v;
+    if (!img_json_number(json, "y", &v)) return 0;
+    c->y = v;
+    if (!img_json_number(json, "width", &v)) return 0;
+    c->w = v;
+    if (!img_json_number(json, "height", &v)) return 0;
+    c->h = v;
+    if (c->x < 0) c->x = 0;
+    if (c->x > 1) c->x = 1;
+    if (c->y < 0) c->y = 0;
+    if (c->y > 1) c->y = 1;
+    if (c->w < 0) c->w = 0;
+    if (c->w > 1.0 - c->x) c->w = 1.0 - c->x;
+    if (c->h < 0) c->h = 0;
+    if (c->h > 1.0 - c->y) c->h = 1.0 - c->y;
     if (c->w < 0.01 || c->h < 0.01) return 2;
     if (img_json_number(json, "max_width", &v)) {
         int mw = (int)llround(v);
@@ -3077,7 +3085,7 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
         for (int k = 0; k < nwidths[d]; k++) {
             if (!first) img_append(vjson, &vl, sizeof(vjson), ",");
             first = 0;
-            char kv[512];
+            char kv[1024];
             snprintf(kv, sizeof(kv), "\"%s_%dw\":\"/uploads/blobs/%s-%s-%dw.webp\"",
                      devices[d], wlist[d][k], variant_stem, devices[d], wlist[d][k]);
             img_append(vjson, &vl, sizeof(vjson), kv);
@@ -3086,7 +3094,7 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
     int fallback = 0;
     for (int k = 0; k < nwidths[0]; k++) if (wlist[0][k] <= 1280) fallback = wlist[0][k];
     if (fallback > 0) {
-        char kv[512];
+        char kv[1024];
         if (!first) img_append(vjson, &vl, sizeof(vjson), ",");
         first = 0;
         snprintf(kv, sizeof(kv), "\"compressed\":\"/uploads/blobs/%s-desktop-%dw.webp\"", variant_stem, fallback);
@@ -3095,7 +3103,7 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
     int thumb = 0;
     for (int k = 0; k < nwidths[0]; k++) if (wlist[0][k] <= 320) thumb = wlist[0][k];
     if (thumb > 0) {
-        char kv[512];
+        char kv[1024];
         if (!first) img_append(vjson, &vl, sizeof(vjson), ",");
         snprintf(kv, sizeof(kv), "\"thumb\":\"/uploads/blobs/%s-desktop-%dw.webp\"", variant_stem, thumb);
         img_append(vjson, &vl, sizeof(vjson), kv);
