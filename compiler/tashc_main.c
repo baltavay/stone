@@ -2,6 +2,7 @@
 
 #include "tashc.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -163,6 +164,51 @@ static char *resolve_chip_require(const char *req) {
     return found;
 }
 
+static void load_file(Program *prog, const char *path);
+
+static int cmp_entry_names(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void load_directory_files(Program *prog, const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    char **names = NULL;
+    int count = 0, cap = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        if (count == cap) {
+            cap = cap ? cap * 2 : 16;
+            names = xrealloc(names, sizeof(char *) * (size_t)cap);
+        }
+        names[count++] = xstrdup(ent->d_name);
+    }
+    closedir(d);
+    if (count > 1) qsort(names, (size_t)count, sizeof(char *), cmp_entry_names);
+    for (int i = 0; i < count; i++) {
+        char *full = xasprintf("%s/%s", dir, names[i]);
+        struct stat st;
+        if (stat(full, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                load_directory_files(prog, full);
+            } else if (S_ISREG(st.st_mode) && ends_with(full, ".tash")) {
+                load_file(prog, full);
+            }
+        }
+        free(full);
+        free(names[i]);
+    }
+    free(names);
+}
+
+static bool try_load_directory(Program *prog, const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    load_directory_files(prog, path);
+    return true;
+}
+
 static void load_file(Program *prog, const char *path) {
     char resolved[PATH_MAX];
     if (!realpath(path, resolved)) {
@@ -196,18 +242,26 @@ static void load_file(Program *prog, const char *path) {
         const char *req = unit->requires[i];
         char *full = NULL;
         if (req[0] == '/') {
-            full = try_tash_path(req);
-            if (!full) full = xstrdup(req);
+            if (!try_load_directory(prog, req)) {
+                full = try_tash_path(req);
+                if (!full) full = xstrdup(req);
+                load_file(prog, full);
+                free(full);
+            }
         } else {
             char *candidate = xasprintf("%s/%s", dir, req);
-            full = try_tash_path(candidate);
-            free(candidate);
-            if (!full) full = resolve_std_require(req);
-            if (!full && req[0] != '.') full = resolve_chip_require(req);
-            if (!full) fatal("cannot find required file, chip, or std module '%s' (required from '%s')", req, resolved);
+            if (!try_load_directory(prog, candidate)) {
+                full = try_tash_path(candidate);
+                free(candidate);
+                if (!full) full = resolve_std_require(req);
+                if (!full && req[0] != '.') full = resolve_chip_require(req);
+                if (!full) fatal("cannot find required file, chip, or std module '%s' (required from '%s')", req, resolved);
+                load_file(prog, full);
+                free(full);
+            } else {
+                free(candidate);
+            }
         }
-        load_file(prog, full);
-        free(full);
     }
     for (int i = 0; i < unit->top_stmts.count; i++) {
         stmt_list_push(&prog->script, unit->top_stmts.items[i]);

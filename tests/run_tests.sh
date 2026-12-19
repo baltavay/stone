@@ -198,6 +198,36 @@ check_runtime_panic() {
 check_runtime_panic panic-unwrap "$ROOT/tests/cases/panic_unwrap.tash" "panic: unwrap on Err"
 check_runtime_panic panic-builtin "$ROOT/tests/cases/panic_builtin.tash" "panic: fatal error"
 
+mkdir -p "$TMP/reqapp/models/deep" "$TMP/reqapp/controllers"
+printf 'not source\n' > "$TMP/reqapp/models/README.md"
+cat > "$TMP/reqapp/models/user.tash" <<'EOF'
+module ReqApp::Models::User
+  def self.name : String
+    "user"
+  end
+end
+EOF
+cat > "$TMP/reqapp/models/deep/role.tash" <<'EOF'
+module ReqApp::Models::Deep::Role
+  def self.label : String
+    "admin"
+  end
+end
+EOF
+cat > "$TMP/reqapp/controllers/users.tash" <<'EOF'
+module ReqApp::Controllers::Users
+  def self.show : String
+    ReqApp::Models::User.name() + " " + ReqApp::Models::Deep::Role.label()
+  end
+end
+EOF
+cat > "$TMP/reqapp/app.tash" <<'EOF'
+require "./models"
+require "./controllers"
+puts ReqApp::Controllers::Users.show()
+EOF
+compile_and_check require-directory "$TMP/reqapp/app.tash" "user admin" native
+
 if "$TASHC" --emit-c "$ROOT/examples/hello.tash" -o "$TMP/hello.c" >/dev/null 2>&1 && [ -s "$TMP/hello.c" ]; then
     pass_test emit-c
 else

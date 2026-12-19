@@ -70,6 +70,18 @@ require "greeter"        # loads chips/greeter/src/greeter.tash
 puts Greeter.message
 ```
 
+Directory requires recursively load every `.tash` file beneath a directory in sorted
+order. A single Rails-style application manifest is enough for an app; source files do
+not need their own `require` directives:
+
+```tash
+# src/application.tash
+require "std/web"
+require "./core"
+require "./public"
+require "./admin"
+```
+
 A deliberately small standard library ships in `std/`:
 
 ```tash

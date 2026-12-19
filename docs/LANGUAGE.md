@@ -151,6 +151,11 @@ end
 
 - `require` is compile-time and idempotent: each resolved file is parsed once and its
   declarations added to the program. There is no runtime require/load.
+- A relative require may point to a directory (`require "./models"`); the compiler
+  recursively loads every `.tash` file beneath it in sorted path order. This enables a
+  Rails-style single application manifest (for example `src/application.tash` requiring
+  `./core`, `./public`, `./admin`) so individual source files do not need their own
+  `require` directives.
 - Relative requires (`require "./lib/greeter"`) resolve from the requiring file. A bare
   `require "name"` first tries a file relative to the requiring source, then resolves an
   installed chip: `chips/<name>/src/<name>.tash` (with fallbacks `src/lib.tash`,
