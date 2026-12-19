@@ -1,5 +1,6 @@
 # Growable string buffer intrinsic backed by runtime/std_runtime.c.
-# API: new -> Int handle, append(buf, s), append_int(buf, n),
+# API: new -> Int handle, reserve(buf, capacity), append(buf, s),
+# append_int(buf, n), append_escaped(buf, s), append_attr(buf, name, value),
 # to_string(buf) -> String.
 module Std::Buf
 end

@@ -61,6 +61,17 @@ void *tash_str_new(const char *data, int64_t len) {
     return s;
 }
 
+void *tash_str_wrap(char *data, int64_t len) {
+    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString));
+    if (s == NULL) {
+        fputs("tash: out of memory\n", stderr);
+        abort();
+    }
+    s->len = len < 0 ? 0 : len;
+    s->data = data != NULL ? data : (char *)"";
+    return s;
+}
+
 void *tash_str_concat(void *a, void *b) {
     TashString *sa = (TashString *)a;
     TashString *sb = (TashString *)b;
@@ -182,12 +193,23 @@ void *tash_sm_strip(void *s) {
     int64_t end = str->len;
     while (start < end && (unsigned char)str->data[start] <= ' ') start++;
     while (end > start && (unsigned char)str->data[end - 1] <= ' ') end--;
+    if (start == 0 && end == str->len) return s;
     return tash_str_new(str->data + start, end - start);
 }
 
 void *tash_sm_downcase(void *s) {
     TashString *str = (TashString *)s;
-    if (str == NULL || str->len == 0) return tash_str_new("", 0);
+    if (str == NULL || str->len == 0) return s;
+    int has_upper = 0;
+    for (int64_t i = 0; i < str->len && !has_upper; i++) {
+        unsigned char c = (unsigned char)str->data[i];
+        if ((c >= 'A' && c <= 'Z') ||
+            (c == 0xD0 && i + 1 < str->len && (unsigned char)str->data[i + 1] >= 0x90 && (unsigned char)str->data[i + 1] <= 0xAF) ||
+            (c == 0xD0 && i + 1 < str->len && (unsigned char)str->data[i + 1] == 0x81)) {
+            has_upper = 1;
+        }
+    }
+    if (!has_upper) return s;
     void *out = tash_str_new(str->data, str->len);
     TashString *o = (TashString *)out;
     int64_t i = 0;

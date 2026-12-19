@@ -83,6 +83,27 @@ module Std::Web::Route
     method_rank(m) > 0
   end
 
+  # Fast path-only match used to avoid allocating a params hash for every
+  # non-matching route.
+  def path_matches(segs : Array(String)) : Bool
+    i = 0
+    while i < @segments.length
+      p = @segments[i]
+      return true if p.starts_with("*")
+
+      return false if i >= segs.length
+
+      v = segs[i]
+      if p.starts_with(":")
+        return false if v == ""
+      elsif p != v
+        return false
+      end
+      i = i + 1
+    end
+    i == segs.length
+  end
+
   # Matches decoded path segments, filling `params` with captured `:param` and
   # `*wildcard` values.
   def match_path(segs : Array(String), params : Hash(String, String)) : Bool

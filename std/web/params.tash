@@ -135,6 +135,8 @@ module Std::Web::Params
 
   # Normalizes an HTTP method name to uppercase.
   def self.normalize_method(m : String) : String
+    return m if m == "GET" || m == "HEAD" || m == "POST" || m == "PUT" || m == "PATCH" || m == "DELETE" || m == "OPTIONS" || m == "TRACE" || m == "CONNECT"
+
     d = m.downcase
     return "GET" if d == "get"
 

@@ -9,6 +9,17 @@ module Std::Web::Pipeline
   # context is halted.
   def self.run(middlewares : Array(Std::Web::Middleware), ctx : Std::Web::Context,
     handler : Proc(Std::Web::Context, Void))
+    if middlewares.length == 0
+      handler.call(ctx) unless ctx.halted
+      return
+    end
+    if middlewares.length == 1
+      nxt : Proc(Void) = proc do
+        handler.call(ctx) unless ctx.halted
+      end
+      middlewares[0].call(ctx, nxt)
+      return
+    end
     fn : Proc(Void) = proc do
       handler.call(ctx) unless ctx.halted
     end

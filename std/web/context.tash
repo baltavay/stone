@@ -86,12 +86,17 @@ module Std::Web::Context
     @referer = @request.referer
     @user_agent = @request.user_agent
     @remote_addr = @request.remote_addr
-    @path_params = Std::Web::Params.empty_hash
-    @query_params = Std::Web::Params.parse_query(@query)
-    @form_params = Std::Web::Params.empty_hash
-    ct = @content_type.downcase
-    @form_params = Std::Web::Params.parse_query(@body) if ct.starts_with("application/x-www-form-urlencoded")
-    @cookies = Std::Web::Params.parse_cookies(@request.cookies)
+    empty = Std::Web::Params.empty_hash
+    @path_params = empty
+    @query_params = empty
+    @form_params = empty
+    @cookies = empty
+    @query_params = Std::Web::Params.parse_query(@query) if @query.length > 0
+    if @body.length > 0 && @content_type.length > 0
+      ct = @content_type.downcase
+      @form_params = Std::Web::Params.parse_query(@body) if ct.starts_with("application/x-www-form-urlencoded")
+    end
+    @cookies = Std::Web::Params.parse_cookies(@request.cookies) if @request.cookies.length > 0
     @attributes = Std::Web::Params.empty_hash
     @halted = false
     @path_matched = false

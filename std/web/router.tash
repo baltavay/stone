@@ -120,19 +120,20 @@ module Std::Web::Router
     best = -1
     best_score = -1
     best_rank = -1
-    best_params = Std::Web::Params.empty_hash
+    best_params = ctx.path_params
     path_matched = false
     allowed = ""
     i = 0
     while i < @routes.length
       route = @routes[i]
-      tmp = Std::Web::Params.empty_hash
-      if route.match_path(segs, tmp)
+      if route.path_matches(segs)
         path_matched = true
         rank = route.method_rank(ctx.effective_method)
         if rank > 0
           score = route.specificity
           if score > best_score || (score == best_score && rank > best_rank)
+            tmp = Std::Web::Params.empty_hash
+            route.match_path(segs, tmp)
             best = i
             best_score = score
             best_rank = rank

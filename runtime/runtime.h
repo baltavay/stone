@@ -13,6 +13,7 @@ void *tash_alloc(int64_t size);
 void *tash_str_new(const char *data, int64_t len);
 void *tash_str_empty(void);
 void *tash_str_concat(void *a, void *b);
+void *tash_str_wrap(char *data, int64_t len);
 void *tash_str_concat3(void *a, void *b, void *c);
 void *tash_str_concat4(void *a, void *b, void *c, void *d);
 int8_t tash_str_eq(void *a, void *b);
@@ -119,6 +120,7 @@ int64_t tash_json_merge(int64_t base, int64_t overlay);
 
 /* Web/string-building helpers for std applications. */
 int64_t tash_buf_new(void);
+void tash_buf_reserve(int64_t buffer, int64_t capacity);
 void tash_buf_append(int64_t buffer, void *s);
 void tash_buf_append_int(int64_t buffer, int64_t value);
 void tash_buf_append_escaped(int64_t buffer, void *s);

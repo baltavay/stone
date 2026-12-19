@@ -29,6 +29,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <sys/random.h>
 #include <time.h>
 #include <unistd.h>
@@ -81,6 +82,7 @@ typedef struct TashBuf {
     char *data;
     size_t len;
     size_t cap;
+    int shared;
 } TashBuf;
 
 int64_t tash_buf_new(void) {
@@ -89,6 +91,7 @@ int64_t tash_buf_new(void) {
     b->data = NULL;
     b->len = 0;
     b->cap = 0;
+    b->shared = 0;
     return (int64_t)(intptr_t)b;
 }
 
@@ -101,8 +104,17 @@ static void buf_reserve(TashBuf *b, size_t extra) {
     if (b->len + extra + 1 <= b->cap) return;
     size_t cap = b->cap ? b->cap : 256;
     while (cap < b->len + extra + 1) cap *= 2;
-    char *p = (char *)GC_REALLOC(b->data, cap);
-    if (p == NULL) std_panicf("Std::Buf: out of memory");
+    char *p;
+    if (b->shared) {
+        p = (char *)GC_MALLOC(cap);
+        if (p == NULL) std_panicf("Std::Buf: out of memory");
+        if (b->len > 0 && b->data != NULL) memcpy(p, b->data, b->len);
+        p[b->len] = '\0';
+        b->shared = 0;
+    } else {
+        p = (char *)GC_REALLOC(b->data, cap);
+        if (p == NULL) std_panicf("Std::Buf: out of memory");
+    }
     b->data = p;
     b->cap = cap;
 }
@@ -129,6 +141,26 @@ static size_t html_escape_into(char *out, const char *in, size_t n) {
         }
     }
     return o;
+}
+
+void tash_buf_reserve(int64_t handle, int64_t capacity) {
+    TashBuf *b = buf_from_handle(handle);
+    if (capacity <= 0) return;
+    if ((size_t)capacity <= b->cap) return;
+    size_t cap = (size_t)capacity;
+    char *p;
+    if (b->shared) {
+        p = (char *)GC_MALLOC(cap + 1);
+        if (p == NULL) std_panicf("Std::Buf: out of memory");
+        if (b->len > 0 && b->data != NULL) memcpy(p, b->data, b->len);
+        b->shared = 0;
+    } else {
+        p = (char *)GC_REALLOC(b->data, cap + 1);
+        if (p == NULL) std_panicf("Std::Buf: out of memory");
+    }
+    b->data = p;
+    b->cap = cap;
+    b->data[b->len] = '\0';
 }
 
 void tash_buf_append(int64_t handle, void *s) {
@@ -176,7 +208,8 @@ void tash_buf_append_int(int64_t handle, int64_t value) {
 
 void *tash_buf_to_string(int64_t handle) {
     TashBuf *b = buf_from_handle(handle);
-    return tash_str_new(b->data ? b->data : "", (int64_t)b->len);
+    b->shared = 1;
+    return tash_str_wrap(b->data, (int64_t)b->len);
 }
 
 void *tash_html_escape(void *s) {
@@ -222,7 +255,10 @@ static void *url_decode_impl(const char *in, size_t n, int plus_space) {
 }
 
 void *tash_url_decode(void *s) {
-    return url_decode_impl(str_data(s), (size_t)str_len(s), 0);
+    const char *in = str_data(s);
+    size_t n = (size_t)str_len(s);
+    if (memchr(in, '%', n) == NULL) return s;
+    return url_decode_impl(in, n, 0);
 }
 
 void *tash_url_encode(void *s) {
@@ -2038,6 +2074,10 @@ typedef struct HttpConn {
     int keep_alive;
     int want_write;
     char *owned_resp;
+    const char *resp_body;
+    size_t resp_body_len;
+    size_t resp_body_off;
+    char peer_ip[64];
     struct HttpConn *next;
 } HttpConn;
 
@@ -2107,9 +2147,8 @@ static size_t http_append_i64(char *dst, size_t off, int64_t value) {
     return off;
 }
 
-static char *http_build_response_into(int status, void *content_type, void *body, void *extra_headers,
-                                      const char *req_path,
-                                      char *small, size_t small_cap, size_t *out_len, char **owned) {
+static void http_prepare_response(HttpConn *c, int status, void *content_type, void *body,
+                                   void *extra_headers, const char *req_path) {
     const char *ct = str_data(content_type);
     size_t ctlen = (size_t)str_len(content_type);
     const char *bd = str_data(body);
@@ -2153,20 +2192,110 @@ static char *http_build_response_into(int status, void *content_type, void *body
     if (hlen + 40 > sizeof(header)) abort();
     hlen = http_append_str(header, hlen, "Connection: keep-alive\r\n\r\n", 26);
     if (hlen > sizeof(header)) abort();
-    size_t total = hlen + bdlen;
-    char *out;
-    if (total <= small_cap) {
-        out = small;
-        *owned = NULL;
-    } else {
-        out = malloc(total);
-        if (out == NULL) abort();
-        *owned = out;
+    if (c->owned_resp != NULL) {
+        free(c->owned_resp);
+        c->owned_resp = NULL;
     }
-    memcpy(out, header, hlen);
-    if (bdlen > 0) memcpy(out + hlen, bd, bdlen);
-    *out_len = total;
-    return out;
+    c->resp_body = NULL;
+    c->resp_body_len = 0;
+    c->resp_body_off = 0;
+    size_t total = hlen + bdlen;
+    if (total <= sizeof(c->small_resp)) {
+        memcpy(c->small_resp, header, hlen);
+        if (bdlen > 0) memcpy(c->small_resp + hlen, bd, bdlen);
+        c->resp = c->small_resp;
+        c->resp_len = total;
+        return;
+    }
+    if (hlen <= sizeof(c->small_resp)) {
+        memcpy(c->small_resp, header, hlen);
+        c->resp = c->small_resp;
+    } else {
+        char *out = (char *)malloc(hlen);
+        if (out == NULL) abort();
+        memcpy(out, header, hlen);
+        c->owned_resp = out;
+        c->resp = out;
+    }
+    c->resp_len = hlen;
+    c->resp_body = bd;
+    c->resp_body_len = bdlen;
+}
+
+static void http_copy_pending_body(HttpConn *c) {
+    if (c->resp_body == NULL) return;
+    size_t rem_h = c->resp_len > c->resp_off ? c->resp_len - c->resp_off : 0;
+    size_t rem_b = c->resp_body_len > c->resp_body_off ? c->resp_body_len - c->resp_body_off : 0;
+    if (rem_b > 0) {
+        char *buf = (char *)malloc(rem_h + rem_b);
+        if (buf == NULL) abort();
+        if (rem_h > 0) memcpy(buf, c->resp + c->resp_off, rem_h);
+        memcpy(buf + rem_h, c->resp_body + c->resp_body_off, rem_b);
+        if (c->owned_resp != NULL) free(c->owned_resp);
+        c->owned_resp = buf;
+        c->resp = buf;
+        c->resp_len = rem_h + rem_b;
+        c->resp_off = 0;
+    }
+    c->resp_body = NULL;
+    c->resp_body_len = 0;
+    c->resp_body_off = 0;
+}
+
+/* Attempts an immediate non-blocking write while a Tash response body is
+ * still rooted in the handler frame. Complete writes avoid both copying and
+ * an event-loop round trip; partial writes fall back to an owned buffer.
+ * Returns 1 when fully sent, 0 when pending (with owned buffer), -1 on error. */
+static int http_try_send(HttpWorker *w, HttpConn *c) {
+    while (c->resp_off < c->resp_len || c->resp_body_off < c->resp_body_len) {
+        struct iovec iov[2];
+        int cnt = 0;
+        if (c->resp_off < c->resp_len) {
+            iov[cnt].iov_base = (void *)(c->resp + c->resp_off);
+            iov[cnt].iov_len = c->resp_len - c->resp_off;
+            cnt++;
+        }
+        if (c->resp_body != NULL && c->resp_body_off < c->resp_body_len) {
+            iov[cnt].iov_base = (void *)(c->resp_body + c->resp_body_off);
+            iov[cnt].iov_len = c->resp_body_len - c->resp_body_off;
+            cnt++;
+        }
+        if (cnt == 0) break;
+        ssize_t n = writev(c->fd, iov, cnt);
+        if (n > 0) {
+            size_t rem = (size_t)n;
+            if (c->resp_off < c->resp_len && rem > 0) {
+                size_t take = c->resp_len - c->resp_off;
+                if (take > rem) take = rem;
+                c->resp_off += take;
+                rem -= take;
+            }
+            if (rem > 0 && c->resp_body != NULL && c->resp_body_off < c->resp_body_len) {
+                size_t take = c->resp_body_len - c->resp_body_off;
+                if (take > rem) take = rem;
+                c->resp_body_off += take;
+            }
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            http_copy_pending_body(c);
+            if (!c->want_write) {
+                c->want_write = 1;
+                struct epoll_event ev;
+                memset(&ev, 0, sizeof(ev));
+                ev.events = EPOLLOUT;
+                ev.data.ptr = c;
+                epoll_ctl(w->epfd, EPOLL_CTL_MOD, c->fd, &ev);
+            }
+            return 0;
+        }
+        return -1;
+    }
+    c->resp_body = NULL;
+    c->resp_body_len = 0;
+    c->resp_body_off = 0;
+    return 1;
 }
 
 static int http_bind_listener(const char *label, const char *hostname, int64_t port) {
@@ -2564,18 +2693,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         char ua_buf[1024];
         size_t ua_len = http_header_copy(c->rbuf, hlen, "user-agent", ua_buf, sizeof(ua_buf));
         TashStrView ua_v = { (int64_t)ua_len, ua_buf };
-        char ip_buf[64];
-        ip_buf[0] = '\0';
-        struct sockaddr_storage ss;
-        socklen_t sl = sizeof(ss);
-        if (getpeername(c->fd, (struct sockaddr *)&ss, &sl) == 0) {
-            if (ss.ss_family == AF_INET) {
-                inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, ip_buf, sizeof(ip_buf));
-            } else if (ss.ss_family == AF_INET6) {
-                inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, ip_buf, sizeof(ip_buf));
-            }
-        }
-        TashStrView ip_v = { (int64_t)strlen(ip_buf), ip_buf };
+        TashStrView ip_v = { (int64_t)strlen(c->peer_ip), c->peer_ip };
         void *body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
         req.method = &method_v;
         req.path = &path_v;
@@ -2599,82 +2717,78 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         if (res.content_type == NULL) res.content_type = s->default_content_type;
         if (res.body == NULL) res.body = s->empty_str;
         if (res.headers == NULL) res.headers = s->empty_str;
-        size_t dyn_len = 0;
-        char *new_owned = NULL;
-        char *dyn = http_build_response_into((int)res.status, res.content_type, res.body, res.headers, path,
-                                            c->small_resp, sizeof(c->small_resp),
-                                            &dyn_len, &new_owned);
-        if (c->owned_resp != NULL) free(c->owned_resp);
-        c->owned_resp = new_owned;
-        c->resp = dyn;
-        c->resp_len = dyn_len;
-    } else {
-        conn_close(w, c);
-        return -1;
+        http_prepare_response(c, (int)res.status, res.content_type, res.body, res.headers, path);
+        int sent = http_try_send(w, c);
+        if (sent < 0) {
+            conn_close(w, c);
+            return -1;
+        }
+        c->resp_off = 0;
+        c->keep_alive = keep_alive;
+        size_t consumed = hlen + req_body_len;
+        size_t remain = c->rlen - consumed;
+        if (remain > 0) memmove(c->rbuf, c->rbuf + consumed, remain);
+        c->rlen = remain;
+        return sent == 1 ? 2 : 1;
     }
+    conn_close(w, c);
+    return -1;
+}
+
+static int http_finish_response(HttpWorker *w, HttpConn *c, _Atomic int64_t *completed,
+                                 int64_t max_requests, atomic_int *stop) {
+    int64_t done = atomic_fetch_add(completed, 1) + 1;
+    if (max_requests > 0 && done >= max_requests) {
+        atomic_store(stop, 1);
+        conn_close(w, c);
+        return 0;
+    }
+    if (!c->keep_alive) {
+        conn_close(w, c);
+        return 0;
+    }
+    if (c->owned_resp != NULL) {
+        free(c->owned_resp);
+        c->owned_resp = NULL;
+    }
+    c->resp = NULL;
+    c->resp_len = 0;
     c->resp_off = 0;
-    c->keep_alive = keep_alive;
-    size_t consumed = hlen + req_body_len;
-    size_t remain = c->rlen - consumed;
-    if (remain > 0) memmove(c->rbuf, c->rbuf + consumed, remain);
-    c->rlen = remain;
+    c->resp_body = NULL;
+    c->resp_body_len = 0;
+    c->resp_body_off = 0;
+    if (c->want_write) {
+        c->want_write = 0;
+        struct epoll_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.events = EPOLLIN;
+        ev.data.ptr = c;
+        epoll_ctl(w->epfd, EPOLL_CTL_MOD, c->fd, &ev);
+    }
     return 1;
 }
 
 static int http_handle_conn(HttpWorker *w, HttpConn *c, _Atomic int64_t *completed, int64_t max_requests, atomic_int *stop) {
     for (;;) {
         if (c->resp != NULL) {
-            while (c->resp_off < c->resp_len) {
-                ssize_t n = send(c->fd, c->resp + c->resp_off, c->resp_len - c->resp_off, MSG_NOSIGNAL);
-                if (n > 0) {
-                    c->resp_off += (size_t)n;
-                    continue;
-                }
-                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                    if (!c->want_write) {
-                        c->want_write = 1;
-                        struct epoll_event ev;
-                        memset(&ev, 0, sizeof(ev));
-                        ev.events = EPOLLOUT;
-                        ev.data.ptr = c;
-                        epoll_ctl(w->epfd, EPOLL_CTL_MOD, c->fd, &ev);
-                    }
-                    return 1;
-                }
+            int sent = http_try_send(w, c);
+            if (sent < 0) {
                 conn_close(w, c);
                 return 0;
             }
-            int64_t done = atomic_fetch_add(completed, 1) + 1;
-            if (max_requests > 0 && done >= max_requests) {
-                atomic_store(stop, 1);
-                conn_close(w, c);
-                return 0;
-            }
-            if (!c->keep_alive) {
-                conn_close(w, c);
-                return 0;
-            }
-            if (c->owned_resp != NULL) {
-                free(c->owned_resp);
-                c->owned_resp = NULL;
-            }
-            c->resp = NULL;
-            c->resp_len = 0;
-            c->resp_off = 0;
-            if (c->want_write) {
-                c->want_write = 0;
-                struct epoll_event ev;
-                memset(&ev, 0, sizeof(ev));
-                ev.events = EPOLLIN;
-                ev.data.ptr = c;
-                epoll_ctl(w->epfd, EPOLL_CTL_MOD, c->fd, &ev);
-            }
+            if (sent == 0) return 1;
+            if (!http_finish_response(w, c, completed, max_requests, stop)) return 0;
             if (c->rlen == 0) return 1;
             continue;
         }
         if (c->rlen > 0) {
             int rc = http_parse_request(w, c);
             if (rc < 0) return 0;
+            if (rc == 2) {
+                if (!http_finish_response(w, c, completed, max_requests, stop)) return 0;
+                if (c->rlen == 0) return 1;
+                continue;
+            }
             if (rc > 0) continue;
         }
         if (c->want_write) {
@@ -2729,7 +2843,9 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
         for (int i = 0; i < n; i++) {
             if (events[i].data.ptr == s) {
                 for (;;) {
-                    int cfd = accept4(s->listen_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                    struct sockaddr_storage peer_addr;
+                    socklen_t peer_len = sizeof(peer_addr);
+                    int cfd = accept4(s->listen_fd, (struct sockaddr *)&peer_addr, &peer_len, SOCK_NONBLOCK | SOCK_CLOEXEC);
                     if (cfd < 0) {
                         if (errno == EAGAIN || errno == EWOULDBLOCK) break;
                         if (errno == EINTR) continue;
@@ -2750,6 +2866,12 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
                     }
                     c->rcap = HTTP_RBUF_SIZE;
                     c->fd = cfd;
+                    c->peer_ip[0] = '\0';
+                    if (peer_addr.ss_family == AF_INET) {
+                        inet_ntop(AF_INET, &((struct sockaddr_in *)&peer_addr)->sin_addr, c->peer_ip, sizeof(c->peer_ip));
+                    } else if (peer_addr.ss_family == AF_INET6) {
+                        inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&peer_addr)->sin6_addr, c->peer_ip, sizeof(c->peer_ip));
+                    }
                     c->next = w->conns;
                     w->conns = c;
                     struct epoll_event ev;

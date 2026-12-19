@@ -160,6 +160,10 @@ module Std::Web::Application
       return
     end
     route = @router.routes[idx]
+    if @middlewares.length == 0
+      Std::Web::Pipeline.run(route.middlewares, ctx, route.handler)
+      return
+    end
     mws : Array(Std::Web::Middleware) = []
     @middlewares.each do |m|
       mws.push(m)

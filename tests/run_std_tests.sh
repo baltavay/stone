@@ -100,6 +100,27 @@ else
     fail_test "std-pow-negative-panic: compile failed"
 fi
 
+cat > "$TMP/buf_strings.tash" <<'EOF'
+require "std/buf"
+
+b = Std::Buf.new
+Std::Buf.append(b, "hello")
+s = Std::Buf.to_string(b)
+Std::Buf.append(b, " world")
+puts s
+puts Std::Buf.to_string(b)
+Std::Buf.reserve(b, 4096)
+Std::Buf.append(b, "!")
+puts s
+puts Std::Buf.to_string(b)
+EOF
+if "$TASHC" "$TMP/buf_strings.tash" -o "$TMP/buf_strings" >/dev/null 2>&1 && \
+   [ "$("$TMP/buf_strings" 2>&1)" = $'hello\nhello world\nhello\nhello world!' ]; then
+    pass_test "std-buf-zero-copy-to-string"
+else
+    fail_test "std-buf-zero-copy-to-string"
+fi
+
 cat > "$TMP/missing.tash" <<'EOF'
 require "std/does_not_exist"
 EOF
