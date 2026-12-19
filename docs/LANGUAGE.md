@@ -456,6 +456,49 @@ app.run(3004)
   `Std::Http::Server.new` blocks cannot capture locals. The route table is read-only after setup
   and safe across HTTP worker threads.
 
+#### MVC bases
+
+Tash has no classes, so MVC building blocks are fieldless helper modules that operate
+on fields declared by the concrete controller/view/model module:
+
+```tash
+module UsersController
+  include Std::Web::Controller
+  ctx : Std::Web::Context
+
+  def initialize(@ctx : Std::Web::Context)
+  end
+
+  def show
+    render_html("<h1>" + Std::Html.escape(param("id")) + "</h1>")
+  end
+end
+
+module UsersModel
+  include Std::Web::Model
+  db : Int
+  table : String
+
+  def initialize(@db : Int)
+    @table = "users"
+  end
+end
+
+app.get("/users/:id") do |ctx|
+  UsersController.new(ctx).show
+end
+```
+
+- `Std::Web::Controller` provides `param`/`path_param`/`query_param`/`form_param`/`id`,
+  request metadata (`body`, `content_type`, `locale`, `path`, `query`, `verb`,
+  `effective_method`), `render_html`/`render_text`/`render_json`/`render_body`,
+  `redirect`, `header`, `set_cookie`/`clear_cookie`, `halt` and `stop`.
+- `Std::Web::View` provides `h` (escaped text), `attr`, `bool_attr`, `buf_append`,
+  `buf_text`, `buf_attr` and `context`.
+- `Std::Web::Model` provides `query`, `execute`, `scalar`, `scalar_int`, `all`,
+  `find_row`, `exists`, `count`, `insert_row`, `update_row`, `delete_row` and result
+  accessors using `@db`/`@table`.
+
 ### Web/string helper intrinsics
 
 - `Std::Buf` builds large HTML/strings efficiently: `new()`, `append(buf, s)`,

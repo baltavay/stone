@@ -1,0 +1,93 @@
+# Fieldless active-model style SQL table gateway.
+# A model module defines `db : Int`, `table : String`, and
+# `initialize(@db : Int)`/`@table = "..."`, then includes this module for
+# query, row lookup, count and mutation helpers.
+require "std/buf"
+module Std::Web::Model
+  def quote(s : String) : String
+    Std::Sqlite.quote(s)
+  end
+
+  def int_sql(n : Int) : String
+    b = Std::Buf.new
+    Std::Buf.append_int(b, n)
+    Std::Buf.to_string(b)
+  end
+
+  def query(sql : String) : Int
+    r = Std::Sqlite.query(@db, sql)
+    panic("sqlite: " + r.error) unless r.ok?
+    r.value
+  end
+
+  def execute(sql : String) : Bool
+    r = Std::Sqlite.exec(@db, sql)
+    r.ok?
+  end
+
+  def scalar(sql : String) : String
+    r = query(sql)
+    return "" if Std::Sqlite.rows(r) <= 0
+    return "" if Std::Sqlite.is_null(r, 0, 0)
+    Std::Sqlite.get(r, 0, 0)
+  end
+
+  def scalar_int(sql : String) : Int
+    r = query(sql)
+    return 0 if Std::Sqlite.rows(r) <= 0
+    Std::Sqlite.get_int(r, 0, 0)
+  end
+
+  def rows(sql : String) : Int
+    query(sql)
+  end
+
+  def all(order : String = "id asc") : Int
+    sql = "select * from " + @table
+    sql = sql + " order by " + order if order != ""
+    query(sql)
+  end
+
+  def find_row(id : Int) : Int
+    query("select * from " + @table + " where id = " + int_sql(id) + " limit 1")
+  end
+
+  def exists(id : Int) : Bool
+    scalar_int("select count(*) from " + @table + " where id = " + int_sql(id)) > 0
+  end
+
+  def count : Int
+    scalar_int("select count(*) from " + @table)
+  end
+
+  def delete_row(id : Int) : Bool
+    execute("delete from " + @table + " where id = " + int_sql(id))
+  end
+
+  # Insert using a column/value SQL fragment pair (values must already be
+  # quoted or numeric). Returns true when the statement succeeds.
+  def insert_row(columns : String, values : String) : Bool
+    execute("insert into " + @table + " (" + columns + ") values (" + values + ")")
+  end
+
+  # Update using a `col = quoted` fragment pair.
+  def update_row(id : Int, assignments : String) : Bool
+    execute("update " + @table + " set " + assignments + " where id = " + int_sql(id))
+  end
+
+  def result_rows(res : Int) : Int
+    Std::Sqlite.rows(res)
+  end
+
+  def result_get(res : Int, row : Int, col : Int) : String
+    if Std::Sqlite.is_null(res, row, col)
+      ""
+    else
+      Std::Sqlite.get(res, row, col)
+    end
+  end
+
+  def result_int(res : Int, row : Int, col : Int) : Int
+    Std::Sqlite.get_int(res, row, col)
+  end
+end

@@ -14,6 +14,7 @@ fail_test() { echo "FAIL: $1"; fail=$((fail + 1)); }
 PORT=$((19000 + ($$ % 1000)))
 mkdir -p "$TMP/public/css"
 printf 'body { color: red; }\n' > "$TMP/public/css/probe.css"
+sqlite3 "$TMP/mvc.db" "create table widgets (id integer primary key, name text); insert into widgets (name) values ('a'), ('b');"
 
 cat > "$TMP/app.tash" <<TASH
 require "std/web"
@@ -38,9 +39,52 @@ module ApiAuth
   end
 end
 
+module MvcView
+  include Std::Web::View
+  ctx : Std::Web::Context
+  def initialize(@ctx : Std::Web::Context)
+  end
+  def render : String
+    "<p>" + h(@ctx.query_param("name")) + "</p>"
+  end
+end
+
+module MvcController
+  include Std::Web::Controller
+  ctx : Std::Web::Context
+  def initialize(@ctx : Std::Web::Context)
+  end
+  def show
+    render_html(MvcView.new(@ctx).render)
+  end
+end
+
+module MvcModel
+  include Std::Web::Model
+  db : Int
+  table : String
+  def initialize(@db : Int)
+    @table = "widgets"
+  end
+end
+
 app = Std::Web::Application.new
 app.use(AddHeader.new())
 app.static("$TMP/public")
+
+app.get("/mvc") do |ctx|
+  MvcController.new(ctx).show
+end
+
+app.get("/mvc/model") do |ctx|
+  res = Std::Sqlite.open("$TMP/mvc.db")
+  if res.ok?
+    model = MvcModel.new(res.value)
+    ctx.text("widgets=" + model.scalar("select count(*) from widgets"))
+  else
+    ctx.text("db-error")
+  end
+end
 
 app.before_routing do |ctx|
   if ctx.query_param("halt") == "1"
@@ -141,6 +185,8 @@ if [ -x "$TMP/app" ]; then
     get() { curl -s --max-time 3 "$B$1"; }
 
     if [ "$(get /)" = "home" ]; then pass_test "route-root"; else fail_test "route-root"; fi
+    if [ "$(curl -s --max-time 3 "$B/mvc?name=Bob")" = "<p>Bob</p>" ]; then pass_test "mvc-controller-view"; else fail_test "mvc-controller-view"; fi
+    if [ "$(get /mvc/model)" = "widgets=2" ]; then pass_test "mvc-model"; else fail_test "mvc-model"; fi
     body=$(curl -s --max-time 3 -H 'Cookie: a=hello' "$B/users/42?q=hello+world")
     if [ "$body" = "user 42 q=hello world cookie=hello" ]; then pass_test "params-query-cookie"; else fail_test "params-query-cookie ($body)"; fi
     if [ "$(get /users/new)" = "new user" ]; then pass_test "route-specificity"; else fail_test "route-specificity"; fi

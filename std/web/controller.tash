@@ -1,0 +1,118 @@
+# Fieldless MVC controller helpers.
+# A controller module defines a `ctx : Std::Web::Context` field and
+# `initialize(@ctx : Std::Web::Context)`, includes this module, and exposes
+# actions (methods) that inspect the request and render a response.
+module Std::Web::Controller
+  def request : Std::Http::Request
+    @ctx.request
+  end
+
+  def response : Std::Http::Response
+    @ctx.response
+  end
+
+  def param(name : String) : String
+    @ctx.param(name)
+  end
+
+  def path_param(name : String) : String
+    @ctx.path_param(name)
+  end
+
+  def query_param(name : String) : String
+    @ctx.query_param(name)
+  end
+
+  def form_param(name : String) : String
+    @ctx.form_param(name)
+  end
+
+  def has_param(name : String) : Bool
+    @ctx.has_param(name)
+  end
+
+  def id : Int
+    @ctx.id
+  end
+
+  def body : String
+    @ctx.body
+  end
+
+  def content_type : String
+    @ctx.content_type
+  end
+
+  def locale : String
+    @ctx.locale
+  end
+
+  def path : String
+    @ctx.path
+  end
+
+  def query : String
+    @ctx.query
+  end
+
+  def verb : String
+    @ctx.method
+  end
+
+  def effective_method : String
+    @ctx.effective_method
+  end
+
+  def header(name : String, value : String)
+    @ctx.header(name, value)
+  end
+
+  def set_status(code : Int)
+    @ctx.set_status(code)
+  end
+
+  def set_cookie(name : String, value : String, path : String = "/")
+    @ctx.set_cookie(name, value, path)
+  end
+
+  def clear_cookie(name : String, path : String = "/")
+    @ctx.clear_cookie(name, path)
+  end
+
+  def redirect(location : String, code : Int = 303)
+    @ctx.redirect(location, code)
+  end
+
+  def render_html(body : String, status : Int = 200)
+    @ctx.response.status = status
+    @ctx.html(body)
+  end
+
+  def render_text(body : String, status : Int = 200)
+    @ctx.response.status = status
+    @ctx.text(body)
+  end
+
+  def render_json(body : String, status : Int = 200)
+    @ctx.response.status = status
+    @ctx.json_string(body)
+  end
+
+  def render_body(body : String, content_type : String, status : Int = 200)
+    @ctx.response.status = status
+    @ctx.response.content_type = content_type
+    @ctx.response.body = body
+  end
+
+  def halt(status : Int, body : String = "")
+    if body == ""
+      @ctx.halt(status, "")
+    else
+      @ctx.halt(status, body)
+    end
+  end
+
+  def stop
+    @ctx.stop
+  end
+end

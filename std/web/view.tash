@@ -1,0 +1,41 @@
+# Fieldless MVC view helpers.
+# View modules render strings from request/model data. They may include this
+# module and define a `ctx : Std::Web::Context` field, or use the static
+# helpers directly while receiving application data explicitly.
+module Std::Web::View
+  def context : Std::Web::Context
+    @ctx
+  end
+
+  def h(s : String) : String
+    Std::Html.escape(s)
+  end
+
+  def attr(name : String, value : String) : String
+    " " + name + "=\"" + Std::Html.escape(value) + "\""
+  end
+
+  def bool_attr(name : String, enabled : Bool) : String
+    if enabled
+      " " + name
+    else
+      ""
+    end
+  end
+
+  def buf_append(b : Int, s : String)
+    Std::Buf.append(b, s)
+  end
+
+  def buf_text(b : Int, s : String)
+    Std::Buf.append_escaped(b, s)
+  end
+
+  def buf_attr(b : Int, name : String, value : String)
+    Std::Buf.append_attr(b, name, value)
+  end
+
+  def render_html(body : String) : String
+    body
+  end
+end
