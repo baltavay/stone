@@ -938,6 +938,7 @@ typedef struct MetricFrame {
     int assigns;
     int conditions;
     int branches;
+    int module_children;
     const char **locals;
     int local_count;
     int local_cap;
@@ -1041,6 +1042,27 @@ static bool linter_in_type_method_at(const TokList *tl, int idx) {
 static size_t line_rtrim_len(const char *s, size_t len) {
     while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r')) len--;
     return len;
+}
+
+static bool lint_rule_disabled(const char *source, const char *rule) {
+    if (!source || !rule) return false;
+    const char *p = source;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        const char *q = p;
+        while (q < p + len && (*q == ' ' || *q == '\t')) q++;
+        if (q < p + len && *q == '#') {
+            const char *marker = strstr(q, "tashfmt: disable");
+            if (marker && marker < p + len) {
+                const char *hit = strstr(marker, rule);
+                if ((hit && hit < p + len) || strstr(marker, "all")) return true;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    return false;
 }
 
 static void lint_source_lines(DiagVec *v, const char *source) {
@@ -1481,6 +1503,8 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
 
     MetricFrame *frames = NULL;
     int frame_count = 0, frame_cap = 0;
+    int top_module_count = 0;
+    bool one_module_disabled = lint_rule_disabled(source, "Style/OneModulePerFile");
     int idx = 0;
     while (idx < tl.count) {
         int start = idx;
@@ -1689,6 +1713,28 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                 }
             }
             if (strcmp(w, "module") == 0 && first) {
+                if (!one_module_disabled) {
+                    MetricFrame *parent_module = NULL;
+                    for (int pi = frame_count - 1; pi >= 0; pi--) {
+                        if (frames[pi].kind == MB_MODULE) {
+                            parent_module = &frames[pi];
+                            break;
+                        }
+                    }
+                    if (parent_module) {
+                        if (parent_module->module_children >= 1) {
+                            diag_push(&v, t->line, t->col, (int)strlen(w), "Style/OneModulePerFile",
+                                      "only one nested module is allowed inside a module");
+                        }
+                        parent_module->module_children++;
+                    } else {
+                        if (top_module_count >= 1) {
+                            diag_push(&v, t->line, t->col, (int)strlen(w), "Style/OneModulePerFile",
+                                      "only one top-level module is allowed per file");
+                        }
+                        top_module_count++;
+                    }
+                }
                 MetricFrame f;
                 memset(&f, 0, sizeof(f));
                 f.kind = MB_MODULE;

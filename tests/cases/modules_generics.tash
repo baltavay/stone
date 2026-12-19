@@ -1,3 +1,4 @@
+# tashfmt: disable Style/OneModulePerFile (multi-module fixture)
 module Box(T)
   value : T
   tag : String = "box"

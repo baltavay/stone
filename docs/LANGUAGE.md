@@ -1552,7 +1552,10 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   `RedundantSelf`, `CaseLikeIf` (an `if`/`elsif` chain comparing the same variable with
   `==` literals), `IfUnlessModifier` (single-line `if`/`unless` bodies, excluding
   expression-valued conditionals and suggestions over 120 chars), `UnlessElse`,
-  `MethodCallWithoutArgsParentheses` (write `call`, not `call()`).
+  `MethodCallWithoutArgsParentheses` (write `call`, not `call()`),
+  `OneModulePerFile` (one main module per file and at most one nested module inside a
+  module; nested modules may be declared inside modules. Disable per file with
+  `# tashfmt: disable Style/OneModulePerFile`).
 - **Metrics (opt-in):** set `TASH_LINT_METRICS=1` to enable `MethodLength` (max 10 code
   lines), `CyclomaticComplexity` (max 7), `AbcSize` (max 17), and `ParameterLists`
   (max 5 parameters). Tash's module/rendering style makes these advisory rather than

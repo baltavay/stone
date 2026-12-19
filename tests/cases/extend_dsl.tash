@@ -1,3 +1,4 @@
+# tashfmt: disable Style/OneModulePerFile (multi-module fixture)
 module Dsl
 
   def self.greet(name : String, times : Int) : Void

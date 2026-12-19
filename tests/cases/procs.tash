@@ -1,3 +1,4 @@
+# tashfmt: disable Style/OneModulePerFile (multi-module fixture)
 def apply(x : Int, f : Proc(Int, Int)) : Int
   f.call(x)
 end
