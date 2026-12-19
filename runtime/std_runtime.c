@@ -2513,6 +2513,7 @@ typedef struct TashHttpReqData {
     void *referer;
     void *user_agent;
     void *remote_addr;
+    void *raw_headers;
 } TashHttpReqData;
 
 typedef struct TashHttpCtxData {
@@ -2694,6 +2695,9 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         size_t ua_len = http_header_copy(c->rbuf, hlen, "user-agent", ua_buf, sizeof(ua_buf));
         TashStrView ua_v = { (int64_t)ua_len, ua_buf };
         TashStrView ip_v = { (int64_t)strlen(c->peer_ip), c->peer_ip };
+        const char *hdr_start = line_end + 2;
+        size_t hdr_len = end > hdr_start ? (size_t)(end - hdr_start) : 0;
+        TashStrView raw_headers_v = { (int64_t)hdr_len, hdr_start };
         void *body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
         req.method = &method_v;
         req.path = &path_v;
@@ -2705,6 +2709,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         req.referer = &referer_v;
         req.user_agent = &ua_v;
         req.remote_addr = &ip_v;
+        req.raw_headers = &raw_headers_v;
         res.status = 200;
         res.content_type = s->default_content_type;
         res.body = s->empty_str;

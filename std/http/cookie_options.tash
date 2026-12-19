@@ -1,0 +1,33 @@
+require "std/http/cookie"
+
+# Options describing how a response cookie should be stored by the browser.
+module Std::Http::CookieOptions
+  # Cookie `Path` attribute.
+  path : String
+
+  # Cookie `Domain` attribute.
+  domain : String
+
+  # Cookie lifetime in seconds; negative omits `Max-Age`.
+  max_age : Int
+
+  # Adds the `HttpOnly` attribute.
+  http_only : Bool
+
+  # Adds the `Secure` attribute.
+  secure : Bool
+
+  # `SameSite` attribute (`Lax`, `Strict`, or `None`).
+  same_site : String
+
+  # Builds cookie options with browser-safe defaults.
+  def initialize(@path : String = "/", @domain : String = "", @max_age : Int = -1,
+    @http_only : Bool = true, @secure : Bool = false, @same_site : String = "Lax")
+  end
+
+  # Serializes a cookie value using these options.
+  def render(name : String, value : String) : String
+    Std::Http::Cookie.build(name, value, @path, @domain, @max_age, @http_only,
+    @secure, @same_site)
+  end
+end

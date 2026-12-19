@@ -285,7 +285,9 @@ directory. It is organized by nested module domain:
 - `std/data/` — `Std::Json`, `Std::Sqlite`, `Std::Redis`
 - `std/system/` — `Std::App`, `Std::Auth`, `Std::Buf`, `Std::Cache`, `Std::Crypto`,
   `Std::Env`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Session`, `Std::Url`
-- `std/http/` — `Std::Http::Request`, `Std::Http::Response`, `Std::Http::Context`,
+- `std/http/` — `Std::Http::Headers`, `Std::Http::Cookie`, `Std::Http::CookieOptions`,
+  `Std::Http::CookieJar`, `Std::Http::Status`, `Std::Http::Mime`,
+  `Std::Http::Request`, `Std::Http::Response`, `Std::Http::Context`,
   `Std::Http::Server` (split into one file per nested module; `std/http.tash` is the manifest)
 - `std/web/` — `Std::Web::*` MVC/router/middleware modules (`std/web.tash` manifest)
 
@@ -316,7 +318,7 @@ Available modules:
 | `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape`, `merge` |
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
-| `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`) and `response` (`status`, `content_type`, `body`, `headers`, `print`) |
+| `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`, `raw_headers`, `headers`, `header`, `header_values`, `has_header?`, `cookie`, `cookie_jar`) and `response` (`status`, `content_type`, `body`, `headers`, `print`, `header`, `set_header`, `add_header`, `remove_header`, `headers_obj`); `Headers` (`parse`, `get`, `all`, `has?`, `set`, `add`, `remove`, `clear`, `length`, `to_s`), `Cookie` (`parse`, `build`, `expire`, `encode_value`, `decode_value`), `CookieOptions` (`render`), `CookieJar` (`get`, `set`, `delete`, `has?`, `names`), `Status` classes/reasons, `Mime.for_path` |
 | `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; `Context` params/query/form/cookies/attributes + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
 Built-in `String` methods are available on any string value:
@@ -465,8 +467,11 @@ app.run(3004)
 - `Application` owns the root router, global middleware, `before_routing` hooks (run before
   matching for auth/method override/locale), `static(root)`, custom `not_found`/`error`
   handlers, and `run(port)`. `Context` provides `path_param`/`query_param`/`form_param`/`param`,
-  `cookie`, `attr`/`set_attr`, `set_effective_method`, `text`/`html`/`json_string`/`json_value`,
-  `redirect`, `set_cookie`/`clear_cookie`, `header`, `halt`/`stop`, and route metadata.
+  `cookie`/`has_cookie?`/`cookie_jar`, `request_header`/`request_headers`/`request_header_values`,
+  `get_header`/`set_header`/`add_header`/`remove_header`/`response_headers`,
+  `attr`/`set_attr`, `set_effective_method`, `text`/`html`/`json_string`/`json_value`,
+  `redirect`, `set_cookie`/`set_cookie_options`/`clear_cookie`, `header`, `halt`/`stop`, and
+  route metadata.
 - Application dispatch state reaches the HTTP handler through a runtime pointer
   (`Std::Web.set_application`/`Std::Web.application` internals) because
   `Std::Http::Server.new` blocks cannot capture locals. The route table is read-only after setup
@@ -507,8 +512,10 @@ end
 
 - `Std::Web::Controller` provides `param`/`path_param`/`query_param`/`form_param`/`id`,
   request metadata (`body`, `content_type`, `locale`, `path`, `query`, `verb`,
-  `effective_method`), `render_html`/`render_text`/`render_json`/`render_body`,
-  `redirect`, `header`, `set_cookie`/`clear_cookie`, `halt` and `stop`.
+  `effective_method`, `request_header`/`request_headers`/`request_header_values`,
+  `cookie`/`has_cookie?`, `get_header`/`set_header`/`add_header`/`remove_header`),
+  `render_html`/`render_text`/`render_json`/`render_body`, `redirect`,
+  `set_cookie`/`set_cookie_options`/`clear_cookie`, `header`, `halt` and `stop`.
 - `Std::Web::View` provides `h` (escaped text), `attr`, `bool_attr`, `buf_append`,
   `buf_text`, `buf_attr` and `context`.
 - `Std::Web::Model` provides `query`, `execute`, `scalar`, `scalar_int`, `all`,

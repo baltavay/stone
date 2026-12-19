@@ -1,4 +1,5 @@
 require "std/url"
+require "std/http/cookie"
 
 # Request, path, query-string, and cookie parsing helpers for `Std::Web`.
 module Std::Web::Params
@@ -60,31 +61,7 @@ module Std::Web::Params
 
   # Parses a `Cookie` request header into a decoded hash.
   def self.parse_cookies(raw : String) : Hash(String, String)
-    out : Hash(String, String) = {}
-    rest = raw
-    guard = 0
-    while rest != "" && guard < 200
-      idx = rest.index_of(";")
-      seg = rest
-      seg = rest.substring(0, idx) if idx >= 0
-      seg = seg.strip
-      if seg != ""
-        eq = seg.index_of("=")
-        if eq >= 0
-          k = seg.substring(0, eq).strip
-          v = seg.substring(eq + 1, seg.length - eq - 1).strip
-          out[k] = Std::Url.decode(v) if k != ""
-        else
-          out[seg] = "" if seg != ""
-        end
-      end
-      break if idx < 0
-
-      step = idx + 1
-      rest = rest.substring(step, rest.length - step)
-      guard = guard + 1
-    end
-    out
+    Std::Http::Cookie.parse(raw)
   end
 
   # Splits a URL path into decoded non-empty segments.

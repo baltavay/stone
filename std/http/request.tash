@@ -1,4 +1,8 @@
-# Parsed HTTP request fields.
+require "std/http/headers"
+require "std/http/cookie"
+require "std/http/cookie_jar"
+
+# Parsed HTTP request fields and header/cookie helpers.
 module Std::Http::Request
   # Uppercase HTTP method (for example `GET` or `POST`).
   method : String
@@ -29,4 +33,38 @@ module Std::Http::Request
 
   # Remote client address.
   remote_addr : String
+
+  # Raw request header lines separated by CRLF.
+  raw_headers : String
+
+  # Parses all request headers into a case-insensitive collection.
+  def headers : Std::Http::Headers
+    Std::Http::Headers.parse(@raw_headers)
+  end
+
+  # Returns the first value for request header `name` (case-insensitive).
+  def header(name : String) : String
+    Std::Http::Headers.parse(@raw_headers).get(name)
+  end
+
+  # Returns true when request header `name` is present.
+  def has_header?(name : String) : Bool
+    Std::Http::Headers.parse(@raw_headers).has?(name)
+  end
+
+  # Returns every value for request header `name`.
+  def header_values(name : String) : Array(String)
+    Std::Http::Headers.parse(@raw_headers).all(name)
+  end
+
+  # Returns a request cookie value or an empty string.
+  def cookie(name : String) : String
+    jar = Std::Http::CookieJar.new(@cookies)
+    jar.get(name)
+  end
+
+  # Returns a parsed request cookie jar.
+  def cookie_jar : Std::Http::CookieJar
+    Std::Http::CookieJar.new(@cookies)
+  end
 end

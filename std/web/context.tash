@@ -158,6 +158,45 @@ module Std::Web::Context
     ""
   end
 
+  # Returns true when the request contains cookie `name`.
+  def has_cookie?(name : String) : Bool
+    @cookies.has?(name)
+  end
+
+  # Returns the parsed request cookie jar.
+  def cookie_jar : Std::Http::CookieJar
+    jar = Std::Http::CookieJar.new
+    @cookies.each do |k, v|
+      jar.set(k, v)
+    end
+    jar
+  end
+
+  # Returns the parsed request headers.
+  def request_headers : Std::Http::Headers
+    @request.headers
+  end
+
+  # Returns the first value for request header `name`.
+  def request_header(name : String) : String
+    @request.header(name)
+  end
+
+  # Returns true when request header `name` is present.
+  def has_request_header?(name : String) : Bool
+    @request.has_header?(name)
+  end
+
+  # Returns all values for request header `name`.
+  def request_header_values(name : String) : Array(String)
+    @request.header_values(name)
+  end
+
+  # Returns the current response headers as a mutable collection.
+  def response_headers : Std::Http::Headers
+    @response.headers_obj
+  end
+
   # Returns a request attribute or an empty string.
   def attr(name : String) : String
     return @attributes[name] if @attributes.has?(name)
@@ -182,7 +221,32 @@ module Std::Web::Context
 
   # Appends a response header line.
   def header(name : String, value : String)
-    @response.headers = @response.headers + name + ": " + value + "\r\n"
+    @response.add_header(name, value)
+  end
+
+  # Returns the first response header value for `name`.
+  def get_header(name : String) : String
+    @response.header(name)
+  end
+
+  # Returns true when response header `name` is present.
+  def has_header?(name : String) : Bool
+    @response.has_header?(name)
+  end
+
+  # Replaces response header `name` with a single value.
+  def set_header(name : String, value : String)
+    @response.set_header(name, value)
+  end
+
+  # Appends a response header while preserving existing values.
+  def add_header(name : String, value : String)
+    @response.add_header(name, value)
+  end
+
+  # Removes response header `name`.
+  def remove_header(name : String)
+    @response.remove_header(name)
   end
 
   # Sends a plain-text response body.
@@ -217,14 +281,26 @@ module Std::Web::Context
     header("Location", location)
   end
 
-  # Sets an `HttpOnly`, `SameSite=Lax` cookie.
-  def set_cookie(name : String, value : String, path : String = "/")
-    header("Set-Cookie", name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=Lax")
+  # Sets an `HttpOnly`, `SameSite=Lax` cookie with optional attributes.
+  def set_cookie(name : String, value : String, path : String = "/",
+    max_age : Int = -1, http_only : Bool = true, secure : Bool = false,
+    same_site : String = "Lax", domain : String = "")
+    line = Std::Http::Cookie.build(name, value, path, domain, max_age, http_only,
+    secure, same_site)
+    header("Set-Cookie", line) if line != ""
+  end
+
+  # Sets a cookie using a `CookieOptions` object.
+  def set_cookie_options(name : String, value : String,
+    options : Std::Http::CookieOptions)
+    line = options.render(name, value)
+    header("Set-Cookie", line) if line != ""
   end
 
   # Expires a cookie with `Max-Age=0`.
-  def clear_cookie(name : String, path : String = "/")
-    header("Set-Cookie", name + "=; Path=" + path + "; HttpOnly; SameSite=Lax; Max-Age=0")
+  def clear_cookie(name : String, path : String = "/", domain : String = "")
+    line = Std::Http::Cookie.expire(name, path, domain)
+    header("Set-Cookie", line) if line != ""
   end
 
   # Sends a plain-text response and stops further handling.

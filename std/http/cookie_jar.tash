@@ -1,0 +1,48 @@
+require "std/http/cookie"
+
+# Request cookie jar wrapper around a parsed `Cookie` header.
+module Std::Http::CookieJar
+  # Decoded cookie values by name.
+  values : Hash(String, String)
+
+  # Parses an optional raw `Cookie` request header.
+  def initialize(raw : String = "")
+    @values = Std::Http::Cookie.parse(raw)
+  end
+
+  # Returns a cookie value or an empty string.
+  def get(name : String) : String
+    return @values[name] if @values.has?(name)
+
+    ""
+  end
+
+  # Returns true when the jar contains `name`.
+  def has?(name : String) : Bool
+    @values.has?(name)
+  end
+
+  # Stores a cookie value in the jar.
+  def set(name : String, value : String)
+    @values[name] = value
+  end
+
+  # Removes a cookie from the jar.
+  def delete(name : String)
+    @values.delete(name)
+  end
+
+  # Returns all cookie names in the jar.
+  def names : Array(String)
+    out : Array(String) = []
+    @values.each do |k, v|
+      out.push(k)
+    end
+    out
+  end
+
+  # Returns the underlying name/value hash.
+  def to_hash : Hash(String, String)
+    @values
+  end
+end

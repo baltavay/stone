@@ -134,6 +134,31 @@ app.get("/json") do |ctx|
   ctx.json_value(v)
 end
 
+app.get("/headers") do |ctx|
+  h = ctx.request_headers
+  ctx.set_header("X-Replaced", "one")
+  ctx.set_header("x-replaced", "two")
+  ctx.add_header("X-Multi-Out", "a")
+  ctx.add_header("X-Multi-Out", "b")
+  ctx.header("X-Append", "c")
+  ctx.remove_header("X-Gone")
+  has = "no"
+  has = "yes" if ctx.has_request_header?("x-test")
+  n = h.all("x-multi").length
+  ctx.text("x=" + ctx.request_header("X-TEST") + "|m=" + h.get("x-multi") + "|n=#{n}|has=" + has)
+end
+
+app.get("/cookies") do |ctx|
+  ctx.set_cookie("pref", "dark mode", "/", 3600, true, true, "Strict", "example.test")
+  opts = Std::Http::CookieOptions.new("/app", "", -1, false, true, "Lax")
+  ctx.set_cookie_options("opt", "a b", opts)
+  ctx.clear_cookie("old")
+  jar = ctx.cookie_jar
+  has = "no"
+  has = "yes" if ctx.has_cookie?("lang")
+  ctx.text("lang=" + ctx.cookie("lang") + "|jar=" + jar.get("lang") + "|has=" + has)
+end
+
 app.get("/boom") do |ctx|
   raise "bad"
 end
@@ -200,6 +225,27 @@ if [ -x "$TMP/app" ]; then
     curl -s --max-time 3 -D "$TMP/redir.hdr" -o /dev/null "$B/redir"
     if grep -q '^HTTP/1.1 303' "$TMP/redir.hdr" && grep -qi '^Location: /' "$TMP/redir.hdr" && grep -qi '^Set-Cookie: sid=abc' "$TMP/redir.hdr"; then pass_test "redirect-cookie"; else fail_test "redirect-cookie"; fi
     if [ "$(get /json)" = '{"ok":true}' ]; then pass_test "json-response"; else fail_test "json-response"; fi
+    curl -s --max-time 3 -H 'X-Test: abc' -H 'X-Multi: one' -H 'X-Multi: two' -H 'X-Gone: bye' -D "$TMP/headers.hdr" -o "$TMP/headers.body" "$B/headers"
+    if [ "$(cat "$TMP/headers.body")" = 'x=abc|m=one|n=2|has=yes' ] && \
+       grep -qi '^X-Replaced: two' "$TMP/headers.hdr" && \
+       [ "$(grep -ci '^X-Replaced:' "$TMP/headers.hdr")" = "1" ] && \
+       [ "$(grep -ci '^X-Multi-Out: ' "$TMP/headers.hdr")" = "2" ] && \
+       grep -qi '^X-Append: c' "$TMP/headers.hdr" && \
+       ! grep -qi '^X-Gone:' "$TMP/headers.hdr"; then
+        pass_test "request-response-headers"
+    else
+        fail_test "request-response-headers"
+    fi
+    curl -s --max-time 3 -H 'Cookie: lang=en' -D "$TMP/cookies.hdr" -o "$TMP/cookies.body" "$B/cookies"
+    if [ "$(cat "$TMP/cookies.body")" = 'lang=en|jar=en|has=yes' ] && \
+       grep -qi '^Set-Cookie: pref=dark%20mode; Path=/; Domain=example.test; Max-Age=3600; HttpOnly; Secure; SameSite=Strict' "$TMP/cookies.hdr" && \
+       grep -qi '^Set-Cookie: opt=a%20b; Path=/app; Secure; SameSite=Lax' "$TMP/cookies.hdr" && \
+       grep -qi '^Set-Cookie: old=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax' "$TMP/cookies.hdr"; then
+        pass_test "cookies-options"
+    else
+        cat "$TMP/cookies.hdr" >&2
+        fail_test "cookies-options"
+    fi
     code=$(curl -s --max-time 3 -o "$TMP/500.body" -w '%{http_code}' "$B/boom")
     if [ "$code" = "500" ] && [ "$(cat "$TMP/500.body")" = "Internal Server Error" ]; then pass_test "error-handler"; else fail_test "error-handler"; fi
     code=$(curl -s --max-time 3 -o "$TMP/403.body" -w '%{http_code}' "$B/?halt=1")

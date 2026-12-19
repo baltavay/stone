@@ -1,0 +1,206 @@
+# Mutable HTTP header collection.
+# Header names are case-insensitive; duplicate values are preserved in order.
+module Std::Http::Headers
+  # Header names in insertion order.
+  names : Array(String)
+
+  # Header values matching `names` by index.
+  values : Array(String)
+
+  # Creates an empty header collection.
+  def initialize
+    @names = []
+    @values = []
+  end
+
+  # Parses raw HTTP header lines (`Name: value` separated by CRLF or LF).
+  def self.parse(raw : String) : Std::Http::Headers
+    out = Std::Http::Headers.new
+    n = raw.length
+    pos = 0
+    while pos < n
+      line_end = pos
+      while line_end < n
+        c = raw.byte_at(line_end)
+        break if c == 10 || c == 13
+
+        line_end = line_end + 1
+      end
+      line = raw.substring(pos, line_end - pos).strip
+      colon = line.index_of(":")
+      if colon > 0
+        name = line.substring(0, colon).strip
+        value = line.substring(colon + 1, line.length - colon - 1).strip
+        out.add(name, value)
+      end
+      pos = line_end
+      if pos < n && raw.byte_at(pos) == 13
+        pos = pos + 1
+        pos = pos + 1 if pos < n && raw.byte_at(pos) == 10
+      elsif pos < n && raw.byte_at(pos) == 10
+        pos = pos + 1
+      end
+    end
+    out
+  end
+
+  # Returns true when `name` is a valid HTTP token name.
+  def self.valid_name(name : String) : Bool
+    return false if name.length == 0
+
+    i = 0
+    while i < name.length
+      c = name.byte_at(i)
+      ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+      unless ok
+        ok = c == 33 || (c >= 35 && c <= 39) || c == 42 || c == 43 || c == 45
+        ok = ok || c == 46 || c == 94 || c == 95 || c == 96 || c == 124 || c == 126
+      end
+      return false unless ok
+
+      i = i + 1
+    end
+    true
+  end
+
+  # Removes control characters from a header value.
+  def self.sanitize_value(value : String) : String
+    out = ""
+    i = 0
+    while i < value.length
+      c = value.byte_at(i)
+      out = out + value.substring(i, 1) if c != 13 && c != 10
+      i = i + 1
+    end
+    out.strip
+  end
+
+  # Returns true when a header named `name` is present.
+  def has?(name : String) : Bool
+    key = name.downcase
+    i = 0
+    while i < @names.length
+      return true if @names[i].downcase == key
+
+      i = i + 1
+    end
+    false
+  end
+
+  # Returns the first value for `name`, or an empty string.
+  def get(name : String) : String
+    key = name.downcase
+    i = 0
+    while i < @names.length
+      return @values[i] if @names[i].downcase == key
+
+      i = i + 1
+    end
+    ""
+  end
+
+  # Returns every value stored for `name`.
+  def all(name : String) : Array(String)
+    out : Array(String) = []
+    key = name.downcase
+    i = 0
+    while i < @names.length
+      out.push(@values[i]) if @names[i].downcase == key
+      i = i + 1
+    end
+    out
+  end
+
+  # Appends a header value, keeping existing values.
+  def add(name : String, value : String)
+    return if !Std::Http::Headers.valid_name(name)
+
+    @names.push(name.strip)
+    @values.push(Std::Http::Headers.sanitize_value(value))
+  end
+
+  # Replaces the first value for `name`, removes extra duplicates, and appends
+  # the header when it was absent.
+  def set(name : String, value : String)
+    return if !Std::Http::Headers.valid_name(name)
+
+    key = name.downcase
+    clean = Std::Http::Headers.sanitize_value(value)
+    out_names : Array(String) = []
+    out_values : Array(String) = []
+    replaced = false
+    i = 0
+    while i < @names.length
+      if @names[i].downcase == key
+        unless replaced
+          out_names.push(@names[i])
+          out_values.push(clean)
+          replaced = true
+        end
+      else
+        out_names.push(@names[i])
+        out_values.push(@values[i])
+      end
+      i = i + 1
+    end
+    unless replaced
+      out_names.push(name.strip)
+      out_values.push(clean)
+    end
+    @names = out_names
+    @values = out_values
+  end
+
+  # Removes every header named `name`.
+  def remove(name : String)
+    key = name.downcase
+    out_names : Array(String) = []
+    out_values : Array(String) = []
+    i = 0
+    while i < @names.length
+      if @names[i].downcase != key
+        out_names.push(@names[i])
+        out_values.push(@values[i])
+      end
+      i = i + 1
+    end
+    @names = out_names
+    @values = out_values
+  end
+
+  # Removes all headers.
+  def clear
+    @names = []
+    @values = []
+  end
+
+  # Returns the number of stored header values.
+  def length : Int
+    @names.length
+  end
+
+  # Returns the header name at `index`.
+  def name_at(index : Int) : String
+    return "" if index < 0 || index >= @names.length
+
+    @names[index]
+  end
+
+  # Returns the header value at `index`.
+  def value_at(index : Int) : String
+    return "" if index < 0 || index >= @values.length
+
+    @values[index]
+  end
+
+  # Serializes all headers as CRLF-terminated lines.
+  def to_s : String
+    out = ""
+    i = 0
+    while i < @names.length
+      out = out + @names[i] + ": " + @values[i] + "\r\n"
+      i = i + 1
+    end
+    out
+  end
+end

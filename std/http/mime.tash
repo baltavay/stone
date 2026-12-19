@@ -1,0 +1,84 @@
+# File-extension to MIME type lookup helpers.
+module Std::Http::Mime
+
+  # Returns the MIME type for a file path (defaults to binary octet-stream).
+  def self.for_path(path : String) : String
+    ext = Std::Http::Mime.extension(path)
+    return "application/octet-stream" if ext == ""
+
+    case ext
+    when "css"
+      "text/css; charset=utf-8"
+    when "js", "mjs"
+      "text/javascript; charset=utf-8"
+    when "json"
+      "application/json; charset=utf-8"
+    when "html", "htm"
+      "text/html; charset=utf-8"
+    when "txt"
+      "text/plain; charset=utf-8"
+    when "xml"
+      "application/xml; charset=utf-8"
+    when "csv"
+      "text/csv; charset=utf-8"
+    when "png"
+      "image/png"
+    when "jpg", "jpeg"
+      "image/jpeg"
+    when "gif"
+      "image/gif"
+    when "webp"
+      "image/webp"
+    when "avif"
+      "image/avif"
+    when "svg"
+      "image/svg+xml"
+    when "ico"
+      "image/x-icon"
+    when "pdf"
+      "application/pdf"
+    when "woff"
+      "font/woff"
+    when "woff2"
+      "font/woff2"
+    when "ttf"
+      "font/ttf"
+    when "otf"
+      "font/otf"
+    when "mp3"
+      "audio/mpeg"
+    when "wav"
+      "audio/wav"
+    when "ogg"
+      "audio/ogg"
+    when "mp4"
+      "video/mp4"
+    when "webm"
+      "video/webm"
+    when "zip"
+      "application/zip"
+    else
+      "application/octet-stream"
+    end
+  end
+
+  # Returns the lowercase filename extension without the leading dot.
+  def self.extension(path : String) : String
+    slash = -1
+    dot = -1
+    i = 0
+    while i < path.length
+      c = path.byte_at(i)
+      if c == 47 || c == 92
+        slash = i
+        dot = -1
+      elsif c == 46
+        dot = i
+      end
+      i = i + 1
+    end
+    return "" if dot < 0 || dot <= slash || dot + 1 >= path.length
+
+    path.substring(dot + 1, path.length - dot - 1).downcase
+  end
+end

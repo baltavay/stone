@@ -7,6 +7,12 @@
 #   address = server.bind_tcp(8080)
 #   puts "Listening on http://#{address}"
 #   server.listen
+require "./http/headers"
+require "./http/cookie"
+require "./http/cookie_options"
+require "./http/cookie_jar"
+require "./http/status"
+require "./http/mime"
 require "./http/request"
 require "./http/response"
 require "./http/context"

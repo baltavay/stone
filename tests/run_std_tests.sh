@@ -121,6 +121,47 @@ else
     fail_test "std-buf-zero-copy-to-string"
 fi
 
+cat > "$TMP/http_headers_cookies.tash" <<'EOF'
+require "std/http"
+
+h = Std::Http::Headers.parse("Content-Type: text/html\r\nX-Test: one\r\nx-test: two\r\n")
+puts h.get("content-type")
+puts h.get("X-TEST")
+puts h.all("x-test").length
+h.set("x-test", "three")
+puts h.get("X-Test")
+h.add("Set-Cookie", "a=1")
+h.add("Set-Cookie", "b=2")
+puts h.all("set-cookie").length
+h.remove("Content-Type")
+puts h.has?("content-type")
+puts h.to_s.contains("X-Test: three\r\n")
+puts Std::Http::Cookie.build("pref", "dark mode", "/app", "example.test", 3600, true, true, "Strict")
+opts = Std::Http::CookieOptions.new("/app", "", 60, false, true, "None")
+puts opts.render("token", "a b")
+m = Std::Http::Cookie.parse("a=1; b=hello%20world")
+puts m["b"]
+jar = Std::Http::CookieJar.new("sid=abc; prefs=dark")
+puts jar.get("sid")
+puts jar.has?("prefs")
+jar.set("theme", "blue")
+jar.delete("prefs")
+puts jar.get("theme")
+puts jar.has?("prefs")
+puts Std::Http::Status.reason(404)
+puts Std::Http::Status.success?(200)
+puts Std::Http::Status.client_error?(404)
+puts Std::Http::Mime.for_path("styles/app.CSS")
+puts Std::Http::Mime.for_path("file.unknown")
+EOF
+http_expected=$'text/html\none\n2\nthree\n2\nfalse\ntrue\npref=dark%20mode; Path=/app; Domain=example.test; Max-Age=3600; HttpOnly; Secure; SameSite=Strict\ntoken=a%20b; Path=/app; Max-Age=60; Secure; SameSite=None\nhello world\nabc\ntrue\nblue\nfalse\nNot Found\ntrue\ntrue\ntext/css; charset=utf-8\napplication/octet-stream'
+if "$TASHC" "$TMP/http_headers_cookies.tash" -o "$TMP/http_headers_cookies" >/dev/null 2>&1 && \
+   [ "$("$TMP/http_headers_cookies" 2>&1)" = "$http_expected" ]; then
+    pass_test "std-http-headers-cookies"
+else
+    fail_test "std-http-headers-cookies"
+fi
+
 cat > "$TMP/missing.tash" <<'EOF'
 require "std/does_not_exist"
 EOF

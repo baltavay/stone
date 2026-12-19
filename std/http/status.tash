@@ -1,0 +1,85 @@
+# HTTP status code classification and standard reason phrases.
+module Std::Http::Status
+
+  # Returns the standard reason phrase for a status code.
+  def self.reason(code : Int) : String
+    case code
+    when 100
+      "Continue"
+    when 101
+      "Switching Protocols"
+    when 200
+      "OK"
+    when 201
+      "Created"
+    when 202
+      "Accepted"
+    when 204
+      "No Content"
+    when 206
+      "Partial Content"
+    when 301
+      "Moved Permanently"
+    when 302
+      "Found"
+    when 303
+      "See Other"
+    when 304
+      "Not Modified"
+    when 307
+      "Temporary Redirect"
+    when 308
+      "Permanent Redirect"
+    when 400
+      "Bad Request"
+    when 401
+      "Unauthorized"
+    when 403
+      "Forbidden"
+    when 404
+      "Not Found"
+    when 405
+      "Method Not Allowed"
+    when 409
+      "Conflict"
+    when 413
+      "Payload Too Large"
+    when 415
+      "Unsupported Media Type"
+    when 422
+      "Unprocessable Entity"
+    when 429
+      "Too Many Requests"
+    when 500
+      "Internal Server Error"
+    when 502
+      "Bad Gateway"
+    when 503
+      "Service Unavailable"
+    when 504
+      "Gateway Timeout"
+    else
+      "Unknown Status"
+    end
+  end
+
+  # Returns true for 2xx status codes.
+  def self.success?(code : Int) : Bool
+    code >= 200 && code < 300
+  end
+
+  # Returns true for 3xx status codes.
+  def self.redirect?(code : Int) : Bool
+    code >= 300 && code < 400
+  end
+
+  # Returns true for 4xx status codes.
+  def self.client_error?(code : Int) : Bool
+    code >= 400 && code < 500
+  end
+
+  # Returns true for 5xx status codes.
+  def self.server_error?(code : Int) : Bool
+    code >= 500 && code < 600
+  end
+end

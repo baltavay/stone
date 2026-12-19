@@ -1,4 +1,6 @@
-# Mutable HTTP response builder.
+require "std/http/headers"
+
+# Mutable HTTP response builder and header helpers.
 module Std::Http::Response
   # HTTP status code.
   status : Int
@@ -15,5 +17,51 @@ module Std::Http::Response
   # Appends `text` to the response body.
   def print(text : String)
     @body = @body + text
+  end
+
+  # Parses response headers into a case-insensitive collection.
+  def headers_obj : Std::Http::Headers
+    Std::Http::Headers.parse(@headers)
+  end
+
+  # Returns the first response header value for `name`.
+  def header(name : String) : String
+    Std::Http::Headers.parse(@headers).get(name)
+  end
+
+  # Returns true when response header `name` is present.
+  def has_header?(name : String) : Bool
+    Std::Http::Headers.parse(@headers).has?(name)
+  end
+
+  # Returns every response header value for `name`.
+  def header_values(name : String) : Array(String)
+    Std::Http::Headers.parse(@headers).all(name)
+  end
+
+  # Appends a response header while preserving existing values.
+  def add_header(name : String, value : String)
+    h = Std::Http::Headers.parse(@headers)
+    h.add(name, value)
+    @headers = h.to_s
+  end
+
+  # Replaces response header `name` with a single value.
+  def set_header(name : String, value : String)
+    h = Std::Http::Headers.parse(@headers)
+    h.set(name, value)
+    @headers = h.to_s
+  end
+
+  # Removes every response header named `name`.
+  def remove_header(name : String)
+    h = Std::Http::Headers.parse(@headers)
+    h.remove(name)
+    @headers = h.to_s
+  end
+
+  # Replaces all response headers from a header collection.
+  def set_headers(h : Std::Http::Headers)
+    @headers = h.to_s
   end
 end

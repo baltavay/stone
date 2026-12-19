@@ -1,0 +1,94 @@
+require "std/url"
+
+# Cookie parsing and `Set-Cookie` serialization helpers.
+module Std::Http::Cookie
+
+  # Parses a `Cookie` request header into a decoded name/value hash.
+  def self.parse(raw : String) : Hash(String, String)
+    out : Hash(String, String) = {}
+    rest = raw
+    guard = 0
+    while rest != "" && guard < 200
+      idx = rest.index_of(";")
+      seg = rest
+      seg = rest.substring(0, idx) if idx >= 0
+      seg = seg.strip
+      if seg != ""
+        eq = seg.index_of("=")
+        if eq >= 0
+          k = seg.substring(0, eq).strip
+          v = seg.substring(eq + 1, seg.length - eq - 1).strip
+          out[k] = Std::Http::Cookie.decode_value(v) if k != ""
+        else
+          out[seg] = "" if seg != ""
+        end
+      end
+      break if idx < 0
+
+      step = idx + 1
+      rest = rest.substring(step, rest.length - step)
+      guard = guard + 1
+    end
+    out
+  end
+
+  # Percent-encodes a cookie value.
+  def self.encode_value(value : String) : String
+    Std::Url.encode(value)
+  end
+
+  # Decodes a percent-encoded cookie value.
+  def self.decode_value(value : String) : String
+    Std::Url.decode(value)
+  end
+
+  # Builds a `Set-Cookie` header value with safe defaults.
+  def self.build(name : String, value : String, path : String = "/", domain : String = "",
+    max_age : Int = -1, http_only : Bool = true, secure : Bool = false,
+    same_site : String = "Lax") : String
+    return "" if name.length == 0
+
+    return "" unless Std::Http::Cookie.valid_name(name)
+
+    out = name + "=" + Std::Http::Cookie.encode_value(value)
+    out = out + "; Path=" + path if path != ""
+    out = out + "; Domain=" + domain if domain != ""
+    out = out + "; Max-Age=#{max_age}" if max_age >= 0
+    out = out + "; HttpOnly" if http_only
+    out = out + "; Secure" if secure
+    site = Std::Http::Cookie.normalize_same_site(same_site)
+    out = out + "; SameSite=" + site if site != ""
+    out
+  end
+
+  # Builds a cookie that removes itself on the next request.
+  def self.expire(name : String, path : String = "/", domain : String = "") : String
+    Std::Http::Cookie.build(name, "", path, domain, 0, true, false, "Lax")
+  end
+
+  # Returns true when `name` is a valid cookie token.
+  def self.valid_name(name : String) : Bool
+    return false if name.length == 0
+
+    i = 0
+    while i < name.length
+      c = name.byte_at(i)
+      return false if c <= 32 || c == 127 || c == 59 || c == 44 || c == 61
+
+      i = i + 1
+    end
+    true
+  end
+
+  # Canonicalizes a `SameSite` attribute (`Lax`, `Strict`, or `None`).
+  def self.normalize_same_site(value : String) : String
+    d = value.downcase
+    return "Strict" if d == "strict"
+
+    return "None" if d == "none"
+
+    return "Lax" if d == "lax"
+
+    ""
+  end
+end
