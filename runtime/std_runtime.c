@@ -741,6 +741,265 @@ static void tash_hmac_sha256_hex_bytes(const uint8_t *key, size_t keylen,
     out[64] = '\0';
 }
 
+/* ── SHA-1 / HMAC-SHA1 / PBKDF2 for Rails message verifier compatibility ── */
+typedef struct {
+    uint32_t state[5];
+    uint64_t bitlen;
+    uint8_t data[64];
+    size_t datalen;
+} TashSha1;
+
+static uint32_t tash_rotl32(uint32_t x, uint32_t n) { return (x << n) | (x >> (32 - n)); }
+
+static void tash_sha1_transform(TashSha1 *ctx, const uint8_t data[64]) {
+    uint32_t w[80];
+    for (int i = 0; i < 16; i++) {
+        w[i] = ((uint32_t)data[i * 4] << 24) | ((uint32_t)data[i * 4 + 1] << 16) |
+               ((uint32_t)data[i * 4 + 2] << 8) | (uint32_t)data[i * 4 + 3];
+    }
+    for (int i = 16; i < 80; i++) {
+        w[i] = tash_rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    }
+    uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3], e = ctx->state[4];
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+        uint32_t temp = tash_rotl32(a, 5) + f + e + k + w[i];
+        e = d; d = c; c = tash_rotl32(b, 30); b = a; a = temp;
+    }
+    ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d; ctx->state[4] += e;
+}
+
+static void tash_sha1_init(TashSha1 *ctx) {
+    ctx->datalen = 0;
+    ctx->bitlen = 0;
+    ctx->state[0] = 0x67452301u; ctx->state[1] = 0xEFCDAB89u;
+    ctx->state[2] = 0x98BADCFEu; ctx->state[3] = 0x10325476u; ctx->state[4] = 0xC3D2E1F0u;
+}
+
+static void tash_sha1_update(TashSha1 *ctx, const uint8_t *data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        ctx->data[ctx->datalen++] = data[i];
+        if (ctx->datalen == 64) {
+            tash_sha1_transform(ctx, ctx->data);
+            ctx->bitlen += 512;
+            ctx->datalen = 0;
+        }
+    }
+}
+
+static void tash_sha1_final(TashSha1 *ctx, uint8_t hash[20]) {
+    size_t i = ctx->datalen;
+    if (i < 56) {
+        ctx->data[i++] = 0x80;
+        while (i < 56) ctx->data[i++] = 0;
+    } else {
+        ctx->data[i++] = 0x80;
+        while (i < 64) ctx->data[i++] = 0;
+        tash_sha1_transform(ctx, ctx->data);
+        memset(ctx->data, 0, 56);
+    }
+    ctx->bitlen += (uint64_t)ctx->datalen * 8u;
+    for (int j = 0; j < 8; j++) {
+        ctx->data[63 - j] = (uint8_t)(ctx->bitlen >> (j * 8));
+    }
+    tash_sha1_transform(ctx, ctx->data);
+    for (int j = 0; j < 4; j++) {
+        for (int k = 0; k < 5; k++) {
+            hash[k * 4 + j] = (uint8_t)((ctx->state[k] >> (24 - j * 8)) & 0xffu);
+        }
+    }
+}
+
+static void tash_hmac_sha1_bytes(const uint8_t *key, size_t keylen,
+                                 const uint8_t *msg, size_t msglen, uint8_t out[20]) {
+    uint8_t k[64];
+    memset(k, 0, sizeof(k));
+    if (keylen > 64) {
+        TashSha1 kctx;
+        tash_sha1_init(&kctx);
+        tash_sha1_update(&kctx, key, keylen);
+        tash_sha1_final(&kctx, k);
+    } else if (keylen > 0) {
+        memcpy(k, key, keylen);
+    }
+    uint8_t ipad[64], opad[64];
+    for (int i = 0; i < 64; i++) {
+        ipad[i] = (uint8_t)(k[i] ^ 0x36u);
+        opad[i] = (uint8_t)(k[i] ^ 0x5cu);
+    }
+    uint8_t inner[20];
+    TashSha1 ictx;
+    tash_sha1_init(&ictx);
+    tash_sha1_update(&ictx, ipad, 64);
+    tash_sha1_update(&ictx, msg, msglen);
+    tash_sha1_final(&ictx, inner);
+    TashSha1 octx;
+    tash_sha1_init(&octx);
+    tash_sha1_update(&octx, opad, 64);
+    tash_sha1_update(&octx, inner, 20);
+    tash_sha1_final(&octx, out);
+}
+
+void *tash_crypto_hmac_sha1_hex(void *key, void *data) {
+    uint8_t mac[20];
+    tash_hmac_sha1_bytes((const uint8_t *)str_data(key), (size_t)str_len(key),
+                         (const uint8_t *)str_data(data), (size_t)str_len(data), mac);
+    static const char hex[] = "0123456789abcdef";
+    char out[41];
+    for (int i = 0; i < 20; i++) {
+        out[i * 2] = hex[mac[i] >> 4];
+        out[i * 2 + 1] = hex[mac[i] & 0x0f];
+    }
+    out[40] = '\0';
+    return tash_str_new(out, 40);
+}
+
+static void tash_hmac_sha256_raw(const uint8_t *key, size_t keylen,
+                                 const uint8_t *msg, size_t msglen, uint8_t out[32]) {
+    uint8_t k[64];
+    memset(k, 0, sizeof(k));
+    if (keylen > 64) {
+        TashSha256 kctx;
+        tash_sha256_init(&kctx);
+        tash_sha256_update(&kctx, key, keylen);
+        tash_sha256_final(&kctx, k);
+    } else if (keylen > 0) {
+        memcpy(k, key, keylen);
+    }
+    uint8_t ipad[64], opad[64];
+    for (int i = 0; i < 64; i++) {
+        ipad[i] = (uint8_t)(k[i] ^ 0x36u);
+        opad[i] = (uint8_t)(k[i] ^ 0x5cu);
+    }
+    uint8_t inner[32];
+    TashSha256 ictx;
+    tash_sha256_init(&ictx);
+    tash_sha256_update(&ictx, ipad, 64);
+    tash_sha256_update(&ictx, msg, msglen);
+    tash_sha256_final(&ictx, inner);
+    TashSha256 octx;
+    tash_sha256_init(&octx);
+    tash_sha256_update(&octx, opad, 64);
+    tash_sha256_update(&octx, inner, 32);
+    tash_sha256_final(&octx, out);
+}
+
+void *tash_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterations, int64_t key_len) {
+    if (iterations < 1) iterations = 1;
+    if (key_len < 0) key_len = 0;
+    const uint8_t *pw = (const uint8_t *)str_data(password);
+    size_t pwlen = (size_t)str_len(password);
+    const uint8_t *sl = (const uint8_t *)str_data(salt);
+    size_t sllen = (size_t)str_len(salt);
+    uint8_t *out = (uint8_t *)malloc((size_t)key_len + 1);
+    if (out == NULL) std_panicf("Std::Crypto.pbkdf2_hmac_sha256: out of memory");
+    size_t produced = 0;
+    uint32_t block = 1;
+    uint8_t *buf = (uint8_t *)malloc(sllen + 4);
+    if (buf == NULL) {
+        free(out);
+        std_panicf("Std::Crypto.pbkdf2_hmac_sha256: out of memory");
+    }
+    if (sllen > 0) memcpy(buf, sl, sllen);
+    while (produced < (size_t)key_len) {
+        buf[sllen] = (uint8_t)(block >> 24);
+        buf[sllen + 1] = (uint8_t)(block >> 16);
+        buf[sllen + 2] = (uint8_t)(block >> 8);
+        buf[sllen + 3] = (uint8_t)block;
+        uint8_t u[32], t[32];
+        tash_hmac_sha256_raw(pw, pwlen, buf, sllen + 4, u);
+        memcpy(t, u, 32);
+        for (int64_t it = 1; it < iterations; it++) {
+            tash_hmac_sha256_raw(pw, pwlen, u, 32, u);
+            for (int j = 0; j < 32; j++) t[j] ^= u[j];
+        }
+        size_t take = (size_t)key_len - produced;
+        if (take > 32) take = 32;
+        memcpy(out + produced, t, take);
+        produced += take;
+        block++;
+    }
+    free(buf);
+    void *res = tash_str_new((const char *)out, (int64_t)key_len);
+    free(out);
+    return res;
+}
+
+void *tash_crypto_pbkdf2_hmac_sha1(void *password, void *salt, int64_t iterations, int64_t key_len) {
+    if (iterations < 1) iterations = 1;
+    if (key_len < 0) key_len = 0;
+    const uint8_t *pw = (const uint8_t *)str_data(password);
+    size_t pwlen = (size_t)str_len(password);
+    const uint8_t *sl = (const uint8_t *)str_data(salt);
+    size_t sllen = (size_t)str_len(salt);
+    uint8_t *out = (uint8_t *)malloc((size_t)key_len + 1);
+    if (out == NULL) std_panicf("Std::Crypto.pbkdf2_hmac_sha1: out of memory");
+    size_t produced = 0;
+    uint32_t block = 1;
+    uint8_t *buf = (uint8_t *)malloc(sllen + 4);
+    if (buf == NULL) {
+        free(out);
+        std_panicf("Std::Crypto.pbkdf2_hmac_sha1: out of memory");
+    }
+    if (sllen > 0) memcpy(buf, sl, sllen);
+    while (produced < (size_t)key_len) {
+        buf[sllen] = (uint8_t)(block >> 24);
+        buf[sllen + 1] = (uint8_t)(block >> 16);
+        buf[sllen + 2] = (uint8_t)(block >> 8);
+        buf[sllen + 3] = (uint8_t)block;
+        uint8_t u[20], t[20];
+        tash_hmac_sha1_bytes(pw, pwlen, buf, sllen + 4, u);
+        memcpy(t, u, 20);
+        for (int64_t it = 1; it < iterations; it++) {
+            tash_hmac_sha1_bytes(pw, pwlen, u, 20, u);
+            for (int j = 0; j < 20; j++) t[j] ^= u[j];
+        }
+        size_t take = (size_t)key_len - produced;
+        if (take > 20) take = 20;
+        memcpy(out + produced, t, take);
+        produced += take;
+        block++;
+    }
+    free(buf);
+    void *res = tash_str_new((const char *)out, (int64_t)key_len);
+    free(out);
+    return res;
+}
+
+void *tash_base64_encode(void *data) {
+    const uint8_t *in = (const uint8_t *)str_data(data);
+    size_t n = (size_t)str_len(data);
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t olen = ((n + 2) / 3) * 4;
+    char *out = (char *)malloc(olen + 1);
+    if (out == NULL) std_panicf("Std::Crypto.base64_encode: out of memory");
+    size_t i = 0, o = 0;
+    while (i + 2 < n) {
+        uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | (uint32_t)in[i + 2];
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = tbl[(v >> 6) & 63];
+        out[o++] = tbl[v & 63];
+        i += 3;
+    }
+    if (i < n) {
+        uint32_t v = ((uint32_t)in[i] << 16);
+        if (i + 1 < n) v |= ((uint32_t)in[i + 1] << 8);
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = (i + 1 < n) ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = '=';
+    }
+    out[o] = '\0';
+    void *res = tash_str_new(out, (int64_t)o);
+    free(out);
+    return res;
+}
+
 static int b64_val(int c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;
@@ -1482,6 +1741,7 @@ int8_t tash_json_as_bool(int64_t value) {
 
 int64_t tash_json_as_int(int64_t value) {
     JsonNode *n = json_from_handle(value);
+    if (n->kind == JSON_FLOAT) return (int64_t)n->fval;
     if (n->kind != JSON_INT) std_panicf("Std::Json.as_int: value is not an integer");
     return n->ival;
 }

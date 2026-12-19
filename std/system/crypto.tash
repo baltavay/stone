@@ -1,5 +1,7 @@
-# SHA-256 and HMAC-SHA256 intrinsic helpers.
-# API: sha256_hex(data) -> lowercase hex digest,
-# hmac_sha256_hex(key, data) -> lowercase hex MAC.
+# SHA-256/SHA-1 and HMAC/PBKDF2/base64 intrinsic helpers.
+# API: sha256_hex(data), hmac_sha256_hex(key, data),
+# hmac_sha1_hex(key, data), pbkdf2_hmac_sha1(password, salt, iterations, key_len),
+# pbkdf2_hmac_sha256(password, salt, iterations, key_len),
+# base64_encode(data), base64_decode(data).
 module Std::Crypto
 end
