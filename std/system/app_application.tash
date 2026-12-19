@@ -1,0 +1,8 @@
+require "std/http/context"
+
+# Abstract contract for an HTTP application mounted through `Std::App`.
+# Framework applications include this module and implement `handle` to process
+# one raw request from the underlying `Std::Http` server.
+module Std::App::Application
+  abstract def handle(http : Std::Http::Context)
+end

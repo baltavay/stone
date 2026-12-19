@@ -1383,6 +1383,8 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::App.configure", "tash_app_configure", "Void", 2, { "Int", "String" } },
     { "Std::App.db", "tash_app_db", "Int", 0, { 0 } },
     { "Std::App.root", "tash_app_root", "String", 0, { 0 } },
+    { "Std::App.set_application", "tash_web_set_application", "Void", 1, { "Std::App::Application" } },
+    { "Std::App.application", "tash_web_application", "Std::App::Application", 0, { 0 } },
     { "Std::Web.set_application", "tash_web_set_application", "Void", 1, { "Std::Web::Application" } },
     { "Std::Web.application", "tash_web_application", "Std::Web::Application", 0, { 0 } },
     { "Std::Cache.get", "tash_cache_get", "String", 1, { "String" } },
