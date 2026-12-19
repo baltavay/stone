@@ -1,0 +1,2 @@
+# Std::Crypto is a compiler-intrinsic SHA-256 helper:
+# sha256_hex(data) -> lowercase hex digest; hmac_sha256_hex(key, data) -> hex MAC.

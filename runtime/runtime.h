@@ -128,6 +128,8 @@ void *tash_html_escape(void *s);
 void *tash_url_decode(void *s);
 void *tash_url_encode(void *s);
 void *tash_url_query_get(void *query, void *key);
+void *tash_crypto_sha256_hex(void *data);
+void *tash_crypto_hmac_sha256_hex(void *key, void *data);
 void *tash_env_get(void *name);
 void tash_env_set(void *name, void *value);
 int64_t tash_env_int(void *name, int64_t fallback);
