@@ -4,5 +4,6 @@
 #   read(path) -> String (empty on failure)
 #   run(cmd) -> Bool, capture(cmd) -> String
 #   exists(path) -> Bool, copy(src, dst) -> Bool
+#   list(dir) -> String (newline-separated names), size(path) -> Int
 module Std::Fs
 end

@@ -1,4 +1,6 @@
-# Password intrinsic helper.
-# API: bcrypt_verify(password, hash) -> Bool.
+# Password hashing intrinsics.
+# API:
+#   bcrypt_verify(password, hash) -> Bool
+#   bcrypt_hash(password) -> String
 module Std::Auth
 end

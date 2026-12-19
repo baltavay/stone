@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <gc.h>
 #include <inttypes.h>
 #include <math.h>
@@ -321,6 +322,19 @@ int8_t tash_bcrypt_verify(void *password, void *hash) {
     return strcmp(got, str_data(hash)) == 0 ? 1 : 0;
 }
 
+void *tash_bcrypt_hash(void *password) {
+    if (password == NULL) return tash_str_new("", 0);
+    char salt[128];
+    if (crypt_gensalt_rn("$2b$", 10, NULL, 0, salt, (int)sizeof(salt)) == NULL) {
+        return tash_str_new("", 0);
+    }
+    struct crypt_data data;
+    memset(&data, 0, sizeof(data));
+    char *got = crypt_r(str_data(password), salt, &data);
+    if (got == NULL) return tash_str_new("", 0);
+    return tash_str_new(got, (int64_t)strlen(got));
+}
+
 typedef struct TashSession {
     char token[65];
     int64_t user_id;
@@ -512,6 +526,56 @@ int8_t tash_fs_copy(void *src, void *dst) {
     return ok ? 1 : 0;
 }
 
+void *tash_fs_list(void *path) {
+    if (path == NULL) return tash_str_new("", 0);
+    DIR *dir = opendir(str_data(path));
+    if (dir == NULL) return tash_str_new("", 0);
+    char **names = NULL;
+    size_t count = 0, cap = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        if (count >= cap) {
+            cap = cap ? cap * 2 : 32;
+            names = (char **)realloc(names, cap * sizeof(char *));
+        }
+        names[count++] = strdup(ent->d_name);
+    }
+    closedir(dir);
+    for (size_t i = 1; i < count; i++) {
+        char *key = names[i];
+        size_t j = i;
+        while (j > 0 && strcmp(names[j - 1], key) < 0) {
+            names[j] = names[j - 1];
+            j--;
+        }
+        names[j] = key;
+    }
+    size_t total = 0;
+    for (size_t i = 0; i < count; i++) total += strlen(names[i]) + (i ? 1 : 0);
+    char *out = (char *)malloc(total + 1);
+    size_t off = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (i) out[off++] = '\n';
+        size_t l = strlen(names[i]);
+        memcpy(out + off, names[i], l);
+        off += l;
+        free(names[i]);
+    }
+    out[off] = '\0';
+    free(names);
+    void *res = tash_str_new(out, (int64_t)off);
+    free(out);
+    return res;
+}
+
+int64_t tash_fs_size(void *path) {
+    if (path == NULL) return 0;
+    struct stat st;
+    if (stat(str_data(path), &st) != 0) return 0;
+    return (int64_t)st.st_size;
+}
+
 void *tash_fs_mkdirs(void *path) {
     char buf[4096];
     size_t n = (size_t)str_len(path);
@@ -675,6 +739,38 @@ static void tash_hmac_sha256_hex_bytes(const uint8_t *key, size_t keylen,
         out[i * 2 + 1] = hex[outer[i] & 0x0f];
     }
     out[64] = '\0';
+}
+
+static int b64_val(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+void *tash_base64_decode(void *data) {
+    if (data == NULL) return tash_str_new("", 0);
+    const char *src = str_data(data);
+    size_t n = (size_t)str_len(data);
+    char *out = (char *)malloc(n + 1);
+    if (out == NULL) return tash_str_new("", 0);
+    size_t o = 0;
+    int acc = 0, bits = 0;
+    for (size_t i = 0; i < n; i++) {
+        int v = b64_val((unsigned char)src[i]);
+        if (v < 0) continue;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (char)((acc >> bits) & 0xFF);
+        }
+    }
+    void *res = tash_str_new(out, (int64_t)o);
+    free(out);
+    return res;
 }
 
 void *tash_crypto_sha256_hex(void *data) {
@@ -2556,9 +2652,8 @@ static int http_is_static_path(const char *p) {
     if (strncmp(p, "/js/", 4) == 0) return 1;
     if (strncmp(p, "/assets/", 8) == 0) return 1;
     if (strncmp(p, "/uploads/", 9) == 0) return 1;
-    if (strcmp(p, "/favicon.ico") == 0) return 1;
-    if (strcmp(p, "/robots.txt") == 0) return 1;
-    if (strcmp(p, "/mix-manifest.json") == 0) return 1;
+    if (strncmp(p, "/media/", 7) == 0) return 1;
+    if (strchr(p + 1, '/') == NULL) return 1;
     return 0;
 }
 
@@ -2568,10 +2663,14 @@ int8_t tash_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
     TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
     if (ctx == NULL || ctx->response == NULL) return 0;
     TashHttpResData *res = (TashHttpResData *)ctx->response;
-    res->status = 404;
-    res->content_type = tash_str_new("text/plain; charset=utf-8", 25);
-    res->body = tash_str_new("Not Found", 9);
-    if (strstr(path, "..") != NULL || strstr(path, "//") != NULL) return 1;
+    void *decoded = url_decode_impl(path, strlen(path), 0);
+    path = str_data(decoded);
+    if (strstr(path, "..") != NULL || strstr(path, "//") != NULL) {
+        res->status = 404;
+        res->content_type = tash_str_new("text/plain; charset=utf-8", 25);
+        res->body = tash_str_new("Not Found", 9);
+        return 1;
+    }
     const char *root = str_data(root_raw);
     size_t rlen = (size_t)str_len(root_raw);
     size_t plen = strlen(path);
@@ -2583,13 +2682,13 @@ int8_t tash_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
     int fd = open(full, O_RDONLY);
     if (fd < 0) {
         free(full);
-        return 1;
+        return 0;
     }
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
         close(fd);
         free(full);
-        return 1;
+        return 0;
     }
     size_t size = (size_t)st.st_size;
     char *buf = (char *)malloc(size > 0 ? size : 1);
