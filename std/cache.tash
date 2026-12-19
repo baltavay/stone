@@ -1,2 +1,1 @@
-# Std::Cache is a compiler-intrinsic in-process page cache:
-# get(key) -> String, set(key, value), clear().
+require "./system/cache.tash"

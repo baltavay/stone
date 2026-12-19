@@ -128,6 +128,10 @@ static char *resolve_std_require(const char *req) {
         base = xasprintf("%s/std/%s", root, req + 4);
     }
     char *found = try_tash_path(base);
+    if (!found) {
+        struct stat st;
+        if (stat(base, &st) == 0 && S_ISDIR(st.st_mode)) found = xstrdup(base);
+    }
     free(base);
     free(root);
     return found;
@@ -256,7 +260,7 @@ static void load_file(Program *prog, const char *path) {
                 if (!full) full = resolve_std_require(req);
                 if (!full && req[0] != '.') full = resolve_chip_require(req);
                 if (!full) fatal("cannot find required file, chip, or std module '%s' (required from '%s')", req, resolved);
-                load_file(prog, full);
+                if (!try_load_directory(prog, full)) load_file(prog, full);
                 free(full);
             } else {
                 free(candidate);

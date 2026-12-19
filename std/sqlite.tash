@@ -1,3 +1,1 @@
-# Std::Sqlite is a compiler-intrinsic module backed by runtime/std_runtime.c.
-# API: open, close, exec, query, rows, cols, get, get_int, is_null, free_result.
-# Database and result values are opaque Int handles; errors use Result.
+require "./data/sqlite.tash"

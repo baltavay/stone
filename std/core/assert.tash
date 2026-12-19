@@ -1,0 +1,29 @@
+module Std::Core::Assert
+  def self.assert(condition : Bool, message : String) : Void
+    panic(message) unless condition
+  end
+
+  def self.fail(message : String) : Void
+    panic(message)
+  end
+
+  def self.eq_int(actual : Int, expected : Int, message : String) : Void
+    panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
+  end
+
+  def self.eq_int32(actual : Int32, expected : Int32, message : String) : Void
+    panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
+  end
+
+  def self.eq_float(actual : Float, expected : Float, message : String) : Void
+    panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
+  end
+
+  def self.eq_bool(actual : Bool, expected : Bool, message : String) : Void
+    panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
+  end
+
+  def self.eq_string(actual : String, expected : String, message : String) : Void
+    panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
+  end
+end

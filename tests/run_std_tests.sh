@@ -46,6 +46,26 @@ else
     fail_test "std-submodule-require"
 fi
 
+cat > "$TMP/nested_std.tash" <<'EOF'
+require "std/core"
+require "std/data"
+require "std/math"
+require "std/string"
+
+puts Std::Core::Math.abs(-7)
+puts Std::Core::String.repeat("ab", 2)
+Std::Core::Assert.eq_int(2, 2, "nested")
+puts Std::Math.abs(-8)
+puts Std::String.repeat("xy", 2)
+puts Std::Json.is_int(Std::Json.from_int(3))
+EOF
+if "$TASHC" "$TMP/nested_std.tash" -o "$TMP/nested_std" >/dev/null 2>&1 && \
+   [ "$("$TMP/nested_std" 2>&1)" = $'7\nabab\n8\nxyxy\ntrue' ]; then
+    pass_test "std-nested-modules-and-directory-require"
+else
+    fail_test "std-nested-modules-and-directory-require"
+fi
+
 cat > "$TMP/assert_fail.tash" <<'EOF'
 require "std/assert"
 

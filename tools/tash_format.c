@@ -781,6 +781,32 @@ static int line_code_chars(const char *line, size_t len) {
     return count;
 }
 
+static bool linter_in_type_method_at(const TokList *tl, int idx) {
+    int def_i = -1;
+    for (int k = idx - 1; k >= 0; k--) {
+        if (tl->items[k].kind == TK_WORD && strcmp(tl->items[k].text, "def") == 0) {
+            def_i = k;
+            break;
+        }
+    }
+    if (def_i < 0) return false;
+    if (!(def_i + 2 < tl->count &&
+          tl->items[def_i + 1].kind == TK_WORD &&
+          strcmp(tl->items[def_i + 1].text, "self") == 0 &&
+          tl->items[def_i + 2].kind == TK_PUNCT &&
+          strcmp(tl->items[def_i + 2].text, ".") == 0)) {
+        return false;
+    }
+    int def_col = tl->items[def_i].col;
+    for (int k = def_i + 1; k < idx; k++) {
+        if (tl->items[k].kind == TK_WORD && strcmp(tl->items[k].text, "end") == 0 &&
+            tl->items[k].col <= def_col) {
+            return false;
+        }
+    }
+    return true;
+}
+
 TashLintDiag *tash_lint_source(const char *source, int *out_count) {
     DiagVec v;
     memset(&v, 0, sizeof(v));
@@ -1096,7 +1122,8 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
         } else if (strcmp(w, "self") == 0) {
             bool def_self = i > 0 && tl.items[i - 1].kind == TK_WORD &&
                             strcmp(tl.items[i - 1].text, "def") == 0;
-            if (!def_self && i + 2 < tl.count && tl.items[i + 1].line == t->line &&
+            bool type_method = linter_in_type_method_at(&tl, i);
+            if (!def_self && !type_method && i + 2 < tl.count && tl.items[i + 1].line == t->line &&
                 tl.items[i + 1].kind == TK_PUNCT && strcmp(tl.items[i + 1].text, ".") == 0 &&
                 tl.items[i + 2].line == t->line && tl.items[i + 2].kind == TK_WORD) {
                 diag_push(&v, t->line, t->col, 4, "Style/RedundantSelf",

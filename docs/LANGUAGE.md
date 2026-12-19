@@ -277,17 +277,33 @@ puts Greeter.message
 ### 5.4 Standard library (`std`)
 
 Tash ships a deliberately small standard library in the compiler repository's `std/`
-directory. It is optional; programs only load what they use:
+directory. It is organized by nested module domain:
+
+- `std/core/` — `Std::Core::Math`, `Std::Core::String`, `Std::Core::Assert`
+  (the top-level `Std::Math`/`Std::String`/`Std::Assert` names remain available as
+  compatibility wrappers via `std/math.tash`, etc.)
+- `std/data/` — `Std::Json`, `Std::Sqlite`, `Std::Redis`
+- `std/system/` — `Std::App`, `Std::Auth`, `Std::Buf`, `Std::Cache`, `Std::Crypto`,
+  `Std::Env`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Session`, `Std::Url`
+- `std/http/` — `Std::Http::Request`, `Std::Http::Response`, `Std::Http::Context`,
+  `Std::Http::Server` (split into one file per nested module; `std/http.tash` is the manifest)
+- `std/web/` — `Std::Web::*` MVC/router/middleware modules (`std/web.tash` manifest)
+
+A directory require loads every `.tash` file below it in sorted order, so
+`require "std/core"` loads all core modules at once. Existing module-focused paths keep
+working through thin wrapper files:
 
 ```tash
-require "std"                 # umbrella: math, string, assert, json, sqlite, redis, http
-require "std/json"            # or load individual modules
-require "std/string"
-require "std/assert"
+require "std"                  # umbrella: math, string, assert, json, sqlite, redis, http, web
+require "std/core"             # canonical nested core modules
+require "std/math"             # compatibility wrapper for Std::Math
+require "std/json"             # data module wrapper
+require "std/core/math"        # direct canonical module path
 
-puts Std::Math.abs(-5)       # 5
-Std::Assert.eq_int(4, 4, "math")
-puts Std::String.repeat("ab", 3)   # ababab
+puts Std::Core::Math.abs(-5)   # 5
+Std::Core::Assert.eq_int(4, 4, "math")
+puts Std::Core::String.repeat("ab", 3)   # ababab
+puts Std::Math.abs(-5)         # compatibility wrapper also works
 ```
 
 Available modules:
@@ -1457,19 +1473,23 @@ linking, which makes it suitable for editors and CI.
 
 `build/tash-lsp` speaks LSP over stdio using `Content-Length` framing. It detects a project
 entrypoint (`app.tash`/`main.tash` in the directory tree) that actually requires the open
-module, checks that project with `tashc --check --library --json-diagnostics --override
-<open-path> <temp-copy>`, and publishes diagnostics belonging to the open file. Standalone
+module (following both file and directory requires), checks that project with `tashc --check
+--library --json-diagnostics --override <open-path> <temp-copy>`, and publishes diagnostics
+belonging to the open file. Standalone
 library files are checked with `--library`, so module-only files do not report “no top-level
 statements and no def main”. Diagnostics are published on `didOpen` and `didChange`.
 Supported capabilities:
 
 - `textDocumentSync` (full change, open/close)
 - `textDocument/publishDiagnostics`
-- `textDocument/hover` (keyword/builtin/declaration help)
-- `textDocument/definition` (module, def, alias, local assignments; searches open buffers,
-  files in the project `src` tree, std modules, and follows `require` / `require "std/..."`
-  strings to their source files)
-- `textDocument/documentSymbol` (modules/functions/aliases)
+- `textDocument/hover` (keyword/builtin/declaration help, including `abstract`, `forall`,
+  `where`, `includes`, `rescue`, `ensure`, `raise`, loop controls, and visibility keywords)
+- `textDocument/definition` (nested/qualified module, def, alias, and local assignments;
+  resolves both `Outer::Inner` and short suffixes, handles `private`/`protected`/`public`
+  and `abstract def` prefixes, searches open buffers, files in the project `src` tree,
+  std modules, and follows file and directory `require` / `require "std/..."` paths)
+- `textDocument/documentSymbol` (nested qualified modules, functions/methods including
+  visibility and `abstract def`, and aliases)
 - `textDocument/completion` (keywords and builtins)
 
 It locates the compiler via `TASH_LSP_TASHC` or a `tashc` binary next to itself.
@@ -1536,8 +1556,14 @@ attached; the LSP advertises `documentFormattingProvider` and returns a full-doc
 ### Tree-sitter
 
 `editors/tree-sitter-tash/` contains `grammar.js`, generated parser sources, and
-`queries/highlights.scm`. It highlights comments, strings, numbers, types, functions,
-parameters, properties, keywords, and operators for `.tash` files.
+`queries/highlights.scm`. The grammar covers the full Tash surface syntax: nested/qualified
+modules and traits, generic parameters and constraints, all control-flow forms, postfix
+`if`/`unless`/`while`/`until` modifiers, parenthesized calls, parentheses-free command calls,
+blocks/iterators, collections/indexing/slices, interpolation strings, unary/binary/ternary
+operators, and newline/semicolon statement boundaries. Highlights cover keywords, module and
+type names (qualified and CamelCase), function/method definitions and calls, parameters,
+fields, properties, builtins, constants, operators, punctuation, strings, numbers, and
+comments. `tree-sitter highlight --check -p . file.tash` validates captures.
 
 ```sh
 cd editors/tree-sitter-tash

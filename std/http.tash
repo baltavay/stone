@@ -7,47 +7,7 @@
 #   puts "Listening on http://#{address}"
 #   server.listen
 
-module Std::Http::Request
-  method : String
-  path : String
-  query : String
-  body : String
-  locale : String
-  cookies : String
-  content_type : String
-  referer : String
-  user_agent : String
-  remote_addr : String
-end
-
-module Std::Http::Response
-  status : Int
-  content_type : String
-  body : String
-  headers : String
-
-  def print(text : String)
-    @body = @body + text
-  end
-end
-
-module Std::Http::Context
-  request : Std::Http::Request
-  response : Std::Http::Response
-end
-
-module Std::Http::Server
-  handle : Int
-
-  def bind_tcp(port : Int) : String
-    Std::Http.bind_tcp(@handle, port)
-  end
-
-  def run(max_requests : Int)
-    Std::Http.run(@handle, max_requests)
-  end
-
-  def listen
-    Std::Http.run(@handle, 0)
-  end
-end
+require "./http/request"
+require "./http/response"
+require "./http/context"
+require "./http/server"

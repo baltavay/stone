@@ -1,0 +1,15 @@
+module Std::Http::Server
+  handle : Int
+
+  def bind_tcp(port : Int) : String
+    Std::Http.bind_tcp(@handle, port)
+  end
+
+  def run(max_requests : Int)
+    Std::Http.run(@handle, max_requests)
+  end
+
+  def listen
+    Std::Http.run(@handle, 0)
+  end
+end

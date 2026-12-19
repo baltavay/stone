@@ -4,9 +4,13 @@ Tree-sitter grammar and highlight queries for Tash.
 
 ## Files
 
-- `grammar.js` — grammar (conditionals, loops, modules, functions, Result/Option calls,
-  iterators, expressions, etc.)
-- `queries/highlights.scm` — syntax highlighting captures
+- `grammar.js` — full Tash grammar: nested/qualified modules and traits, generic
+  parameters/constraints, all control-flow forms, postfix modifiers, parenthesized and
+  parentheses-free command calls, blocks/iterators, collections, indexing/slices, strings,
+  operators, and newline/semicolon statement boundaries.
+- `queries/highlights.scm` — syntax highlighting captures (keywords, types/modules,
+  functions/methods, parameters, fields/properties, builtins, operators, punctuation,
+  literals, comments).
 - `tree-sitter.json` — grammar metadata / file extension `.tash`
 - `src/` — generated parser (`tree-sitter generate` output for ABI 14)
 

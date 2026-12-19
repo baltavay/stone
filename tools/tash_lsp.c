@@ -356,6 +356,41 @@ static char *path_to_uri(const char *path) {
     return b.data;
 }
 
+static bool path_requires_target(const char *entry, const char *target, int depth);
+
+static bool dir_requires_target(const char *dir, const char *target, int depth) {
+    if (depth > 16) return false;
+    DIR *dp = opendir(dir);
+    if (!dp) return false;
+    bool found = false;
+    struct dirent *ent;
+    while (!found && (ent = readdir(dp)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char *full = path_join(dir, ent->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                if (strcmp(ent->d_name, "build") != 0 &&
+                    strcmp(ent->d_name, "node_modules") != 0) {
+                    char *rd = path_real_dup(full);
+                    found = dir_requires_target(rd, target, depth + 1);
+                    free(rd);
+                }
+            } else if (S_ISREG(st.st_mode)) {
+                size_t fl = strlen(full);
+                if (fl >= 5 && strcmp(full + fl - 5, ".tash") == 0) {
+                    char *rf = path_real_dup(full);
+                    found = path_requires_target(rf, target, depth + 1);
+                    free(rf);
+                }
+            }
+        }
+        free(full);
+    }
+    closedir(dp);
+    return found;
+}
+
 static bool path_requires_target(const char *entry, const char *target, int depth) {
     if (depth > 16) return false;
     if (strcmp(entry, target) == 0) return true;
@@ -384,6 +419,10 @@ static bool path_requires_target(const char *entry, const char *target, int dept
                 char *rp = path_real_dup(try1);
                 if (path_requires_target(rp, target, depth + 1)) found = true;
                 free(rp);
+            } else if (path_is_dir(full)) {
+                char *rd = path_real_dup(full);
+                if (dir_requires_target(rd, target, depth + 1)) found = true;
+                free(rd);
             }
             free(try1);
             free(full);
@@ -398,7 +437,7 @@ static bool path_requires_target(const char *entry, const char *target, int dept
 static char *find_project_entrypoint(const char *doc_path) {
     char *dir = path_dirname_dup(doc_path);
     for (;;) {
-        static const char *cands[] = { "src/app.tash", "src/main.tash", "app.tash", "main.tash", NULL };
+        static const char *cands[] = { "src/app.tash", "src/application.tash", "src/main.tash", "app.tash", "main.tash", NULL };
         for (int i = 0; cands[i]; i++) {
             char *cand = path_join(dir, cands[i]);
             if (path_is_file(cand)) {
@@ -640,6 +679,30 @@ static const char *hover_doc(const char *word) {
         { "Float", "Float/Float64: IEEE double" },
         { "Bool", "Bool: true or false" },
         { "String", "String: immutable UTF-8 GC string" },
+        { "Void", "Void: no return value" },
+        { "Array", "Array(T): growable typed list" },
+        { "Hash", "Hash(K, V): typed hash map" },
+        { "Slice", "Slice(T): view into an array" },
+        { "Proc", "Proc(Args..., Ret): first-class callable closure" },
+        { "module_def", "module Name: define a namespace, mixin, or value type" },
+        { "abstract", "abstract def: trait method contract in a module" },
+        { "include", "include Mixin: compose a module's instance methods" },
+        { "extend", "extend Mixin: compose a module's type methods" },
+        { "where", "forall T where T includes M: generic constraint clause" },
+        { "forall", "forall T: generic type parameters" },
+        { "includes", "includes M: trait/module constraint" },
+        { "alias", "alias Name = A | B: tagged union type alias" },
+        { "require", "require \"path\": load a Tash file or directory" },
+        { "when", "when pattern: branch of case expression/statement" },
+        { "ensure", "ensure: cleanup body that always runs" },
+        { "rescue", "rescue => e: catch runtime errors" },
+        { "raise", "raise message: raise a runtime error" },
+        { "break", "break: exit the enclosing loop" },
+        { "continue", "continue/next: skip to the next loop iteration" },
+        { "redo", "redo: repeat the current loop iteration" },
+        { "private", "private: restrict visibility to the module" },
+        { "protected", "protected: restrict visibility to the module hierarchy" },
+        { "public", "public: expose a method" },
         { NULL, NULL }
     };
     for (int i = 0; table[i].w; i++) {
@@ -683,6 +746,12 @@ static char *read_text_file(const char *path) {
 
 static bool decl_name_matches(const char *full, const char *word) {
     if (strcmp(full, word) == 0) return true;
+    size_t lf = strlen(full), lw = strlen(word);
+    if (lw > 0 && lw + 2 <= lf &&
+        strcmp(full + lf - lw, word) == 0 &&
+        full[lf - lw - 2] == ':' && full[lf - lw - 1] == ':') {
+        return true;
+    }
     if (strchr(word, ':') == NULL) {
         const char *shortn = full;
         const char *last = full;
@@ -695,8 +764,19 @@ static bool decl_name_matches(const char *full, const char *word) {
     return false;
 }
 
+typedef struct {
+    int indent;
+    char name[256];
+} LspModuleFrame;
+
+static bool is_kw_lsp(const char *s, size_t n, const char *kw) {
+    return strlen(kw) == n && strncmp(s, kw, n) == 0;
+}
+
 static bool find_decl_in_text(const char *text, const char *word, long *out_line, long *out_col) {
     if (!text) return false;
+    LspModuleFrame stack[32];
+    int depth = 0;
     const char *p = text;
     long ln = 0;
     while (*p) {
@@ -705,21 +785,77 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
         size_t len = nl ? (size_t)(nl - line_start) : strlen(line_start);
         char *tmp = strndup(line_start, len);
         char *s = tmp;
-        while (*s == ' ' || *s == '\t') s++;
-        char *name = NULL;
-        if (strncmp(s, "module ", 7) == 0) name = s + 7;
-        else if (strncmp(s, "alias ", 6) == 0) name = s + 6;
-        else if (strncmp(s, "def ", 4) == 0) {
-            name = s + 4;
-            while (*name == ' ' || *name == '\t') name++;
-            if (strncmp(name, "self.", 5) == 0) name += 5;
-        } else if (*s && (isalpha((unsigned char)*s) || *s == '_')) {
-            char *q = s;
-            while (*q && (isalnum((unsigned char)*q) || *q == '_')) q++;
-            char *r = q;
-            while (*r == ' ' || *r == '\t') r++;
-            if (*r == '=' || *r == ':') name = s;
+        int indent = 0;
+        while (*s == ' ' || *s == '\t') {
+            indent += (*s == '\t') ? 4 : 1;
+            s++;
         }
+        while (depth > 0 && stack[depth - 1].indent >= indent) depth--;
+
+        char full_name[512];
+        char *name = NULL;
+        long name_col = 0;
+        bool is_module = false;
+
+        if (strncmp(s, "module ", 7) == 0) {
+            char *q = s + 7;
+            while (*q == ' ' || *q == '\t') q++;
+            char *start_name = q;
+            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == ':')) q++;
+            char save = *q;
+            *q = '\0';
+            if (depth > 0 && indent > stack[depth - 1].indent) {
+                snprintf(full_name, sizeof(full_name), "%.200s::%.200s", stack[depth - 1].name, start_name);
+            } else {
+                snprintf(full_name, sizeof(full_name), "%.500s", start_name);
+            }
+            if (depth < 32) {
+                stack[depth].indent = indent;
+                snprintf(stack[depth].name, sizeof(stack[depth].name), "%.255s", full_name);
+                depth++;
+            }
+            name = full_name;
+            name_col = (long)(start_name - tmp);
+            is_module = true;
+            *q = save;
+        } else if (strncmp(s, "alias ", 6) == 0) {
+            char *q = s + 6;
+            while (*q == ' ' || *q == '\t') q++;
+            name = q;
+            name_col = (long)(q - tmp);
+        } else {
+            char *q = s;
+            /* Skip visibility/abstract prefixes before def. */
+            for (;;) {
+                char *w = q;
+                while (*q && (isalpha((unsigned char)*q) || *q == '_')) q++;
+                size_t n = (size_t)(q - w);
+                if (is_kw_lsp(w, n, "private") || is_kw_lsp(w, n, "public") ||
+                    is_kw_lsp(w, n, "protected") || is_kw_lsp(w, n, "abstract")) {
+                    while (*q == ' ' || *q == '\t') q++;
+                    continue;
+                }
+                q = w;
+                break;
+            }
+            if (strncmp(q, "def", 3) == 0 && (q[3] == ' ' || q[3] == '\t')) {
+                q += 3;
+                while (*q == ' ' || *q == '\t') q++;
+                if (strncmp(q, "self.", 5) == 0) q += 5;
+                name = q;
+                name_col = (long)(q - tmp);
+            } else if (*s && (isalpha((unsigned char)*s) || *s == '_')) {
+                q = s;
+                while (*q && (isalnum((unsigned char)*q) || *q == '_')) q++;
+                char *r = q;
+                while (*r == ' ' || *r == '\t') r++;
+                if (*r == '=' || *r == ':') {
+                    name = s;
+                    name_col = (long)(s - tmp);
+                }
+            }
+        }
+
         if (name) {
             char *q = name;
             while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '?' ||
@@ -729,13 +865,14 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
             bool ok = decl_name_matches(name, word);
             if (ok) {
                 *out_line = ln;
-                *out_col = (long)(name - tmp);
+                *out_col = name_col;
                 *q = save;
                 free(tmp);
                 return true;
             }
             *q = save;
         }
+        (void)is_module;
         free(tmp);
         if (!nl) break;
         p = nl + 1;
@@ -1023,21 +1160,70 @@ static void handle_document_symbols(const char *msg, const char *id_raw) {
     const char *p = d->text;
     long ln = 0;
     bool first = true;
+    LspModuleFrame stack[32];
+    int depth = 0;
     while (*p) {
         const char *line_start = p;
         const char *nl = strchr(p, '\n');
         size_t len = nl ? (size_t)(nl - line_start) : strlen(line_start);
         char *tmp = strndup(line_start, len);
         char *s = tmp;
-        while (*s == ' ' || *s == '\t') s++;
+        int indent = 0;
+        while (*s == ' ' || *s == '\t') {
+            indent += (*s == '\t') ? 4 : 1;
+            s++;
+        }
+        while (depth > 0 && stack[depth - 1].indent >= indent) depth--;
         int kind = 0;
         char *name = NULL;
-        if (strncmp(s, "module ", 7) == 0) { kind = 2; name = s + 7; }
-        else if (strncmp(s, "def self.", 9) == 0) { kind = 6; name = s + 9; }
-        else if (strncmp(s, "def ", 4) == 0) { kind = 6; name = s + 4; }
-        else if (strncmp(s, "alias ", 6) == 0) { kind = 13; name = s + 6; }
+        char qualified[512];
+        if (strncmp(s, "module ", 7) == 0) {
+            kind = 2;
+            char *q = s + 7;
+            while (*q == ' ' || *q == '\t') q++;
+            name = q;
+            char *r = q;
+            while (*r && (isalnum((unsigned char)*r) || *r == '_' || *r == ':')) r++;
+            char save = *r;
+            *r = '\0';
+            if (depth > 0 && indent > stack[depth - 1].indent) {
+                snprintf(qualified, sizeof(qualified), "%.200s::%.200s", stack[depth - 1].name, name);
+            } else {
+                snprintf(qualified, sizeof(qualified), "%.500s", name);
+            }
+            if (depth < 32) {
+                stack[depth].indent = indent;
+                snprintf(stack[depth].name, sizeof(stack[depth].name), "%.255s", qualified);
+                depth++;
+            }
+            *r = save;
+        } else {
+            char *q = s;
+            for (;;) {
+                char *w = q;
+                while (*q && (isalpha((unsigned char)*q) || *q == '_')) q++;
+                size_t n = (size_t)(q - w);
+                if (is_kw_lsp(w, n, "private") || is_kw_lsp(w, n, "public") ||
+                    is_kw_lsp(w, n, "protected") || is_kw_lsp(w, n, "abstract")) {
+                    while (*q == ' ' || *q == '\t') q++;
+                    continue;
+                }
+                q = w;
+                break;
+            }
+            if (strncmp(q, "def ", 4) == 0) {
+                kind = 6;
+                name = q + 4;
+                if (strncmp(name, "self.", 5) == 0) name += 5;
+            } else if (strncmp(q, "alias ", 6) == 0) {
+                kind = 13;
+                name = q + 6;
+            }
+        }
         if (kind && name) {
-            char *q = name;
+            char *display = name;
+            if (kind == 2) display = qualified;
+            char *q = (kind == 2) ? display : name;
             while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '?' || *q == ':' || *q == '.')) q++;
             char save = *q;
             *q = '\0';
@@ -1045,10 +1231,10 @@ static void handle_document_symbols(const char *msg, const char *id_raw) {
             if (!first) buf_puts(&b, ",");
             first = false;
             buf_puts(&b, "{\"name\":");
-            buf_json_string(&b, name);
+            buf_json_string(&b, display);
             buf_puts(&b, ",\"kind\":");
             buf_printf(&b, "%d,\"range\":{\"start\":{\"line\":%ld,\"character\":%ld},\"end\":{\"line\":%ld,\"character\":%ld}},\"selectionRange\":{\"start\":{\"line\":%ld,\"character\":%ld},\"end\":{\"line\":%ld,\"character\":%ld}}}",
-                       kind, ln, col, ln, col + (long)strlen(name), ln, col, ln, col + (long)strlen(name));
+                       kind, ln, col, ln, col + (long)strlen(display), ln, col, ln, col + (long)strlen(display));
             *q = save;
         }
         free(tmp);
@@ -1068,8 +1254,10 @@ static void handle_completion(const char *msg, const char *id_raw) {
         "module", "def", "self", "include", "extend", "alias", "if", "elsif", "unless",
         "else", "while", "until", "loop", "for", "in", "begin", "case", "when", "return",
         "break", "continue", "next", "redo", "try", "forall", "where", "includes", "yield",
+        "abstract", "private", "protected", "public", "ensure", "rescue", "raise", "do",
         "Result", "Option", "Ok", "Err", "Some", "None", "panic", "puts",
-        "Int", "Int32", "Float", "Bool", "String", "Void",
+        "Int", "Int32", "Int64", "Float", "Float64", "Bool", "String", "Void",
+        "Array", "Slice", "Hash", "Proc",
         NULL
     };
     Buf b;

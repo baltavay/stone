@@ -1,35 +1,62 @@
+function commaSep1(rule) {
+  return seq(rule, repeat(seq(',', rule)));
+}
+
+function statements($) {
+  return repeat(choice($._nl, seq($._statement, $._nl)));
+}
+
+function module_items($) {
+  return repeat(choice($._nl, seq($._module_item, $._nl)));
+}
+
 module.exports = grammar({
   name: 'tash',
 
-  extras: $ => [/\s/, $.comment],
+  // Newlines and `;` terminate statements in Tash, so they are explicit
+  // tokens; only horizontal whitespace and comments are extras.
+  extras: $ => [/[ \t\r]/, $.comment],
 
   word: $ => $.identifier,
 
+  reserved: {
+    global: $ => [
+      'module', 'def', 'end', 'include', 'extend', 'alias', 'require',
+      'if', 'elsif', 'else', 'unless', 'while', 'until', 'loop', 'for', 'in',
+      'begin', 'do', 'case', 'when', 'return', 'break', 'continue', 'next', 'redo',
+      'self', 'true', 'false', 'try',
+      'rescue', 'ensure', 'raise', 'yield', 'puts',
+      'private', 'public', 'protected', 'abstract', 'None',
+    ],
+  },
+
   conflicts: $ => [
-    [$.return_stmt],
+    [$.field_decl, $.typed_assignment],
     [$.type],
-    [$.begin_stmt],
-    [$.function_def, $.visibility_stmt],
-    [$.module_def, $.primary_expression],
-    [$.field_decl, $.assignment],
-    [$.abstract_method],
+    [$.command_target, $.primary_expression],
   ],
 
   rules: {
-    source_file: $ => repeat($._top_level),
+    source_file: $ => seq(
+      repeat(choice($._nl, seq($._top_level, $._nl))),
+      optional($._top_level),
+    ),
+
+    _nl: $ => /\n+/,
 
     _top_level: $ => choice(
+      $.require_stmt,
+      $.extend_stmt,
+      $.alias_decl,
       $.module_def,
       $.function_def,
-      $.alias_decl,
-      $.require_stmt,
       $._statement,
     ),
 
     comment: $ => token(prec(-1, /#.*/)),
 
     identifier: $ => /[A-Za-z_][A-Za-z0-9_]*[?!]?/,
-    qualified_name: $ => field('name', seq($.identifier, repeat(seq('::', $.identifier)))),
+    qualified_name: $ => seq($.identifier, repeat(seq('::', $.identifier))),
 
     require_stmt: $ => seq('require', field('path', $.string)),
 
@@ -37,72 +64,122 @@ module.exports = grammar({
     module_def: $ => seq(
       'module',
       field('name', $.qualified_name),
-      optional(seq('(', commaSep1($.identifier), ')')),
-      repeat(choice(
-        $.module_def,
-        $.function_def,
-        $.abstract_method,
-        $.alias_decl,
-        $.field_decl,
-        $.include_stmt,
-        $.extend_stmt,
-        $.visibility_stmt,
-        $._statement,
-      )),
+      optional($.module_type_parameters),
+      module_items($),
+      optional($._module_item),
       'end',
+    ),
+
+    module_type_parameters: $ => prec(2, seq(
+      '(',
+      optional($._nl),
+      optional(commaSep1($.identifier)),
+      optional($._nl),
+      ')',
+    )),
+
+    _module_item: $ => choice(
+      $.module_def,
+      $.function_def,
+      $.abstract_method,
+      $.alias_decl,
+      $.extend_stmt,
+      $.field_decl,
+      $.include_stmt,
+      prec(-1, $.visibility),
+      $._statement,
     ),
 
     include_stmt: $ => seq('include', commaSep1($.type)),
     extend_stmt: $ => seq('extend', commaSep1($.type)),
-    abstract_method: $ => seq(
+
+    abstract_method: $ => prec(1, seq(
+      optional($.visibility),
       'abstract',
+      optional($.visibility),
       'def',
       field('name', $.identifier),
       optional($.parameter_list),
       optional(seq(':', $.type)),
       optional($.generic_clause),
-    ),
-    field_decl: $ => seq(field('name', $.identifier), ':', $.type, optional(seq('=', $.expression))),
+    )),
 
-    function_def: $ => seq(
-      optional(choice('private', 'public', 'protected')),
+    field_decl: $ => seq(
+      field('name', $.identifier),
+      ':',
+      field('type', $.type),
+      optional(seq('=', field('default', $.expression))),
+    ),
+
+    function_def: $ => prec(1, seq(
+      optional($.visibility),
       'def',
       optional(seq('self', '.')),
       field('name', $.identifier),
       optional($.parameter_list),
       optional(seq(':', $.type)),
       optional($.generic_clause),
-      repeat($._statement),
+      statements($),
       'end',
+    )),
+
+    visibility: $ => choice('private', 'public', 'protected'),
+
+    parameter_list: $ => seq(
+      '(',
+      optional($._nl),
+      optional(seq($._parameter_or_star, repeat(seq(',', optional($._nl), $._parameter_or_star)))),
+      optional($._nl),
+      ')',
     ),
-
-    visibility_stmt: $ => choice('private', 'public', 'protected'),
-
-    parameter_list: $ => seq('(', optional(seq($._parameter_or_star, repeat(seq(',', $._parameter_or_star)))), ')'),
     _parameter_or_star: $ => choice('*', $.parameter),
-    parameter: $ => seq(optional('@'), field('name', $.identifier), ':', $.type, optional(seq('=', $.expression))),
+    parameter: $ => seq(
+      optional('@'),
+      field('name', $.identifier),
+      ':',
+      field('type', $.type),
+      optional(seq('=', field('default', $.expression))),
+    ),
 
     generic_clause: $ => seq(
       'forall',
       commaSep1($.identifier),
       optional(seq('where', commaSep1($.constraint))),
     ),
-    constraint: $ => seq(field('tvar', $.identifier), 'includes', field('mixin', $.qualified_name)),
+    constraint: $ => seq(
+      field('tvar', $.identifier),
+      'includes',
+      field('mixin', $.qualified_name),
+    ),
 
     alias_decl: $ => seq(
       'alias',
       field('name', $.qualified_name),
       '=',
-      commaSep1($.type),
+      $.type,
+      repeat1(seq('|', $.type)),
     ),
 
     type: $ => seq(
       $.qualified_name,
-      optional(seq('(', commaSep1($.type), ')')),
+      optional(seq(
+        '(',
+        optional($._nl),
+        optional(seq($.type, repeat(seq(',', optional($._nl), $.type)))),
+        optional($._nl),
+        ')',
+      )),
     ),
 
     // ---------------- statements ----------------
+    // Statements are newline-delimited (a `;` counts as a newline). A block
+    // may end with a trailing newline, but two statements never share a line.
     _statement: $ => choice(
+      $._statement_atom,
+      $.modifier_statement,
+    ),
+
+    _statement_atom: $ => choice(
       $.while_stmt,
       $.until_stmt,
       $.loop_stmt,
@@ -113,13 +190,37 @@ module.exports = grammar({
       $.continue_stmt,
       $.redo_stmt,
       $.puts_stmt,
+      $.command_statement,
+      $.typed_assignment,
       $.assignment,
       $.expression_statement,
     ),
 
-    while_stmt: $ => seq('while', $.expression, optional('do'), repeat($._statement), 'end'),
-    until_stmt: $ => seq('until', $.expression, optional('do'), repeat($._statement), 'end'),
-    loop_stmt: $ => seq('loop', optional('do'), repeat($._statement), 'end'),
+    modifier_statement: $ => prec.right(2, seq(
+      $._statement_atom,
+      repeat1(seq(choice('if', 'unless', 'while', 'until'), $.expression)),
+    )),
+
+    while_stmt: $ => seq(
+      'while',
+      $.expression,
+      optional('do'),
+      statements($),
+      'end',
+    ),
+    until_stmt: $ => seq(
+      'until',
+      $.expression,
+      optional('do'),
+      statements($),
+      'end',
+    ),
+    loop_stmt: $ => seq(
+      'loop',
+      optional('do'),
+      statements($),
+      'end',
+    ),
     for_stmt: $ => seq(
       'for',
       field('var', $.identifier),
@@ -130,35 +231,100 @@ module.exports = grammar({
       $.expression,
       optional(')'),
       optional('do'),
-      repeat($._statement),
+      statements($),
       'end',
     ),
-    begin_stmt: $ => seq(
+
+    begin_stmt: $ => prec.right(2, seq(
       'begin',
-      repeat($._statement),
-      optional(seq('rescue', optional(seq('=>', $.identifier)), repeat($._statement))),
-      optional(seq('ensure', repeat($._statement))),
+      statements($),
+      optional(seq(
+        'rescue',
+        optional($._nl),
+        optional(seq('=>', field('error', $.identifier), optional($._nl))),
+        statements($),
+      )),
+      optional(seq(
+        'ensure',
+        statements($),
+      )),
       'end',
       optional(seq(choice('while', 'until'), $.expression)),
-    ),
-    block_call_expression: $ => prec.right(1, seq(
-      field('callee', choice($.call_expression, $.member_expression, $.namespace_expression, $.identifier)),
-      'do',
-      optional($.block_parameter),
-      repeat($._statement),
-      'end',
     )),
-    block_parameter: $ => seq('|', optional(commaSep1($.identifier)), '|'),
-    when_clause: $ => seq('when', commaSep1($.expression), repeat($._statement)),
-    return_stmt: $ => seq('return', optional($.expression)),
+
+    when_clause: $ => seq(
+      'when',
+      commaSep1($.expression),
+      statements($),
+    ),
+    return_stmt: $ => seq('return', optional($._return_expression)),
     break_stmt: $ => 'break',
     continue_stmt: $ => choice('continue', 'next'),
     redo_stmt: $ => 'redo',
     puts_stmt: $ => seq('puts', $.expression),
 
+    // Parentheses-free command call: `push 4`, `print "text"`, `greet "Bob", 2`.
+    // It is statement-level; nested value positions use parenthesized calls.
+    command_statement: $ => seq(
+      field('callee', $.command_target),
+      $.command_argument,
+      repeat(seq(',', $.command_argument)),
+      optional($.block_do),
+    ),
+
+    command_target: $ => seq(
+      field('base', $.identifier),
+      repeat(choice(
+        seq('::', field('name', $.identifier)),
+        seq('.', field('property', $.identifier)),
+      )),
+    ),
+
+    command_argument: $ => seq(
+      choice(
+        $.string,
+        $.integer,
+        $.float,
+        $.boolean,
+        'self',
+        $.field_access,
+        $.identifier,
+      ),
+      repeat(choice(
+        seq('.', field('property', $.identifier)),
+        seq('::', field('name', $.identifier)),
+        seq(
+          '[',
+          optional($._nl),
+          $.expression,
+          optional(seq(
+            optional($._nl),
+            choice('..', '...'),
+            optional($._nl),
+            $.expression,
+          )),
+          optional($._nl),
+          ']',
+        ),
+        $.argument_list,
+      )),
+    ),
+
+    typed_assignment: $ => seq(
+      field('left', $.identifier),
+      ':',
+      field('type', $.type),
+      '=',
+      field('right', $.expression),
+    ),
+
     assignment: $ => seq(
-      field('left', choice($.identifier, $.member_expression, $.index_expression, $.field_access)),
-      optional(seq(':', $.type)),
+      field('left', choice(
+        $.identifier,
+        $.field_access,
+        $.member_expression,
+        $.index_expression,
+      )),
       choice('=', '+=', '-=', '*=', '/=', '%='),
       field('right', $.expression),
     ),
@@ -173,12 +339,54 @@ module.exports = grammar({
       $.try_expression,
       $.raise_expression,
       $.yield_expression,
-      $.namespace_expression,
-      $.member_expression,
-      $.index_expression,
-      $.block_call_expression,
-      $.call_expression,
-      $.primary_expression,
+      $.postfix_expression,
+    ),
+
+    _return_expression: $ => prec.left(2, seq(
+      $._return_unary,
+      repeat(choice(
+        seq('?', $._return_expression, ':', $._return_expression),
+        seq(choice('||', '&&', '==', '!=', '<', '<=', '>', '>=', '+', '-', '*', '/', '%'), $._return_unary),
+      )),
+    )),
+    _return_unary: $ => choice(
+      prec(8, seq(choice('-', '!'), $._return_unary)),
+      prec(8, seq('try', $._return_unary)),
+      $._return_postfix,
+    ),
+    _return_postfix: $ => seq(
+      $._return_primary,
+      repeat(choice(
+        seq('.', field('property', $.identifier)),
+        seq('::', field('name', $.identifier)),
+        seq(
+          '[',
+          optional($._nl),
+          $._return_expression,
+          optional(seq(
+            optional($._nl),
+            choice('..', '...'),
+            optional($._nl),
+            $._return_expression,
+          )),
+          optional($._nl),
+          ']',
+        ),
+        $.argument_list,
+      )),
+    ),
+    _return_primary: $ => choice(
+      $.integer,
+      $.float,
+      $.string,
+      $.boolean,
+      $.none_literal,
+      'self',
+      $.field_access,
+      $.identifier,
+      $.parenthesized_expression,
+      $.array_literal,
+      $.hash_literal,
     ),
 
     ternary_expression: $ => prec.right(1, seq(
@@ -204,18 +412,56 @@ module.exports = grammar({
       ))),
     ),
 
-    unary_expression: $ => prec(8, seq(choice('-', '!'), field('operand', $.expression))),
+    unary_expression: $ => prec(8, seq(
+      choice('-', '!'),
+      field('operand', $.expression),
+    )),
     try_expression: $ => prec(8, seq('try', field('operand', $.expression))),
-    raise_expression: $ => prec.right(8, seq('raise', optional($.expression))),
-    yield_expression: $ => prec.right(8, seq('yield', optional(seq($.expression, repeat(seq(',', $.expression)))))),
+    raise_expression: $ => prec.right(8, seq(
+      'raise',
+      optional(choice(
+        $.argument_list,
+        seq($.expression, repeat(seq(',', $.expression))),
+      )),
+    )),
+    yield_expression: $ => prec.right(8, seq(
+      'yield',
+      optional(choice(
+        $.argument_list,
+        seq($.expression, repeat(seq(',', $.expression))),
+      )),
+    )),
 
-    call_expression: $ => prec(9, seq(
-      field('function', choice($.identifier, $.member_expression, $.namespace_expression)),
+    postfix_expression: $ => choice(
+      $.primary_expression,
+      $.member_expression,
+      $.namespace_expression,
+      $.index_expression,
+      $.call_expression,
+      $.block_call_expression,
+    ),
+
+    call_expression: $ => prec.right(20, seq(
+      field('function', choice(
+        $.identifier,
+        $.member_expression,
+        $.namespace_expression,
+      )),
       $.argument_list,
     )),
-    argument_list: $ => seq('(', optional(seq($._argument, repeat(seq(',', $._argument)))), ')'),
+    argument_list: $ => seq(
+      '(',
+      optional($._nl),
+      optional(seq($._argument, repeat(seq(',', optional($._nl), $._argument)))),
+      optional($._nl),
+      ')',
+    ),
     _argument: $ => choice($.keyword_argument, $.expression),
-    keyword_argument: $ => seq(field('name', $.identifier), ':', field('value', $.expression)),
+    keyword_argument: $ => seq(
+      field('name', $.identifier),
+      ':',
+      field('value', $.expression),
+    ),
 
     member_expression: $ => prec(10, seq(
       field('object', $.expression),
@@ -224,7 +470,7 @@ module.exports = grammar({
     )),
 
     namespace_expression: $ => prec(10, seq(
-      field('object', $.expression),
+      field('object', choice($.identifier, $.namespace_expression)),
       '::',
       field('name', $.identifier),
     )),
@@ -232,16 +478,47 @@ module.exports = grammar({
     index_expression: $ => prec(10, seq(
       field('object', $.expression),
       '[',
+      optional($._nl),
       field('index', $.expression),
-      optional(seq(choice('..', '...'), field('end', $.expression))),
+      optional(seq(
+        optional($._nl),
+        choice('..', '...'),
+        optional($._nl),
+        field('end', $.expression),
+      )),
+      optional($._nl),
       ']',
     )),
+
+    block_do: $ => seq(
+      'do',
+      optional($.block_parameter),
+      statements($),
+      'end',
+    ),
+
+    block_call_expression: $ => prec.right(1, seq(
+      field('callee', choice(
+        $.call_expression,
+        $.member_expression,
+        $.namespace_expression,
+        $.identifier,
+      )),
+      $.block_do,
+    )),
+
+    block_parameter: $ => seq(
+      '|',
+      optional(commaSep1($.identifier)),
+      '|',
+    ),
 
     primary_expression: $ => choice(
       $.integer,
       $.float,
       $.string,
       $.boolean,
+      $.none_literal,
       'self',
       $.field_access,
       $.identifier,
@@ -251,38 +528,74 @@ module.exports = grammar({
       $.case_expression,
       $.array_literal,
       $.hash_literal,
-      $.none_literal,
     ),
 
-    array_literal: $ => seq('[', optional(seq($.expression, repeat(seq(',', $.expression)))), ']'),
-    hash_literal: $ => seq('{', optional(seq($.hash_pair, repeat(seq(',', $.hash_pair)))), '}'),
-    hash_pair: $ => seq(field('key', $.expression), '=>', field('value', $.expression)),
+    array_literal: $ => seq(
+      '[',
+      optional($._nl),
+      optional(seq($.expression, repeat(seq(',', optional($._nl), $.expression)))),
+      optional($._nl),
+      ']',
+    ),
+    hash_literal: $ => seq(
+      '{',
+      optional($._nl),
+      optional(seq($.hash_pair, repeat(seq(',', optional($._nl), $.hash_pair)))),
+      optional($._nl),
+      '}',
+    ),
+    hash_pair: $ => seq(
+      field('key', $.expression),
+      '=>',
+      field('value', $.expression),
+    ),
 
-    parenthesized_expression: $ => prec(11, seq('(', $.expression, ')')),
+    parenthesized_expression: $ => prec(11, seq(
+      '(',
+      optional($._nl),
+      $.expression,
+      optional($._nl),
+      ')',
+    )),
     field_access: $ => prec(11, seq('@', field('name', $.identifier))),
     none_literal: $ => 'None',
-    if_expression: $ => seq(
+
+    if_expression: $ => prec.right(1, seq(
       'if',
       $.expression,
-      repeat($._statement),
-      repeat(seq('elsif', $.expression, repeat($._statement))),
-      optional(seq('else', repeat($._statement))),
+      statements($),
+      repeat(seq(
+        'elsif',
+        $.expression,
+        statements($),
+      )),
+      optional(seq(
+        'else',
+        statements($),
+      )),
       'end',
-    ),
-    unless_expression: $ => seq(
+    )),
+    unless_expression: $ => prec.right(1, seq(
       'unless',
       $.expression,
-      repeat($._statement),
-      optional(seq('else', repeat($._statement))),
+      statements($),
+      optional(seq(
+        'else',
+        statements($),
+      )),
       'end',
-    ),
-    case_expression: $ => seq(
+    )),
+    case_expression: $ => prec.right(1, seq(
       'case',
       optional($.expression),
+      optional($._nl),
       repeat($.when_clause),
-      optional(seq('else', repeat($._statement))),
+      optional(seq(
+        'else',
+        statements($),
+      )),
       'end',
-    ),
+    )),
 
     integer: $ => /[0-9][0-9_]*/,
     float: $ => /[0-9][0-9_]*\.[0-9][0-9_]*/,
@@ -290,7 +603,3 @@ module.exports = grammar({
     string: $ => /"([^"\\]|\\.)*"/,
   },
 });
-
-function commaSep1(rule) {
-  return seq(rule, repeat(seq(',', rule)));
-}

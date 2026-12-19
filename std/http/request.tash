@@ -1,0 +1,12 @@
+module Std::Http::Request
+  method : String
+  path : String
+  query : String
+  body : String
+  locale : String
+  cookies : String
+  content_type : String
+  referer : String
+  user_agent : String
+  remote_addr : String
+end

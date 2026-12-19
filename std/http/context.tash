@@ -1,0 +1,4 @@
+module Std::Http::Context
+  request : Std::Http::Request
+  response : Std::Http::Response
+end

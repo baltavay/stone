@@ -1,0 +1,4 @@
+# Std::Auth is a compiler-intrinsic helper: bcrypt_verify(password, hash) -> Bool.
+
+module Std::Auth
+end

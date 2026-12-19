@@ -356,15 +356,105 @@ else
     fail_test "lsp-formatting-and-lint: $(head -c 1400 "$TMP/lsp_fmt.out")"
 fi
 
+cat > "$TMP/lint_type_method_self.tash" <<'EOF'
+module M
+  def self.first : Int
+    self.second
+  end
+
+  def self.second : Int
+    1
+  end
+end
+EOF
+LINT_TYPE_SELF=$("$ROOT/build/tashfmt" --lint "$TMP/lint_type_method_self.tash" 2>&1 || true)
+if [ -z "$LINT_TYPE_SELF" ]; then
+    pass_test "linter-type-method-self"
+else
+    fail_test "linter-type-method-self: $LINT_TYPE_SELF"
+fi
+
+cat > "$TMP/lint_nested_module.tash" <<'EOF'
+module Outer::bad_name
+  def self.value : Int
+    1
+  end
+end
+EOF
+LINT_NESTED=$("$ROOT/build/tashfmt" --lint "$TMP/lint_nested_module.tash" 2>&1 || true)
+if [[ "$LINT_NESTED" == *"Naming/ClassAndModuleCamelCase"* ]]; then
+    pass_test "linter-nested-module-name"
+else
+    fail_test "linter-nested-module-name: $LINT_NESTED"
+fi
+
+mkdir -p "$TMP/nested/src/libs"
+cat > "$TMP/nested/src/libs/deep.tash" <<'EOF'
+module Outer
+  module Inner
+    def self.value : Int
+      42
+    end
+    private def helper : Int
+      1
+    end
+  end
+end
+EOF
+cat > "$TMP/nested/src/app.tash" <<'EOF'
+require "./libs"
+puts Outer::Inner.value()
+EOF
+DEEP_URI="file://$TMP/nested/src/libs/deep.tash"
+APP_URI="file://$TMP/nested/src/app.tash"
+{
+    send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    send '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$DEEP_URI\",\"languageId\":\"tash\",\"version\":1,\"text\":\"module Outer\\n  module Inner\\n    def self.value : Int\\n      42\\n    end\\n    private def helper : Int\\n      1\\n    end\\n  end\\nend\\n\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"$DEEP_URI\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$APP_URI\",\"languageId\":\"tash\",\"version\":1,\"text\":\"require \\\"./libs\\\"\\nputs Outer::Inner.value()\\n\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$APP_URI\"},\"position\":{\"line\":1,\"character\":14}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$APP_URI\"},\"position\":{\"line\":1,\"character\":19}}}"
+    send '{"jsonrpc":"2.0","id":5,"method":"shutdown","params":{}}'
+    send '{"jsonrpc":"2.0","method":"exit","params":{}}'
+} | timeout 10 "$ROOT/build/tash-lsp" >"$TMP/lsp_nested.out" 2>"$TMP/lsp_nested.err" || true
+LNESTED=$(cat "$TMP/lsp_nested.out")
+if [[ "$LNESTED" == *'"name":"Outer::Inner"'* ]] && \
+   [[ "$LNESTED" == *'"name":"helper"'* ]] && \
+   [[ "$LNESTED" != *"no top-level statements"* ]] && \
+   [[ "$LNESTED" == *'"uri":"'"$DEEP_URI"'"'* ]]; then
+    pass_test "lsp-nested-modules-and-directory-require"
+else
+    fail_test "lsp-nested-modules-and-directory-require: $(head -c 1600 "$TMP/lsp_nested.out")"
+fi
+
 if command -v tree-sitter >/dev/null 2>&1; then
-    if (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter parse ../../tests/cases/namespaces.tash >"$TMP/ts.parse" 2>/dev/null) && \
-       grep -q '(module_def' "$TMP/ts.parse" && \
-       (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter parse ../../examples/hello_web.tash >"$TMP/ts.hello.parse" 2>/dev/null) && \
-       ! grep -qE 'ERROR|MISSING' "$TMP/ts.hello.parse" && \
-       (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter highlight --html -p . ../../tests/cases/namespaces.tash >/dev/null 2>"$TMP/ts.hl.err"); then
+    ts_ok=1
+    for f in \
+        ../../tests/cases/namespaces.tash \
+        ../../tests/cases/collections.tash \
+        ../../tests/cases/traits.tash \
+        ../../tests/cases/exceptions.tash \
+        ../../tests/cases/conditionals_full.tash \
+        ../../examples/hello_web.tash \
+        ../../examples/control_flow.tash \
+        ../../std/web/application.tash; do
+        if ! (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter parse "$f" >"$TMP/ts.one.parse" 2>/dev/null); then
+            ts_ok=0
+            echo "tree-sitter parse failed: $f"
+            break
+        fi
+        if grep -qE 'ERROR|MISSING' "$TMP/ts.one.parse"; then
+            ts_ok=0
+            echo "tree-sitter parse errors: $f"
+            break
+        fi
+    done
+    if [ "$ts_ok" -eq 1 ] && \
+       (cd "$ROOT/editors/tree-sitter-tash" && tree-sitter highlight --check -p . ../../tests/cases/namespaces.tash >/dev/null 2>"$TMP/ts.hl.err"); then
         pass_test "tree-sitter-parse-and-highlight"
     else
-        fail_test "tree-sitter-parse-and-highlight: $(head -c 300 "$TMP/ts.hl.err" 2>/dev/null)"
+        fail_test "tree-sitter-parse-and-highlight: $(head -c 500 "$TMP/ts.hl.err" 2>/dev/null)"
     fi
 else
     pass_test "tree-sitter-skipped-not-installed"

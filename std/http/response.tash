@@ -1,0 +1,10 @@
+module Std::Http::Response
+  status : Int
+  content_type : String
+  body : String
+  headers : String
+
+  def print(text : String)
+    @body = @body + text
+  end
+end

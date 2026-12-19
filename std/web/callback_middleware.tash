@@ -1,0 +1,20 @@
+# Callback middleware: wraps before/after hooks as a Middleware.
+module Std::Web::CallbackMiddleware
+  include Std::Web::Middleware
+  callback : Proc(Std::Web::Context, Void)
+  after_next : Bool
+
+  def initialize(@callback : Proc(Std::Web::Context, Void), @after_next : Bool = false)
+  end
+
+  def call(ctx : Std::Web::Context, nxt : Proc(Void))
+    if !@after_next
+      @callback.call(ctx)
+      return if ctx.halted
+      nxt.call
+    else
+      nxt.call
+      @callback.call(ctx)
+    end
+  end
+end

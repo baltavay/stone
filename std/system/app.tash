@@ -1,0 +1,5 @@
+# Std::App is a compiler-intrinsic app configuration bridge for capture-free HTTP handlers:
+# configure(db, root), db(), root().
+
+module Std::App
+end

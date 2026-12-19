@@ -1,0 +1,5 @@
+# Std::Session is a compiler-intrinsic in-memory session store:
+# create(user_id, ttl_seconds) -> String, user_id(token) -> Int, destroy(token) -> Void.
+
+module Std::Session
+end

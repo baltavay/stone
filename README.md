@@ -82,15 +82,19 @@ require "./public"
 require "./admin"
 ```
 
-A deliberately small standard library ships in `std/`:
+A deliberately small standard library ships in `std/`, organized by nested domain
+(`core/`, `data/`, `system/`, `http/`, `web/`):
 
 ```tash
-require "std"                         # Math, String, Assert
-# or: require "std/math" / "std/string" / "std/assert"
+require "std"                         # umbrella
+require "std/core"                    # canonical Std::Core::{Math,String,Assert}
+require "std/math"                    # compatibility wrapper for Std::Math
+# or: require "std/string" / "std/assert" / "std/data" / "std/http" / "std/web"
 
-puts Std::Math.gcd(48, 18)            # 6
-puts Std::String.repeat("ab", 3)      # ababab
-Std::Assert.eq_int(4, 4, "math")
+puts Std::Core::Math.gcd(48, 18)      # 6
+puts Std::Math.gcd(48, 18)            # 6 (compatibility wrapper)
+puts Std::Core::String.repeat("ab", 3) # ababab
+Std::Core::Assert.eq_int(4, 4, "math")
 ```
 
 It also includes runtime-backed modules for real programs:
@@ -201,9 +205,9 @@ the process exit status.
 
 Compiler errors include file/line/column, the source line, and a caret span, including
 errors in `require`d files; `--json-diagnostics` emits the same information as JSON.
-`build/tash-lsp` is a stdio LSP server (diagnostics, hover, definition, document symbols,
-completion), and `editors/tree-sitter-tash/` provides the Tree-sitter grammar and
-highlight queries for `.tash`.
+`build/tash-lsp` is a stdio LSP server (diagnostics, hover, nested-module definitions and
+symbols, directory-require tracking, completion), and `editors/tree-sitter-tash/` provides
+the Tree-sitter grammar and highlight queries for `.tash`.
 
 ## Branches and releases
 
@@ -217,8 +221,10 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 - `std/` — minimal standard library (`Math`, `String`, `Assert`, `Json`, `Sqlite`, `Redis`, `Http`)
 - `runtime/std_runtime.c` — C runtime backing JSON, SQLite, Redis, epoll HTTP server
 - `bench/hello_web.sh` — reproducible release hello-world HTTP benchmark
-- `tools/` — `chips` package manager and `tash-lsp` language server
+- `tools/` — `chips` package manager, `tash-lsp` (nested-module-aware definitions/symbols,
+  directory requires), and `tashfmt`
 - `editors/tree-sitter-tash/` — Tree-sitter grammar, generated parser, and highlight queries
+  (full Tash syntax; `tree-sitter highlight --check -p . file.tash` validates captures)
 - `vendor/tinygen/` — vendored tinygen AOT backend (zlib license)
 - `docs/LANGUAGE.md` — full language reference, grammar, semantics, implementation status,
   tooling, and C-parity roadmap

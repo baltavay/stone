@@ -1,19 +1,5 @@
+require "./core/string"
+
 module Std::String
-  def self.concat(a : String, b : String) : String
-    a + b
-  end
-
-  def self.equals(a : String, b : String) : Bool
-    a == b
-  end
-
-  def self.repeat(s : String, count : Int) : String
-    out = ""
-    i = 0
-    while i < count
-      out = out + s
-      i = i + 1
-    end
-    out
-  end
+  extend Std::Core::String
 end
