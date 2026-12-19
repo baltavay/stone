@@ -87,7 +87,8 @@ It also includes runtime-backed modules for real programs:
 - `Std::Sqlite` — open/exec/query with materialized rows and typed accessors
 - `Std::Cache` — in-process full-page cache with TTL and explicit clear
 - `Std::Redis` — RESP2 TCP client (`cmd`, `get`, `set`, `del`)
-- `Std::Http` — epoll HTTP/1.1 server with keep-alive, worker threads, and a Crystal-style
+- `Std::Http` — epoll HTTP/1.1 server with keep-alive, worker threads, request headers
+  (`referer`, `user_agent`, `remote_addr`), security headers, and a Crystal-style
   `HTTP::Server.new do |context| ... end` handler API
 
 ```tash

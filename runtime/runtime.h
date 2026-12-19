@@ -129,6 +129,7 @@ void *tash_url_decode(void *s);
 void *tash_url_encode(void *s);
 void *tash_url_query_get(void *query, void *key);
 void *tash_env_get(void *name);
+void tash_env_set(void *name, void *value);
 int64_t tash_env_int(void *name, int64_t fallback);
 void tash_app_configure(int64_t db, void *root);
 int64_t tash_app_db(void);
@@ -141,8 +142,14 @@ void *tash_session_create(int64_t user_id, int64_t ttl_seconds);
 int64_t tash_session_user(void *token);
 void tash_session_destroy(void *token);
 void *tash_fs_write(void *path, void *data);
+void *tash_fs_read(void *path);
 void *tash_fs_remove(void *path);
 void *tash_fs_mkdirs(void *path);
+int8_t tash_fs_run(void *cmd);
+void *tash_fs_capture(void *cmd);
+int8_t tash_fs_exists(void *path);
+int8_t tash_fs_copy(void *src, void *dst);
+void *tash_image_generate(void *src_path, void *out_dir, void *stem, void *ext, void *desktop_json, void *mobile_json);
 
 /* SQLite and Redis handles are opaque runtime objects passed as Int64. */
 void *tash_sqlite_open(void *path);

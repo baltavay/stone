@@ -386,11 +386,94 @@ void *tash_fs_write(void *path, void *data) {
     return res_ok_int(n);
 }
 
+void *tash_fs_read(void *path) {
+    if (path == NULL) return tash_str_new("", 0);
+    FILE *f = fopen(str_data(path), "rb");
+    if (f == NULL) return tash_str_new("", 0);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return tash_str_new("", 0); }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return tash_str_new("", 0); }
+    rewind(f);
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (buf == NULL) { fclose(f); return tash_str_new("", 0); }
+    size_t n = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
+    fclose(f);
+    void *out = tash_str_new(buf, (int64_t)n);
+    free(buf);
+    return out;
+}
+
 void *tash_fs_remove(void *path) {
     const char *p = str_data(path);
     if (unlink(p) == 0) return res_ok_int(1);
     if (errno == ENOENT) return res_ok_int(0);
     return res_err_c(strerror(errno));
+}
+
+int8_t tash_fs_run(void *cmd) {
+    if (cmd == NULL) return 0;
+    int rc = system(str_data(cmd));
+    return rc == 0 ? 1 : 0;
+}
+
+void *tash_fs_capture(void *cmd) {
+    if (cmd == NULL) return tash_str_new("", 0);
+    FILE *f = popen(str_data(cmd), "r");
+    if (f == NULL) return tash_str_new("", 0);
+    size_t cap = 4096, len = 0;
+    char *buf = (char *)malloc(cap);
+    if (buf == NULL) {
+        pclose(f);
+        return tash_str_new("", 0);
+    }
+    for (;;) {
+        if (len + 4096 > cap) {
+            cap *= 2;
+            char *nb = (char *)realloc(buf, cap);
+            if (nb == NULL) break;
+            buf = nb;
+        }
+        size_t n = fread(buf + len, 1, cap - len, f);
+        len += n;
+        if (n == 0) break;
+    }
+    pclose(f);
+    void *out = tash_str_new(buf, (int64_t)len);
+    free(buf);
+    return out;
+}
+
+int8_t tash_fs_exists(void *path) {
+    if (path == NULL) return 0;
+    struct stat st;
+    return stat(str_data(path), &st) == 0 ? 1 : 0;
+}
+
+int8_t tash_fs_copy(void *src, void *dst) {
+    if (src == NULL || dst == NULL) return 0;
+    FILE *in = fopen(str_data(src), "rb");
+    if (in == NULL) return 0;
+    FILE *out = fopen(str_data(dst), "wb");
+    if (out == NULL) {
+        fclose(in);
+        return 0;
+    }
+    char buf[65536];
+    int ok = 1;
+    for (;;) {
+        size_t n = fread(buf, 1, sizeof(buf), in);
+        if (n > 0 && fwrite(buf, 1, n, out) != n) {
+            ok = 0;
+            break;
+        }
+        if (n < sizeof(buf)) {
+            if (ferror(in)) ok = 0;
+            break;
+        }
+    }
+    if (fclose(out) != 0) ok = 0;
+    fclose(in);
+    return ok ? 1 : 0;
 }
 
 void *tash_fs_mkdirs(void *path) {
@@ -408,6 +491,11 @@ void *tash_fs_mkdirs(void *path) {
     }
     if (mkdir(buf, 0755) != 0 && errno != EEXIST) return res_err_c(strerror(errno));
     return res_ok_int(1);
+}
+
+void tash_env_set(void *name, void *value) {
+    if (name == NULL || value == NULL) return;
+    setenv(str_data(name), str_data(value), 1);
 }
 
 void *tash_env_get(void *name) {
@@ -1851,6 +1939,7 @@ static size_t http_append_i64(char *dst, size_t off, int64_t value) {
 }
 
 static char *http_build_response_into(int status, void *content_type, void *body, void *extra_headers,
+                                      const char *req_path,
                                       char *small, size_t small_cap, size_t *out_len, char **owned) {
     const char *ct = str_data(content_type);
     size_t ctlen = (size_t)str_len(content_type);
@@ -1870,7 +1959,20 @@ static char *http_build_response_into(int status, void *content_type, void *body
     hlen = http_append_str(header, hlen, ct, ctlen);
     hlen = http_append_str(header, hlen, "\r\nContent-Length: ", 18);
     hlen = http_append_i64(header, hlen, (int64_t)bdlen);
-    hlen = http_append_str(header, hlen, "\r\n", 2);
+    const char *sec_headers = "\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\n";
+    hlen = http_append_str(header, hlen, sec_headers, strlen(sec_headers));
+    const char *csp_ro = "Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://plausible.io https://challenges.cloudflare.com https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: https://tiles.openfreemap.org https://*.openfreemap.org; font-src 'self' data:; connect-src 'self' https://plausible.io https://challenges.cloudflare.com https://tiles.openfreemap.org https://*.openfreemap.org; worker-src 'self' blob:; child-src blob:; frame-src 'self' https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'\r\n";
+    hlen = http_append_str(header, hlen, csp_ro, strlen(csp_ro));
+    if (req_path != NULL) {
+        if (strncmp(req_path, "/uploads/", 9) == 0) {
+            const char *sb = "Content-Security-Policy: sandbox\r\n";
+            hlen = http_append_str(header, hlen, sb, strlen(sb));
+        }
+        if (strncmp(req_path, "/admin", 6) == 0) {
+            const char *cc = "Cache-Control: private, no-store\r\n";
+            hlen = http_append_str(header, hlen, cc, strlen(cc));
+        }
+    }
     if (ehlen > 0) {
         if (hlen + ehlen + 40 > sizeof(header)) abort();
         hlen = http_append_str(header, hlen, eh, ehlen);
@@ -2110,6 +2212,9 @@ typedef struct TashHttpReqData {
     void *locale;
     void *cookies;
     void *content_type;
+    void *referer;
+    void *user_agent;
+    void *remote_addr;
 } TashHttpReqData;
 
 typedef struct TashHttpCtxData {
@@ -2251,6 +2356,9 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     }
     memcpy(method, c->rbuf, mlen);
     method[mlen] = '\0';
+    for (size_t mi = 0; mi < mlen; mi++) {
+        if (method[mi] >= 'a' && method[mi] <= 'z') method[mi] = (char)(method[mi] - 'a' + 'A');
+    }
     char path[4096];
     const char *query = "";
     size_t query_len = 0;
@@ -2281,6 +2389,24 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         char ctype_buf[512];
         size_t ctype_len = http_header_copy(c->rbuf, hlen, "content-type", ctype_buf, sizeof(ctype_buf));
         TashStrView ctype_v = { (int64_t)ctype_len, ctype_buf };
+        char referer_buf[2048];
+        size_t referer_len = http_header_copy(c->rbuf, hlen, "referer", referer_buf, sizeof(referer_buf));
+        TashStrView referer_v = { (int64_t)referer_len, referer_buf };
+        char ua_buf[1024];
+        size_t ua_len = http_header_copy(c->rbuf, hlen, "user-agent", ua_buf, sizeof(ua_buf));
+        TashStrView ua_v = { (int64_t)ua_len, ua_buf };
+        char ip_buf[64];
+        ip_buf[0] = '\0';
+        struct sockaddr_storage ss;
+        socklen_t sl = sizeof(ss);
+        if (getpeername(c->fd, (struct sockaddr *)&ss, &sl) == 0) {
+            if (ss.ss_family == AF_INET) {
+                inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, ip_buf, sizeof(ip_buf));
+            } else if (ss.ss_family == AF_INET6) {
+                inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, ip_buf, sizeof(ip_buf));
+            }
+        }
+        TashStrView ip_v = { (int64_t)strlen(ip_buf), ip_buf };
         void *body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
         req.method = &method_v;
         req.path = &path_v;
@@ -2289,6 +2415,9 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         req.locale = &locale_v;
         req.cookies = &cookies_v;
         req.content_type = &ctype_v;
+        req.referer = &referer_v;
+        req.user_agent = &ua_v;
+        req.remote_addr = &ip_v;
         res.status = 200;
         res.content_type = s->default_content_type;
         res.body = s->empty_str;
@@ -2303,7 +2432,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         if (res.headers == NULL) res.headers = s->empty_str;
         size_t dyn_len = 0;
         char *new_owned = NULL;
-        char *dyn = http_build_response_into((int)res.status, res.content_type, res.body, res.headers,
+        char *dyn = http_build_response_into((int)res.status, res.content_type, res.body, res.headers, path,
                                             c->small_resp, sizeof(c->small_resp),
                                             &dyn_len, &new_owned);
         if (c->owned_resp != NULL) free(c->owned_resp);
@@ -2575,4 +2704,255 @@ void tash_http_close(int64_t server) {
     if (s->listen_fd >= 0) close(s->listen_fd);
     s->magic = 0;
     free(s);
+}
+
+/* ================================================================== */
+/* Image variants (ImageMagick pipeline for wrestling admin uploads)  */
+/* ================================================================== */
+
+static void img_shell_quote(const char *s, char *out, size_t cap) {
+    size_t o = 0;
+    if (o + 1 < cap) out[o++] = '\'';
+    for (const char *p = s; *p && o + 5 < cap; p++) {
+        if (*p == '\'') {
+            out[o++] = '\''; out[o++] = '\\'; out[o++] = '\''; out[o++] = '\''; out[o++] = '\'';
+        } else {
+            out[o++] = *p;
+        }
+    }
+    if (o + 1 < cap) out[o++] = '\'';
+    out[o] = '\0';
+}
+
+static int img_json_number(const char *json, const char *key, double *out) {
+    if (json == NULL) return 0;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (p == NULL) return 0;
+    p += strlen(pat);
+    while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (*p != ':') return 0;
+    p++;
+    while (*p && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    char *end = NULL;
+    double v = strtod(p, &end);
+    if (end == p) return 0;
+    *out = v;
+    return 1;
+}
+
+typedef struct ImgCrop {
+    double x, y, w, h;
+    int has_max;
+    int max_width;
+} ImgCrop;
+
+static int img_parse_crop(const char *json, ImgCrop *c) {
+    memset(c, 0, sizeof(*c));
+    c->x = 0.0; c->y = 0.0; c->w = 1.0; c->h = 1.0;
+    if (json == NULL || *json == '\0') return 1;
+    double v = 0;
+    if (!img_json_number(json, "x", &v)) return 0; c->x = v;
+    if (!img_json_number(json, "y", &v)) return 0; c->y = v;
+    if (!img_json_number(json, "width", &v)) return 0; c->w = v;
+    if (!img_json_number(json, "height", &v)) return 0; c->h = v;
+    if (c->x < 0) c->x = 0; if (c->x > 1) c->x = 1;
+    if (c->y < 0) c->y = 0; if (c->y > 1) c->y = 1;
+    if (c->w < 0) c->w = 0; if (c->w > 1.0 - c->x) c->w = 1.0 - c->x;
+    if (c->h < 0) c->h = 0; if (c->h > 1.0 - c->y) c->h = 1.0 - c->y;
+    if (c->w < 0.01 || c->h < 0.01) return 2;
+    if (img_json_number(json, "max_width", &v)) {
+        int mw = (int)llround(v);
+        if (mw < 1) mw = 1;
+        if (mw > 3840) mw = 3840;
+        c->has_max = 1;
+        c->max_width = mw;
+    }
+    return 1;
+}
+
+static int img_clampi(int v, int lo, int hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static size_t img_append(char *buf, size_t *len, size_t cap, const char *s) {
+    size_t n = strlen(s);
+    if (*len + n + 1 > cap) n = cap - *len > 1 ? cap - *len - 1 : 0;
+    if (n > 0) memcpy(buf + *len, s, n);
+    *len += n;
+    buf[*len] = '\0';
+    return *len;
+}
+
+static void img_error_json(char *out, size_t cap, const char *msg) {
+    char esc[512];
+    size_t o = 0;
+    for (const char *p = msg; *p && o + 2 < sizeof(esc); p++) {
+        if (*p == '"' || *p == '\\') esc[o++] = '\\';
+        esc[o++] = *p;
+    }
+    esc[o] = '\0';
+    snprintf(out, cap, "{\"ok\":false,\"error\":\"%s\"}", esc);
+}
+
+void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void *ext_v,
+                          void *desktop_json_v, void *mobile_json_v) {
+    static const int widths_all[] = {80, 160, 260, 320, 640, 960, 1280, 1600, 1920, 2560, 3840};
+    const char *src = str_data(src_path_v);
+    const char *out_dir = str_data(out_dir_v);
+    const char *stem = str_data(stem_v);
+    const char *ext = str_data(ext_v);
+    const char *dj = desktop_json_v ? str_data(desktop_json_v) : "";
+    const char *mj = mobile_json_v ? str_data(mobile_json_v) : "";
+    char result[32768];
+    result[0] = '\0';
+    ImgCrop dc, mc;
+    int dc_rc = img_parse_crop(dj, &dc);
+    int mc_rc = img_parse_crop(mj, &mc);
+    if (dc_rc == 0 || mc_rc == 0) {
+        img_error_json(result, sizeof(result), "Некорректные параметры кадрирования");
+        return tash_str_new(result, (int64_t)strlen(result));
+    }
+    if (dc_rc == 2 || mc_rc == 2) {
+        img_error_json(result, sizeof(result), "Область кадрирования слишком мала");
+        return tash_str_new(result, (int64_t)strlen(result));
+    }
+    if (!tash_fs_exists((void *)tash_str_new(src, (int64_t)strlen(src)))) {
+        img_error_json(result, sizeof(result), "Оригинал изображения не найден");
+        return tash_str_new(result, (int64_t)strlen(result));
+    }
+    char qsrc[4096], qout[4096];
+    img_shell_quote(src, qsrc, sizeof(qsrc));
+    img_shell_quote(out_dir, qout, sizeof(qout));
+    char cmd[8192];
+    snprintf(cmd, sizeof(cmd),
+             "MAGICK_WIDTH_LIMIT=30000 MAGICK_HEIGHT_LIMIT=30000 MAGICK_MEMORY_LIMIT=1GiB "
+             "MAGICK_MAP_LIMIT=2GiB MAGICK_DISK_LIMIT=4GiB MAGICK_TIME_LIMIT=60 "
+             "magick %s -auto-orient -format '%%w %%h' info:", qsrc);
+    void *capv = tash_fs_capture((void *)tash_str_new(cmd, (int64_t)strlen(cmd)));
+    const char *captured = str_data(capv);
+    int iw = 0, ih = 0;
+    if (sscanf(captured, "%d %d", &iw, &ih) != 2 || iw <= 0 || ih <= 0) {
+        img_error_json(result, sizeof(result), "Unable to read image dimensions");
+        return tash_str_new(result, (int64_t)strlen(result));
+    }
+    if ((int64_t)iw * (int64_t)ih > 100000000LL) {
+        img_error_json(result, sizeof(result), "Слишком большое разрешение изображения");
+        return tash_str_new(result, (int64_t)strlen(result));
+    }
+    ImgCrop crops[2] = { dc, mc };
+    const char *devices[2] = { "desktop", "mobile" };
+    int rect_x[2], rect_y[2], rect_w[2], rect_h[2], maxw[2], nwidths[2];
+    int wlist[2][16];
+    for (int d = 0; d < 2; d++) {
+        int w = img_clampi((int)llround(iw * crops[d].w), 1, iw);
+        int h = img_clampi((int)llround(ih * crops[d].h), 1, ih);
+        int x = img_clampi((int)llround(iw * crops[d].x), 0, iw - w);
+        int y = img_clampi((int)llround(ih * crops[d].y), 0, ih - h);
+        int lim = crops[d].has_max ? crops[d].max_width : 3840;
+        int mx = w < lim ? w : lim;
+        if (mx > 3840) mx = 3840;
+        rect_x[d] = x; rect_y[d] = y; rect_w[d] = w; rect_h[d] = h; maxw[d] = mx;
+        int nw = 0;
+        for (size_t k = 0; k < sizeof(widths_all) / sizeof(widths_all[0]); k++) {
+            if (widths_all[k] < mx) wlist[d][nw++] = widths_all[k];
+        }
+        int found = 0;
+        for (int k = 0; k < nw; k++) if (wlist[d][k] == mx) found = 1;
+        if (!found) wlist[d][nw++] = mx;
+        for (int a = 0; a < nw; a++) for (int b = a + 1; b < nw; b++) {
+            if (wlist[d][b] < wlist[d][a]) { int t = wlist[d][a]; wlist[d][a] = wlist[d][b]; wlist[d][b] = t; }
+        }
+        nwidths[d] = nw;
+    }
+    char variant_stem[512];
+    snprintf(variant_stem, sizeof(variant_stem), "%s.responsive-%s-m%d-d%d", stem, ext, maxw[1], maxw[0]);
+    for (int d = 0; d < 2; d++) {
+        size_t cl = 0;
+        cmd[0] = '\0';
+        img_append(cmd, &cl, sizeof(cmd),
+                   "MAGICK_WIDTH_LIMIT=30000 MAGICK_HEIGHT_LIMIT=30000 MAGICK_MEMORY_LIMIT=1GiB "
+                   "MAGICK_MAP_LIMIT=2GiB MAGICK_DISK_LIMIT=4GiB MAGICK_TIME_LIMIT=60 magick ");
+        img_append(cmd, &cl, sizeof(cmd), qsrc);
+        char part[512];
+        snprintf(part, sizeof(part), " -auto-orient -crop %dx%d+%d+%d +repage -colorspace sRGB -strip",
+                 rect_w[d], rect_h[d], rect_x[d], rect_y[d]);
+        img_append(cmd, &cl, sizeof(cmd), part);
+        for (int k = 0; k < nwidths[d]; k++) {
+            char outfile[4096], qoutf[4096];
+            snprintf(outfile, sizeof(outfile), "%s/%s-%s-%dw.webp", out_dir, variant_stem, devices[d], wlist[d][k]);
+            img_shell_quote(outfile, qoutf, sizeof(qoutf));
+            char rsz[64];
+            snprintf(rsz, sizeof(rsz), "'%dx>'", wlist[d][k]);
+            img_append(cmd, &cl, sizeof(cmd), " '(' +clone -resize ");
+            img_append(cmd, &cl, sizeof(cmd), rsz);
+            img_append(cmd, &cl, sizeof(cmd), " -quality 80 -define 'webp:method=6' -write ");
+            img_append(cmd, &cl, sizeof(cmd), qoutf);
+            img_append(cmd, &cl, sizeof(cmd), " +delete ')'");
+        }
+        img_append(cmd, &cl, sizeof(cmd), " null:");
+        if (!tash_fs_run((void *)tash_str_new(cmd, (int64_t)strlen(cmd)))) {
+            img_error_json(result, sizeof(result), "Не удалось обработать изображение");
+            return tash_str_new(result, (int64_t)strlen(result));
+        }
+    }
+    char vjson[16384];
+    size_t vl = 0;
+    vjson[0] = '\0';
+    img_append(vjson, &vl, sizeof(vjson), "{");
+    int first = 1;
+    for (int d = 0; d < 2; d++) {
+        for (int k = 0; k < nwidths[d]; k++) {
+            if (!first) img_append(vjson, &vl, sizeof(vjson), ",");
+            first = 0;
+            char kv[512];
+            snprintf(kv, sizeof(kv), "\"%s_%dw\":\"/uploads/blobs/%s-%s-%dw.webp\"",
+                     devices[d], wlist[d][k], variant_stem, devices[d], wlist[d][k]);
+            img_append(vjson, &vl, sizeof(vjson), kv);
+        }
+    }
+    int fallback = 0;
+    for (int k = 0; k < nwidths[0]; k++) if (wlist[0][k] <= 1280) fallback = wlist[0][k];
+    if (fallback > 0) {
+        char kv[512];
+        if (!first) img_append(vjson, &vl, sizeof(vjson), ",");
+        first = 0;
+        snprintf(kv, sizeof(kv), "\"compressed\":\"/uploads/blobs/%s-desktop-%dw.webp\"", variant_stem, fallback);
+        img_append(vjson, &vl, sizeof(vjson), kv);
+    }
+    int thumb = 0;
+    for (int k = 0; k < nwidths[0]; k++) if (wlist[0][k] <= 320) thumb = wlist[0][k];
+    if (thumb > 0) {
+        char kv[512];
+        if (!first) img_append(vjson, &vl, sizeof(vjson), ",");
+        snprintf(kv, sizeof(kv), "\"thumb\":\"/uploads/blobs/%s-desktop-%dw.webp\"", variant_stem, thumb);
+        img_append(vjson, &vl, sizeof(vjson), kv);
+    }
+    img_append(vjson, &vl, sizeof(vjson), "}");
+    char cjson[4096];
+    size_t cl2 = 0;
+    cjson[0] = '\0';
+    char tmp[1024];
+    img_append(cjson, &cl2, sizeof(cjson), "{\"desktop\":{\"x\":");
+    snprintf(tmp, sizeof(tmp), "%.6f,\"y\":%.6f,\"width\":%.6f,\"height\":%.6f", dc.x, dc.y, dc.w, dc.h);
+    img_append(cjson, &cl2, sizeof(cjson), tmp);
+    if (dc.has_max) {
+        snprintf(tmp, sizeof(tmp), ",\"max_width\":%d", dc.max_width);
+        img_append(cjson, &cl2, sizeof(cjson), tmp);
+    }
+    img_append(cjson, &cl2, sizeof(cjson), "},\"mobile\":{\"x\":");
+    snprintf(tmp, sizeof(tmp), "%.6f,\"y\":%.6f,\"width\":%.6f,\"height\":%.6f", mc.x, mc.y, mc.w, mc.h);
+    img_append(cjson, &cl2, sizeof(cjson), tmp);
+    if (mc.has_max) {
+        snprintf(tmp, sizeof(tmp), ",\"max_width\":%d", mc.max_width);
+        img_append(cjson, &cl2, sizeof(cjson), tmp);
+    }
+    snprintf(tmp, sizeof(tmp), "},\"source_width\":%d,\"source_height\":%d}", iw, ih);
+    img_append(cjson, &cl2, sizeof(cjson), tmp);
+    snprintf(result, sizeof(result), "{\"ok\":true,\"variants\":%s,\"crops\":%s}", vjson, cjson);
+    (void)qout;
+    return tash_str_new(result, (int64_t)strlen(result));
 }

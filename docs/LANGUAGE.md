@@ -293,7 +293,7 @@ Available modules:
 | `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape`, `merge` |
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
-| `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`) and `response` (`status`, `content_type`, `body`, `print`) |
+| `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`) and `response` (`status`, `content_type`, `body`, `headers`, `print`) |
 
 Built-in `String` methods are available on any string value:
 `length`/`size`, `byte_at(i)`, `substring(start, len)`, `contains(s)`, `starts_with(s)`,
@@ -417,7 +417,11 @@ server.listen
   `Std::Session.user_id(token)` resolves it (0 if missing/expired); `Std::Session.destroy(token)`
   revokes it. The store is in-process with a mutex.
 - `Std::Fs.write(path, data)`, `Std::Fs.remove(path)`, and `Std::Fs.mkdirs(path)` return
-  `Result(Int, String)` and write/remove files for uploads and media admin.
+  `Result(Int, String)`; `Std::Fs.read(path)` returns a file's contents (empty on error),
+  `Std::Fs.run(cmd)`/`capture(cmd)` execute shell commands, `Std::Fs.exists(path)`/`copy(src, dst)`
+  check/copy files, and `Std::Fs.remove` deletes them.
+- `Std::Image.generate(source, output_dir, stem, ext, desktop_crop_json, mobile_crop_json)` runs
+  the ImageMagick variant pipeline and returns JSON with `ok`, responsive `variants`, and `crops`.
 
 Run the hello-world server and benchmark:
 

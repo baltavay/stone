@@ -16,6 +16,9 @@ module Std::Http::Request
   locale : String
   cookies : String
   content_type : String
+  referer : String
+  user_agent : String
+  remote_addr : String
 end
 
 module Std::Http::Response

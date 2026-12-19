@@ -1,0 +1,2 @@
+# Std::Image.generate(source_path, output_dir, stem, ext, desktop_crop_json, mobile_crop_json) -> String
+# Returns JSON: {"ok":true,"variants":{...},"crops":{...}} or {"ok":false,"error":"..."}

@@ -1,2 +1,4 @@
 # Std::Fs is a compiler-intrinsic filesystem helper:
-# write(path, data), remove(path), mkdirs(path) -> Result(Int, String).
+# write(path, data), remove(path), mkdirs(path) -> Result(Int, String);
+# read(path) -> String (empty on failure);
+# run(cmd) -> Bool, capture(cmd) -> String, exists(path) -> Bool, copy(src, dst) -> Bool.
