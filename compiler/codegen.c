@@ -1144,6 +1144,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_trait_data", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_trait_type", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_str_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "tash_str_empty", TYG_PTR, 0, { 0, 0, 0, 0 } },
     { "tash_str_concat", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
     { "tash_str_concat3", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR, 0 } },
     { "tash_str_concat4", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
@@ -1161,9 +1162,12 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_result_payload", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_panic", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_array_new", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "tash_array_with_len", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
     { "tash_array_push", TYG_VOID, 2, { TYG_PTR, TYG_I64, 0, 0 } },
     { "tash_array_get", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "tash_array_get_fast", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
     { "tash_array_set", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "tash_array_set_fast", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
     { "tash_array_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_array_pop", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_array_clear", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
@@ -2031,7 +2035,7 @@ static CVal compile_index(Ctx *ctx, Expr *e) {
     if (base.type.kind == TY_ARRAY || base.type.kind == TY_SLICE) {
         CVal idx = compile_expr(ctx, ie->u.index_expr.index, &int_type);
         tyg_val args[2] = { base.val, idx.val };
-        const char *fn = base.type.kind == TY_ARRAY ? "tash_array_get" : "tash_slice_get";
+        const char *fn = base.type.kind == TY_ARRAY ? "tash_array_get_fast" : "tash_slice_get";
         tyg_val bits = runtime_call(ctx, fn, args, 2);
         return decode_payload(ctx, bits, base.type.args[0]);
     }
@@ -2994,6 +2998,46 @@ static void resolve_type_expr(Ctx *ctx, Expr *e, Type *out, int line) {
     fatal_line(e->line, "is_a? expects a module or trait type name");
 }
 
+static CVal compile_array_constructor(Ctx *ctx, Expr *type_call, Expr **args, int argc, int line) {
+    if (type_call->u.call.argc != 1) {
+        fatal_line(type_call->line, "Array expects 1 type argument, got %d", type_call->u.call.argc);
+    }
+    Type elem;
+    resolve_type_expr(ctx, type_call->u.call.args[0], &elem, type_call->line);
+    if (elem.kind == TY_VOID) fatal_line(line, "Array element type cannot be Void");
+    if (argc > 2) fatal_line(line, "Array.new expects at most 2 arguments, got %d", argc);
+    if (argc == 0) {
+        tyg_val arr = runtime_call(ctx, "tash_array_new", NULL, 0);
+        return cval(arr, ty_array(elem));
+    }
+
+    Type int_type = ty_int64();
+    CVal length = compile_expr(ctx, args[0], &int_type);
+    CVal fill;
+    if (argc == 2) {
+        fill = compile_expr(ctx, args[1], &elem);
+        fill = coerce_value(ctx, fill, elem, args[1]->line);
+    } else if (elem.kind == TY_INT64) {
+        fill = cval(iconst(ctx, TYG_I64, 0), elem);
+    } else if (elem.kind == TY_INT32) {
+        fill = cval(iconst(ctx, TYG_I32, 0), elem);
+    } else if (elem.kind == TY_FLOAT64) {
+        fill = cval(tyg_fconst(ctx->p, TYG_F64, 0.0), elem);
+    } else if (elem.kind == TY_BOOL) {
+        fill = cval(iconst(ctx, TYG_I8, 0), elem);
+    } else if (elem.kind == TY_STRING) {
+        tyg_val empty = runtime_call(ctx, "tash_str_empty", NULL, 0);
+        fill = cval(empty, elem);
+    } else {
+        fatal_line(line, "Array(%s).new requires an initial value", type_str(elem));
+    }
+
+    tyg_val fill_bits = encode_payload(ctx, fill);
+    tyg_val cargs[2] = { length.val, fill_bits };
+    tyg_val arr = runtime_call(ctx, "tash_array_with_len", cargs, 2);
+    return cval(arr, ty_array(elem));
+}
+
 static CVal compile_is_a(Ctx *ctx, CVal base, Expr **args, int argc, int line) {
     if (argc != 1) fatal_line(line, "is_a? expects exactly one type argument");
     Type target;
@@ -3122,6 +3166,10 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     Expr **args = e->u.member.args;
     int argc = e->u.member.argc;
 
+    if (obj->kind == EX_CALL && strcmp(obj->u.call.name, "Array") == 0 &&
+        strcmp(name, "new") == 0 && ctx_find_var(ctx, "Array") == NULL) {
+        return compile_array_constructor(ctx, obj, args, argc, e->line);
+    }
     if (obj->kind == EX_CALL) {
         const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;
         ModuleDecl *tmpl = find_module_scoped(ctx->c->prog, scope, obj->u.call.name);
@@ -4061,7 +4109,7 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             Type elem = base.type.args[0];
             CVal val;
             if (strcmp(op, "=") != 0) {
-                const char *getfn = base.type.kind == TY_ARRAY ? "tash_array_get" : "tash_slice_get";
+                const char *getfn = base.type.kind == TY_ARRAY ? "tash_array_get_fast" : "tash_slice_get";
                 tyg_val ga[2] = { base.val, idx.val };
                 tyg_val oldbits = runtime_call(ctx, getfn, ga, 2);
                 CVal oldv = decode_payload(ctx, oldbits, elem);
@@ -4074,7 +4122,7 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             }
             tyg_val bits = encode_payload(ctx, val);
             tyg_val sa[3] = { base.val, idx.val, bits };
-            const char *setfn = base.type.kind == TY_ARRAY ? "tash_array_set" : "tash_slice_set";
+            const char *setfn = base.type.kind == TY_ARRAY ? "tash_array_set_fast" : "tash_slice_set";
             runtime_call(ctx, setfn, sa, 3);
             return;
         }
@@ -4666,7 +4714,7 @@ static void compile_each(Ctx *ctx, Stmt *s) {
             CVal vv = decode_payload(ctx, vb, rt.args[1]);
             if (elem2_local) store_local(ctx, elem2_local, scalar_for_type(vv.type), vv.val);
         } else {
-            const char *getfn = rt.kind == TY_ARRAY ? "tash_array_get" : "tash_slice_get";
+            const char *getfn = rt.kind == TY_ARRAY ? "tash_array_get_fast" : "tash_slice_get";
             tyg_val ga[2] = { recvp, idxv };
             tyg_val bits = runtime_call(ctx, getfn, ga, 2);
             CVal ev = decode_payload(ctx, bits, rt.args[0]);
@@ -5826,7 +5874,7 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
     c.m = tyg_module_new(target, "<tash>");
     if (!c.m) fatal("tinygen: cannot create module for host target");
     tyg_module_language(c.m, 0x0C);
-    tyg_c_header(c.m, "#include \"runtime.h\"\n");
+    tyg_c_header(c.m, "#include \"runtime.h\"\n#include \"runtime_inline.h\"\n");
 
     int needed_scalars[] = { TYG_I8, TYG_I16, TYG_I32, TYG_I64, TYG_F32, TYG_F64, TYG_PTR };
     for (size_t si = 0; si < sizeof(needed_scalars) / sizeof(needed_scalars[0]); si++) {

@@ -7,12 +7,7 @@ module Bench
   end
 
   def self.sieve(n : Int) : Int
-    flags : Array(Int) = []
-    i = 0
-    while i <= n
-      flags.push 1
-      i += 1
-    end
+    flags = Array(Int).new(n + 1, 1)
     flags[0] = 0
     flags[1] = 0
 
@@ -38,15 +33,14 @@ module Bench
   end
 
   def self.matmul(n : Int) : Int
-    a : Array(Int) = []
-    b : Array(Int) = []
-    c : Array(Int) = []
     size = n * n
+    a = Array(Int).new(size, 0)
+    b = Array(Int).new(size, 0)
+    c = Array(Int).new(size, 0)
     i = 0
     while i < size
-      a.push((i * 7 + 3) % 97)
-      b.push((i * 11 + 5) % 89)
-      c.push 0
+      a[i] = (i * 7 + 3) % 97
+      b[i] = (i * 11 + 5) % 89
       i += 1
     end
 
@@ -104,12 +98,12 @@ module Bench
   end
 
   def self.sort_bench(n : Int) : Int
-    a : Array(Int) = []
+    a = Array(Int).new(n, 0)
     x = 123_456_789
     i = 0
     while i < n
       x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
-      a.push x
+      a[i] = x
       i += 1
     end
 

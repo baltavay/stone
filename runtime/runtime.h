@@ -1,6 +1,7 @@
 #ifndef TASH_RUNTIME_H
 #define TASH_RUNTIME_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <setjmp.h>
 
@@ -37,7 +38,14 @@ void tash_puts_i64(int64_t value);
 void tash_puts_f64(double value);
 void tash_puts_bool(int8_t value);
 
+typedef struct TashArray {
+    int64_t len;
+    int64_t cap;
+    int64_t *data;
+} TashArray;
+
 void *tash_array_new(void);
+void *tash_array_with_len(int64_t length, int64_t value);
 void tash_array_push(void *array, int64_t value);
 int64_t tash_array_get(void *array, int64_t index);
 void tash_array_set(void *array, int64_t index, int64_t value);

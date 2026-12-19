@@ -394,12 +394,6 @@ int64_t tash_result_payload(void *box) {
     return b != NULL ? b->payload : 0;
 }
 
-typedef struct TashArray {
-    int64_t len;
-    int64_t cap;
-    int64_t *data;
-} TashArray;
-
 typedef struct TashSlice {
     TashArray *array;
     int64_t start;
@@ -433,6 +427,33 @@ void *tash_array_new(void) {
     return a;
 }
 
+void *tash_array_with_len(int64_t length, int64_t value) {
+    if (length < 0) {
+        tash_panic(tash_str_new("Array.new length must be non-negative", 37));
+    }
+    if ((uint64_t)length > (uint64_t)(SIZE_MAX / sizeof(int64_t))) {
+        tash_panic(tash_str_new("Array.new length is too large", 29));
+    }
+    TashArray *a = (TashArray *)tash_alloc((int64_t)sizeof(TashArray));
+    a->len = length;
+    a->cap = length;
+    if (length == 0) {
+        a->data = NULL;
+        return a;
+    }
+    a->data = (int64_t *)GC_MALLOC((size_t)length * sizeof(int64_t));
+    if (a->data == NULL) {
+        fputs("tash: out of memory\n", stderr);
+        abort();
+    }
+    if (value == 0) {
+        memset(a->data, 0, (size_t)length * sizeof(int64_t));
+    } else {
+        for (int64_t i = 0; i < length; i++) a->data[i] = value;
+    }
+    return a;
+}
+
 void tash_array_push(void *array, int64_t value) {
     TashArray *a = (TashArray *)array;
     if (a == NULL) return;
@@ -458,6 +479,23 @@ void tash_array_set(void *array, int64_t index, int64_t value) {
         tash_panic(tash_str_new("Array index out of bounds", 25));
     }
     a->data[index] = value;
+}
+
+int64_t tash_array_get_fast(void *array, int64_t index) {
+    TashArray *a = (TashArray *)array;
+    if (a != NULL && index >= 0 && index < a->len) {
+        return a->data[index];
+    }
+    return tash_array_get(array, index);
+}
+
+void tash_array_set_fast(void *array, int64_t index, int64_t value) {
+    TashArray *a = (TashArray *)array;
+    if (a != NULL && index >= 0 && index < a->len) {
+        a->data[index] = value;
+        return;
+    }
+    tash_array_set(array, index, value);
 }
 
 int64_t tash_array_len(void *array) {

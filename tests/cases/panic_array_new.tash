@@ -1,0 +1,9 @@
+module Tests::PanicArrayNew
+
+  def self.run
+    Array(Int).new(-1, 0)
+  end
+
+end
+
+Tests::PanicArrayNew.run

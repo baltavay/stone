@@ -1,0 +1,27 @@
+module Tests::ArrayNew
+
+  def self.run
+    a = Array(Int).new(5, 0)
+    puts a.length
+    puts a[0]
+    a[2] = 7
+    puts a[2]
+    puts a[4]
+
+    b = Array(Int).new(3)
+    puts b.length
+    puts b[1]
+
+    c = Array(String).new(2, "x")
+    puts c[1]
+
+    d = Array(Int).new
+    puts d.length
+    d.push 4
+    puts d[0]
+    puts a.length
+  end
+
+end
+
+Tests::ArrayNew.run

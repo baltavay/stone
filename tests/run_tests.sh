@@ -101,6 +101,9 @@ compile_and_check blocks-release "$ROOT/tests/cases/blocks.tash" "$BLOCKS_OUT" r
 COLL_OUT=$'5\n33\n5\n4\n2\n20\n99\neven=4\n0\n3\n11\ntrue\nfalse\ntrue\nfalse\na=11\nc=3\nfalse'
 compile_and_check collections-native "$ROOT/tests/cases/collections.tash" "$COLL_OUT" native
 compile_and_check collections-release "$ROOT/tests/cases/collections.tash" "$COLL_OUT" release
+ARRAY_NEW_OUT=$'5\n0\n7\n0\n3\n0\nx\n0\n4\n5'
+compile_and_check array-new-native "$ROOT/tests/cases/array_new.tash" "$ARRAY_NEW_OUT" native
+compile_and_check array-new-release "$ROOT/tests/cases/array_new.tash" "$ARRAY_NEW_OUT" release
 PROC_OUT=$'42\n14\n6\n5\n1\n3\n6\nHi Bob\n115\n15'
 compile_and_check procs-native "$ROOT/tests/cases/procs.tash" "$PROC_OUT" native
 compile_and_check procs-release "$ROOT/tests/cases/procs.tash" "$PROC_OUT" release
@@ -197,6 +200,7 @@ check_runtime_panic() {
 
 check_runtime_panic panic-unwrap "$ROOT/tests/cases/panic_unwrap.tash" "panic: unwrap on Err"
 check_runtime_panic panic-builtin "$ROOT/tests/cases/panic_builtin.tash" "panic: fatal error"
+check_runtime_panic panic-array-new "$ROOT/tests/cases/panic_array_new.tash" "panic: Array.new length must be non-negative"
 
 mkdir -p "$TMP/reqapp/models/deep" "$TMP/reqapp/controllers"
 printf 'not source\n' > "$TMP/reqapp/models/README.md"

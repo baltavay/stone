@@ -107,7 +107,7 @@ Static types are checked before code generation. Current builtin types:
 | `Void` (also `Unit`) | no value | function with omitted return type |
 | `Result(T, E)` | GC box `{tag, payload}` (`Ok`/`Err`) | error handling; generic builtin |
 | `Option(T)` | GC box `{tag, payload}` (`Some`/`None`) | optional values; generic builtin |
-| `Array(T)` | GC pointer to growable array | `[...]`, indexing, push/pop/clear/each |
+| `Array(T)` | GC pointer to growable array | `[...]`, `Array(T).new(length, value)`, indexing, push/pop/clear/each |
 | `Slice(T)` | GC pointer to array view | `array[start..end]`, indexing/assignment |
 | `Hash(K, V)` | GC pointer to insertion-ordered map | `{k => v}`, `has?`, `delete`, `each` |
 | `Proc(Arg..., Ret)` | GC pointer to closure `{fn, env}` | `proc do \|args\| ... end`, `.call` |
@@ -1377,9 +1377,12 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - Generic functions `forall T`, generic methods and type methods, generic modules
   `module Box(T)` with instantiation and field/method/local type substitution, inference,
   monomorphization, `where T includes M` constraints and compile-time violation diagnostics.
-- Arrays, slices, hashes: literals, indexing/assignment (including compound assignment),
-  slices `a[lo..hi]`/`a[lo...hi]`, `.length`/`.size`/`.empty?`/`.clear`, `Array#push`/`#pop`,
-  `Hash#has?`/`#key?`/`#delete`, and `.each` iteration for all three.
+- Arrays, slices, hashes: literals, `Array(T).new(length[, value])` preallocated
+  constructor (an empty array with no arguments; scalar/String defaults are zero/empty),
+  indexing/assignment (including compound assignment), slices `a[lo..hi]`/`a[lo...hi]`,
+  `.length`/`.size`/`.empty?`/`.clear`, `Array#push`/`#pop`, `Hash#has?`/`#key?`/
+  `#delete`, and `.each` iteration for all three. Generated C uses inline checked
+  array fast paths; bounds failures call the runtime panic path.
 - First-class closures/procs (`proc do ... end`, `Proc(...)`, `.call`, captured locals/self
   with persistent mutation and auto block-to-Proc conversion), block forwarding, and
   `.each` callbacks.

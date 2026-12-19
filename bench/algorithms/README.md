@@ -60,11 +60,12 @@ rustc 1.94.1, Crystal 1.21.0, Zig 0.15.2, `RUNS=5`, `PIN_CPU=2`.
 
 | Workload | Tash | C | C++ | Rust | Crystal | Zig | Fastest |
 |---|---:|---:|---:|---:|---:|---:|---|
-| fib | 239.5 | 254.6 | 248.1 | 406.1 | 574.9 | 579.5 | Tash |
-| sieve | 654.5 | 396.0 | 399.8 | 384.8 | 462.4 | 457.3 | Rust |
-| matmul | 392.7 | 169.3 | 172.2 | 151.9 | 214.2 | 190.9 | Rust |
-| qsort | 436.7 | 238.0 | 232.9 | 241.9 | 322.4 | 248.9 | C++ |
+| fib | 246.5 | 254.0 | 246.7 | 399.3 | 565.9 | 568.6 | Tash |
+| sieve | 449.1 | 398.4 | 388.9 | 393.0 | 460.1 | 455.2 | C++ |
+| matmul | 291.7 | 169.5 | 166.8 | 159.8 | 212.8 | 194.9 | Rust |
+| qsort | 340.8 | 232.9 | 230.9 | 238.5 | 338.8 | 250.9 | C++ |
 
 Tash compiles to C and uses `cc -O2`, so scalar recursion/call overhead is close to
-C; array-heavy workloads (sieve, matmul, qsort) illustrate the current cost of
-Tash's checked runtime array operations compared with native/optimized containers.
+C; array-heavy workloads use preallocated `Array(Int).new` and inline checked
+access fast paths, leaving the remaining gap mainly to bounds checks and the
+runtime array representation.
