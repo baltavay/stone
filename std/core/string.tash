@@ -1,13 +1,17 @@
+# Basic string helpers.
 module Std::Core::String
 
+  # Concatenates two strings.
   def self.concat(a : String, b : String) : String
     a + b
   end
 
+  # Returns true when two strings have identical contents.
   def self.equals(a : String, b : String) : Bool
     a == b
   end
 
+  # Returns `s` repeated `count` times.
   def self.repeat(s : String, count : Int) : String
     out = ""
     i = 0

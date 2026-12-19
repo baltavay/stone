@@ -1,12 +1,32 @@
+# Parsed HTTP request fields.
 module Std::Http::Request
+  # Uppercase HTTP method (for example `GET` or `POST`).
   method : String
+
+  # Request path without the query string.
   path : String
+
+  # Raw query string following `?`.
   query : String
+
+  # Request body decoded as a string.
   body : String
+
+  # Locale resolved from the `locale` cookie (`ru`, `kg`, or `en`).
   locale : String
+
+  # Raw `Cookie` request header.
   cookies : String
+
+  # `Content-Type` request header.
   content_type : String
+
+  # `Referer` request header.
   referer : String
+
+  # `User-Agent` request header.
   user_agent : String
+
+  # Remote client address.
   remote_addr : String
 end

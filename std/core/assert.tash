@@ -1,29 +1,37 @@
+# Minimal assertion helpers that panic with a message on failure.
 module Std::Core::Assert
 
+  # Panics with `message` when `condition` is false.
   def self.assert(condition : Bool, message : String) : Void
     panic(message) unless condition
   end
 
+  # Always panics with `message`.
   def self.fail(message : String) : Void
     panic(message)
   end
 
+  # Asserts two Int values are equal.
   def self.eq_int(actual : Int, expected : Int, message : String) : Void
     panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
   end
 
+  # Asserts two Int32 values are equal.
   def self.eq_int32(actual : Int32, expected : Int32, message : String) : Void
     panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
   end
 
+  # Asserts two Float values are equal.
   def self.eq_float(actual : Float, expected : Float, message : String) : Void
     panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
   end
 
+  # Asserts two Bool values are equal.
   def self.eq_bool(actual : Bool, expected : Bool, message : String) : Void
     panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
   end
 
+  # Asserts two String values are equal.
   def self.eq_string(actual : String, expected : String, message : String) : Void
     panic("#{message}: expected #{expected}, got #{actual}") if actual != expected
   end

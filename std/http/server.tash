@@ -1,14 +1,19 @@
+# HTTP server handle wrapping the native epoll listener.
 module Std::Http::Server
+  # Opaque server handle created by `Std::Http::Server.new`.
   handle : Int
 
+  # Binds the server to a TCP port and returns the bound address string.
   def bind_tcp(port : Int) : String
     Std::Http.bind_tcp(@handle, port)
   end
 
+  # Accepts and serves up to `max_requests` requests, then returns.
   def run(max_requests : Int)
     Std::Http.run(@handle, max_requests)
   end
 
+  # Serves requests indefinitely until the process is terminated.
   def listen
     Std::Http.run(@handle, 0)
   end

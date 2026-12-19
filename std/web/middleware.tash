@@ -1,4 +1,11 @@
+require "std/web/context"
+
+# Middleware trait: wrap the next handler in the pipeline.
+# Implementations define `call(ctx, nxt)` and must invoke `nxt.call` to
+# continue, or return early (optionally after setting a response) to stop.
 module Std::Web::Middleware
 
+  # Handles the request, typically by invoking `nxt.call` before or after
+  # running middleware logic.
   abstract def call(ctx : Std::Web::Context, nxt : Proc(Void))
 end

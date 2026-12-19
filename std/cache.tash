@@ -1,1 +1,2 @@
+# Public entry point for `Std::Cache` (defined in ./system/cache.tash).
 require "./system/cache.tash"

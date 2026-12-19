@@ -1,8 +1,7 @@
-# Std::Json is a compiler-intrinsic module backed by runtime/std_runtime.c.
-# API: parse, stringify, kind, is_*, as_*, array_len, array_get,
-#      object_len, object_key, object_value, get, null, from_bool, from_int,
-#      from_float, from_string, array_new, array_push, object_new, object_set,
-#      escape. Values are opaque Int handles.
-
+# Json intrinsic module backed by runtime/std_runtime.c.
+# Values are opaque Int handles. API:
+#   parse, stringify, kind, is_*, as_*, null, from_bool, from_int,
+#   from_float, from_string, array_new, array_len, array_get, array_push,
+#   object_new, object_len, object_key, object_value, object_set, get, escape.
 module Std::Json
 end

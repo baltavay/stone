@@ -1,32 +1,38 @@
+require "std/buf"
+require "std/sqlite"
+
 # Fieldless active-model style SQL table gateway.
 # A model module defines `db : Int`, `table : String`, and
 # `initialize(@db : Int)`/`@table = "..."`, then includes this module for
-# query, row lookup, count and mutation helpers.
-require "std/buf"
-
+# query, row lookup, count, and mutation helpers.
 module Std::Web::Model
 
+  # Quotes a string literal for SQLite.
   def quote(s : String) : String
     Std::Sqlite.quote(s)
   end
 
+  # Formats an integer as a SQL literal.
   def int_sql(n : Int) : String
     b = Std::Buf.new
     Std::Buf.append_int(b, n)
     Std::Buf.to_string(b)
   end
 
+  # Runs a SELECT and returns the result handle, panicking on error.
   def query(sql : String) : Int
     r = Std::Sqlite.query(@db, sql)
     panic("sqlite: " + r.error) unless r.ok?
     r.value
   end
 
+  # Runs a statement and returns true on success.
   def execute(sql : String) : Bool
     r = Std::Sqlite.exec(@db, sql)
     r.ok?
   end
 
+  # Returns the first column of the first row, or an empty string.
   def scalar(sql : String) : String
     r = query(sql)
     return "" if Std::Sqlite.rows(r) <= 0
@@ -34,53 +40,62 @@ module Std::Web::Model
     Std::Sqlite.get(r, 0, 0)
   end
 
+  # Returns the first column of the first row as an integer (0 when absent).
   def scalar_int(sql : String) : Int
     r = query(sql)
     return 0 if Std::Sqlite.rows(r) <= 0
     Std::Sqlite.get_int(r, 0, 0)
   end
 
+  # Runs a query and returns its result handle.
   def rows(sql : String) : Int
     query(sql)
   end
 
+  # Selects every row ordered by `order`.
   def all(order : String = "id asc") : Int
     sql = "select * from " + @table
     sql = sql + " order by " + order if order != ""
     query(sql)
   end
 
+  # Finds one row by primary key, returning a result handle.
   def find_row(id : Int) : Int
     query("select * from " + @table + " where id = " + int_sql(id) + " limit 1")
   end
 
+  # Returns true when a row with primary key `id` exists.
   def exists(id : Int) : Bool
     scalar_int("select count(*) from " + @table + " where id = " + int_sql(id)) > 0
   end
 
+  # Counts all rows in the table.
   def count : Int
     scalar_int("select count(*) from " + @table)
   end
 
+  # Deletes one row by primary key.
   def delete_row(id : Int) : Bool
     execute("delete from " + @table + " where id = " + int_sql(id))
   end
 
-  # Insert using a column/value SQL fragment pair (values must already be
+  # Inserts using a column/value SQL fragment pair (values must already be
   # quoted or numeric). Returns true when the statement succeeds.
   def insert_row(columns : String, values : String) : Bool
     execute("insert into " + @table + " (" + columns + ") values (" + values + ")")
   end
 
-  # Update using a `col = quoted` fragment pair.
+  # Updates using a `col = quoted` fragment pair.
   def update_row(id : Int, assignments : String) : Bool
     execute("update " + @table + " set " + assignments + " where id = " + int_sql(id))
   end
 
+  # Returns the number of rows in a result handle.
   def result_rows(res : Int) : Int
     Std::Sqlite.rows(res)
   end
 
+  # Returns a nullable result cell as a string (`""` for NULL).
   def result_get(res : Int, row : Int, col : Int) : String
     if Std::Sqlite.is_null(res, row, col)
       ""
@@ -89,6 +104,7 @@ module Std::Web::Model
     end
   end
 
+  # Returns a result cell as an integer.
   def result_int(res : Int, row : Int, col : Int) : Int
     Std::Sqlite.get_int(res, row, col)
   end

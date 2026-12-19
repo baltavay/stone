@@ -1,15 +1,32 @@
 require "std/http"
+require "std/web/context"
+require "std/web/middleware"
+require "std/web/callback_middleware"
+require "std/web/pipeline"
+require "std/web/router"
 
 # Web application: route table, global middleware, pre-routing hooks, static
 # files, 404/405/500 handling, and the blocking HTTP server runner.
 module Std::Web::Application
+  # Root router owning the route table.
   router : Std::Web::Router
+
+  # Global middleware applied to every matched route.
   middlewares : Array(Std::Web::Middleware)
+
+  # Hooks run before route resolution (auth gates, method overrides, etc.).
   before_routing_hooks : Array(Proc(Std::Web::Context, Void))
+
+  # Handler used when no route matches the path.
   not_found_handler : Proc(Std::Web::Context, Void)
+
+  # Handler used when a route handler raises an exception.
   error_handler : Proc(Std::Web::Context, String, Void)
+
+  # Static file root; empty disables static serving.
   static_root : String
 
+  # Creates an application with default 404 and 500 handlers.
   def initialize
     @router = Std::Web::Router.new("")
     @middlewares = []
@@ -27,70 +44,87 @@ module Std::Web::Application
     @error_handler = eh
   end
 
+  # Adds global middleware.
   def use(middleware : Std::Web::Middleware)
     @middlewares.push(middleware)
   end
 
+  # Adds a callback that runs before matched route handlers.
   def before(handler : Proc(Std::Web::Context, Void))
     use(Std::Web::CallbackMiddleware.new(handler, false))
   end
 
+  # Adds a callback that runs after matched route handlers.
   def after(handler : Proc(Std::Web::Context, Void))
     use(Std::Web::CallbackMiddleware.new(handler, true))
   end
 
+  # Registers a hook invoked before route resolution.
   def before_routing(handler : Proc(Std::Web::Context, Void))
     @before_routing_hooks.push(handler)
   end
 
+  # Replaces the 404 handler.
   def not_found(handler : Proc(Std::Web::Context, Void))
     @not_found_handler = handler
   end
 
+  # Replaces the 500 handler.
   def error(handler : Proc(Std::Web::Context, String, Void))
     @error_handler = handler
   end
 
+  # Enables static file serving rooted at `root`.
   def static(root : String)
     @static_root = root
   end
 
+  # Returns a scoped router sharing the application route table.
   def scope(prefix : String) : Std::Web::Router
     @router.scope(prefix)
   end
 
+  # Registers a `GET` route (also matching `HEAD`).
   def get(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.get(pattern, handler)
   end
 
+  # Registers a `HEAD` route.
   def head(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.head(pattern, handler)
   end
 
+  # Registers a `POST` route.
   def post(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.post(pattern, handler)
   end
 
+  # Registers a `PUT` route.
   def put(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.put(pattern, handler)
   end
 
+  # Registers a `PATCH` route.
   def patch(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.patch(pattern, handler)
   end
 
+  # Registers a `DELETE` route.
   def delete(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.delete(pattern, handler)
   end
 
+  # Registers an `OPTIONS` route.
   def options(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.options(pattern, handler)
   end
 
+  # Registers a route accepting every HTTP method.
   def any(pattern : String, handler : Proc(Std::Web::Context, Void))
     @router.any(pattern, handler)
   end
 
+  # Handles one raw HTTP request from the underlying server.
   def handle(http : Std::Http::Context)
     return if Std::Http.serve_static(http, @static_root, http.request.path) if @static_root != ""
     ctx = Std::Web::Context.new(http)
@@ -101,6 +135,8 @@ module Std::Web::Application
     end
   end
 
+  # Runs pre-routing hooks, resolves the route, and invokes the middleware
+  # pipeline (or the 404/405 handler).
   def dispatch(ctx : Std::Web::Context)
     i = 0
     while i < @before_routing_hooks.length

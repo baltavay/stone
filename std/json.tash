@@ -1,1 +1,2 @@
+# Public entry point for `Std::Json` (defined in ./data/json.tash).
 require "./data/json.tash"

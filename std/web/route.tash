@@ -1,15 +1,36 @@
-# A single route: HTTP methods, compiled pattern segments, handler and
+require "std/web/context"
+require "std/web/middleware"
+require "std/web/params"
+
+# A single route: HTTP methods, compiled pattern segments, handler, and
 # scoped middleware list.
 module Std::Web::Route
+  # Accepted methods for this route (empty when `any_method` is true).
   methods : Array(String)
+
+  # True when the route accepts every HTTP method.
   any_method : Bool
+
+  # Precomputed value for a `405 Allow` header, or `*` for any-method routes.
   allowed_header : String
+
+  # Original route pattern.
   pattern : String
+
+  # Pattern split into literal, `:param`, and `*wildcard` segments.
   segments : Array(String)
+
+  # Route action invoked when matched.
   handler : Proc(Std::Web::Context, Void)
+
+  # Middleware captured from the enclosing router/scopes.
   middlewares : Array(Std::Web::Middleware)
+
+  # Static/param specificity score used to rank overlapping routes.
   specificity : Int
 
+  # Builds a route and precomputes its segments, allowed-method header, and
+  # specificity score.
   def initialize(@methods : Array(String), @any_method : Bool, @pattern : String,
     @handler : Proc(Std::Web::Context, Void),
     @middlewares : Array(Std::Web::Middleware))
@@ -32,7 +53,7 @@ module Std::Web::Route
     while i < @segments.length
       seg = @segments[i]
       if seg.starts_with("*")
-        # wildcard contributes no specificity
+        # Wildcard segments contribute no specificity.
       elsif seg.starts_with(":")
         param = param + 1
       else
@@ -43,6 +64,8 @@ module Std::Web::Route
     @specificity = static * 100 + param * 10
   end
 
+  # Ranks how well this route matches method `m`: 2 exact, 1 any-method,
+  # 0 method mismatch.
   def method_rank(m : String) : Int
     return 1 if @any_method
     i = 0
@@ -53,10 +76,13 @@ module Std::Web::Route
     0
   end
 
+  # Returns true when the route accepts method `m`.
   def allows(m : String) : Bool
     method_rank(m) > 0
   end
 
+  # Matches decoded path segments, filling `params` with captured `:param` and
+  # `*wildcard` values.
   def match_path(segs : Array(String), params : Hash(String, String)) : Bool
     i = 0
     while i < @segments.length

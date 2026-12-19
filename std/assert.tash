@@ -1,5 +1,7 @@
+# Compatibility alias for `Std::Core::Assert`.
 require "./core/assert"
 
+# Legacy `Std::Assert` alias for the assertion helpers in `Std::Core::Assert`.
 module Std::Assert
   extend Std::Core::Assert
 end

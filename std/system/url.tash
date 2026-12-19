@@ -1,4 +1,5 @@
-# Std::Url is a compiler-intrinsic URL helper: decode(s), encode(s), query_get(query, key).
-
+# URL encoding and query-string intrinsic helpers.
+# API: decode(s) -> String, encode(s) -> String,
+# query_get(query, key) -> String.
 module Std::Url
 end

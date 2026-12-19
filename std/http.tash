@@ -1,4 +1,5 @@
-# Std::Http: runtime epoll HTTP/1.1 server with a Crystal-like context handler.
+# HTTP request/response modules plus the native epoll server.
+# Example:
 #   server = Std::Http::Server.new do |context|
 #     context.response.content_type = "text/plain"
 #     context.response.print "Hello world, got #{context.request.path}!"
@@ -6,7 +7,6 @@
 #   address = server.bind_tcp(8080)
 #   puts "Listening on http://#{address}"
 #   server.listen
-
 require "./http/request"
 require "./http/response"
 require "./http/context"

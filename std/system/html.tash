@@ -1,4 +1,4 @@
-# Std::Html is a compiler-intrinsic HTML helper: escape(s) -> String.
-
+# HTML escaping intrinsic helper.
+# API: escape(s) -> String.
 module Std::Html
 end

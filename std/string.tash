@@ -1,5 +1,7 @@
+# Compatibility alias for `Std::Core::String`.
 require "./core/string"
 
+# Legacy `Std::String` alias for the helpers in `Std::Core::String`.
 module Std::String
   extend Std::Core::String
 end

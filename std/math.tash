@@ -1,5 +1,7 @@
+# Compatibility alias for `Std::Core::Math`.
 require "./core/math"
 
+# Legacy `Std::Math` alias for the helpers in `Std::Core::Math`.
 module Std::Math
   extend Std::Core::Math
 end

@@ -1,110 +1,137 @@
+require "std/web/context"
+
 # Fieldless MVC controller helpers.
 # A controller module defines a `ctx : Std::Web::Context` field and
 # `initialize(@ctx : Std::Web::Context)`, includes this module, and exposes
-# actions (methods) that inspect the request and render a response.
+# action methods that inspect the request and render a response.
 module Std::Web::Controller
 
+  # Returns the incoming HTTP request.
   def request : Std::Http::Request
     @ctx.request
   end
 
+  # Returns the outgoing HTTP response.
   def response : Std::Http::Response
     @ctx.response
   end
 
+  # Looks up a request parameter (path, query, then form).
   def param(name : String) : String
     @ctx.param(name)
   end
 
+  # Returns a path parameter by name.
   def path_param(name : String) : String
     @ctx.path_param(name)
   end
 
+  # Returns a query parameter by name.
   def query_param(name : String) : String
     @ctx.query_param(name)
   end
 
+  # Returns a form parameter by name.
   def form_param(name : String) : String
     @ctx.form_param(name)
   end
 
+  # Returns true when the named parameter is present.
   def has_param(name : String) : Bool
     @ctx.has_param(name)
   end
 
+  # Returns the integer `id` path parameter.
   def id : Int
     @ctx.id
   end
 
+  # Returns the raw request body.
   def body : String
     @ctx.body
   end
 
+  # Returns the request `Content-Type` header.
   def content_type : String
     @ctx.content_type
   end
 
+  # Returns the resolved locale code.
   def locale : String
     @ctx.locale
   end
 
+  # Returns the decoded request path.
   def path : String
     @ctx.path
   end
 
+  # Returns the raw query string.
   def query : String
     @ctx.query
   end
 
+  # Returns the original request method.
   def verb : String
     @ctx.method
   end
 
+  # Returns the effective method after `_method` overrides.
   def effective_method : String
     @ctx.effective_method
   end
 
+  # Appends a response header line.
   def header(name : String, value : String)
     @ctx.header(name, value)
   end
 
+  # Sets the response status code.
   def set_status(code : Int)
     @ctx.set_status(code)
   end
 
+  # Sets an `HttpOnly`, `SameSite=Lax` cookie.
   def set_cookie(name : String, value : String, path : String = "/")
     @ctx.set_cookie(name, value, path)
   end
 
+  # Expires a cookie.
   def clear_cookie(name : String, path : String = "/")
     @ctx.clear_cookie(name, path)
   end
 
+  # Redirects to `location` (303 by default).
   def redirect(location : String, code : Int = 303)
     @ctx.redirect(location, code)
   end
 
+  # Renders an HTML response with the given status.
   def render_html(body : String, status : Int = 200)
     @ctx.response.status = status
     @ctx.html(body)
   end
 
+  # Renders a plain-text response with the given status.
   def render_text(body : String, status : Int = 200)
     @ctx.response.status = status
     @ctx.text(body)
   end
 
+  # Renders a raw JSON string response with the given status.
   def render_json(body : String, status : Int = 200)
     @ctx.response.status = status
     @ctx.json_string(body)
   end
 
+  # Renders a response body with an explicit content type and status.
   def render_body(body : String, content_type : String, status : Int = 200)
     @ctx.response.status = status
     @ctx.response.content_type = content_type
     @ctx.response.body = body
   end
 
+  # Halts further handling with a status and optional plain-text body.
   def halt(status : Int, body : String = "")
     if body == ""
       @ctx.halt(status, "")
@@ -113,6 +140,7 @@ module Std::Web::Controller
     end
   end
 
+  # Stops further handling without changing the response.
   def stop
     @ctx.stop
   end

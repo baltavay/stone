@@ -1,6 +1,12 @@
-# Pipeline: composes middleware around a final route handler.
+require "std/web/context"
+require "std/web/middleware"
+require "std/web/callback_middleware"
+
+# Composes middleware around a final route handler.
 module Std::Web::Pipeline
 
+  # Runs `middlewares` in order, ending with `handler`, stopping early when the
+  # context is halted.
   def self.run(middlewares : Array(Std::Web::Middleware), ctx : Std::Web::Context,
     handler : Proc(Std::Web::Context, Void))
     fn : Proc(Void) = proc do

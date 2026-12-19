@@ -1,1 +1,2 @@
+# Public entry point for `Std::Fs` (defined in ./system/fs.tash).
 require "./system/fs.tash"

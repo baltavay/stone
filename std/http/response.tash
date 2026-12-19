@@ -1,9 +1,18 @@
+# Mutable HTTP response builder.
 module Std::Http::Response
+  # HTTP status code.
   status : Int
+
+  # Response `Content-Type` header value.
   content_type : String
+
+  # Response body text.
   body : String
+
+  # Additional response headers, each terminated by `\r\n`.
   headers : String
 
+  # Appends `text` to the response body.
   def print(text : String)
     @body = @body + text
   end

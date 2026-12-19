@@ -1,15 +1,28 @@
+require "std/web/context"
+require "std/web/middleware"
+require "std/web/callback_middleware"
+require "std/web/params"
+require "std/web/route"
+
 # Declarative route table with scopes and route-level middleware.
 module Std::Web::Router
+  # Shared route table populated by this router and its scopes.
   routes : Array(Std::Web::Route)
+
+  # Path prefix applied to routes registered on this router.
   prefix : String
+
+  # Middleware snapshot applied to routes registered on this router.
   middlewares : Array(Std::Web::Middleware)
 
+  # Creates a router rooted at `prefix` with no middleware.
   def initialize(prefix : String = "")
     @routes = []
     @prefix = prefix
     @middlewares = []
   end
 
+  # Copies a middleware array so scopes keep an independent snapshot.
   def self.copy_middlewares(src : Array(Std::Web::Middleware)) : Array(Std::Web::Middleware)
     out : Array(Std::Web::Middleware) = []
     src.each do |m|
@@ -18,7 +31,7 @@ module Std::Web::Router
     out
   end
 
-  # Return a router sharing this route table with an added path prefix and a
+  # Returns a router sharing the route table with an added path prefix and a
   # snapshot of the current middleware stack.
   def scope(prefix : String) : Std::Web::Router
     child = Std::Web::Router.new(Std::Web::Params.join_path(@prefix, prefix))
@@ -27,18 +40,22 @@ module Std::Web::Router
     child
   end
 
+  # Appends middleware for routes registered on this router from now on.
   def use(middleware : Std::Web::Middleware)
     @middlewares.push(middleware)
   end
 
+  # Registers a callback middleware that runs before the route handler.
   def before(handler : Proc(Std::Web::Context, Void))
     use(Std::Web::CallbackMiddleware.new(handler, false))
   end
 
+  # Registers a callback middleware that runs after the route handler.
   def after(handler : Proc(Std::Web::Context, Void))
     use(Std::Web::CallbackMiddleware.new(handler, true))
   end
 
+  # Registers a route for `methods` (a space-separated method list or `*`).
   def add(methods : String, pattern : String, handler : Proc(Std::Web::Context, Void))
     any_method = methods == "*"
     names : Array(String) = []
@@ -55,40 +72,48 @@ module Std::Web::Router
     @routes.push(route)
   end
 
+  # Registers a `GET` route (also matching `HEAD`).
   def get(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("GET HEAD", pattern, handler)
   end
 
+  # Registers a `HEAD` route.
   def head(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("HEAD", pattern, handler)
   end
 
+  # Registers a `POST` route.
   def post(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("POST", pattern, handler)
   end
 
+  # Registers a `PUT` route.
   def put(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("PUT", pattern, handler)
   end
 
+  # Registers a `PATCH` route.
   def patch(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("PATCH", pattern, handler)
   end
 
+  # Registers a `DELETE` route.
   def delete(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("DELETE", pattern, handler)
   end
 
+  # Registers an `OPTIONS` route.
   def options(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("OPTIONS", pattern, handler)
   end
 
+  # Registers a route accepting every HTTP method.
   def any(pattern : String, handler : Proc(Std::Web::Context, Void))
     add("*", pattern, handler)
   end
 
-  # Resolve the best matching route index for ctx. Writes matched path
-  # parameters and method-mismatch metadata into ctx (request-scoped), never
+  # Resolves the best matching route index for `ctx`. Writes matched path
+  # parameters and method-mismatch metadata into `ctx` (request-scoped), never
   # into the shared router, so concurrent worker threads are safe.
   def resolve(ctx : Std::Web::Context) : Int
     segs = Std::Web::Params.split_path(ctx.path)

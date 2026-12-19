@@ -1,1 +1,2 @@
+# Public entry point for `Std::Crypto` (defined in ./system/crypto.tash).
 require "./system/crypto.tash"

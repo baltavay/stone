@@ -1,12 +1,22 @@
-# Callback middleware: wraps before/after hooks as a Middleware.
+require "std/web/context"
+require "std/web/middleware"
+
+# Middleware adapter that runs a plain callback before or after the next
+# handler.
 module Std::Web::CallbackMiddleware
   include Std::Web::Middleware
+
+  # Callback invoked before or after the next handler.
   callback : Proc(Std::Web::Context, Void)
+
+  # When true the callback runs after the next handler returns.
   after_next : Bool
 
+  # Builds callback middleware.
   def initialize(@callback : Proc(Std::Web::Context, Void), @after_next : Bool = false)
   end
 
+  # Runs the callback before or after the downstream handler.
   def call(ctx : Std::Web::Context, nxt : Proc(Void))
     if !@after_next
       @callback.call(ctx)

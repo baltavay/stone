@@ -1,5 +1,5 @@
-# Std::Buf is a compiler-intrinsic growable string buffer backed by runtime/std_runtime.c.
-# API: new() -> Int handle, append(buf, s), append_int(buf, n), to_string(buf) -> String.
-
+# Growable string buffer intrinsic backed by runtime/std_runtime.c.
+# API: new -> Int handle, append(buf, s), append_int(buf, n),
+# to_string(buf) -> String.
 module Std::Buf
 end

@@ -1,1 +1,2 @@
+# Public entry point for `Std::Image` (defined in ./system/image.tash).
 require "./system/image.tash"

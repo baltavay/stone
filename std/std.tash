@@ -1,8 +1,14 @@
+# Convenience manifest for the most commonly used standard-library modules.
+# Core helpers
 require "./math"
 require "./string"
 require "./assert"
+
+# Data stores
 require "./json"
 require "./sqlite"
 require "./redis"
+
+# HTTP server and web framework
 require "./http"
 require "./web"

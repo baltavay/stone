@@ -1,4 +1,12 @@
+# Request/response pair passed to HTTP handler blocks.
+require "std/http/request"
+require "std/http/response"
+
+# Per-connection HTTP context with the incoming request and outgoing response.
 module Std::Http::Context
+  # Incoming request data.
   request : Std::Http::Request
+
+  # Outgoing response builder.
   response : Std::Http::Response
 end

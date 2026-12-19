@@ -1,5 +1,4 @@
-# Std::Cache is a compiler-intrinsic in-process page cache:
-# get(key) -> String, set(key, value), clear().
-
+# In-process page cache intrinsic.
+# API: get(key) -> String, set(key, value), clear.
 module Std::Cache
 end

@@ -1,5 +1,4 @@
-# Std::App is a compiler-intrinsic app configuration bridge for capture-free HTTP handlers:
-# configure(db, root), db(), root().
-
+# Application configuration intrinsic for capture-free HTTP handlers.
+# API: configure(db, root), db() -> Int, root() -> String.
 module Std::App
 end

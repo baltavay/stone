@@ -67,6 +67,9 @@
 ; Calls and command-style calls
 (call_expression function: (identifier) @function)
 (call_expression function: (member_expression property: (identifier) @function))
+(block_call_expression callee: (identifier) @function)
+(block_call_expression callee: (member_expression property: (identifier) @function))
+(block_call_expression callee: (namespace_expression name: (identifier) @function))
 (command_target property: (identifier) @function)
 (command_target name: (identifier) @type)
 (command_argument (identifier) @variable)
@@ -78,6 +81,9 @@
  (#any-of? @type.builtin
    "Int" "Int32" "Int64" "Float" "Float64" "Bool" "String" "Void"
    "Array" "Slice" "Hash" "Proc" "Result" "Option" "Self"))
+
+((identifier) @function
+ (#match? @function "\\?$"))
 
 ((identifier) @function.builtin
  (#any-of? @function.builtin

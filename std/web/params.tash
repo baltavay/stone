@@ -1,13 +1,16 @@
-# Request/path/query/cookie parsing helpers for Std::Web.
+require "std/url"
+
+# Request, path, query-string, and cookie parsing helpers for `Std::Web`.
 module Std::Web::Params
 
+  # Returns an empty String-to-String hash.
   def self.empty_hash : Hash(String, String)
     h : Hash(String, String) = {}
     h
   end
 
+  # Decodes one query/form component, treating `+` as a space.
   def self.decode_component(s : String) : String
-    # Query/form components treat '+' as a space before percent decoding.
     out = ""
     rest = s
     guard = 0
@@ -21,6 +24,7 @@ module Std::Web::Params
     Std::Url.decode(out + rest)
   end
 
+  # Parses `sep`-delimited `key=value` pairs into a decoded hash.
   def self.parse_pairs(raw : String, sep : String) : Hash(String, String)
     out : Hash(String, String) = {}
     rest = raw
@@ -48,10 +52,12 @@ module Std::Web::Params
     out
   end
 
+  # Parses an `application/x-www-form-urlencoded` query string.
   def self.parse_query(raw : String) : Hash(String, String)
     Std::Web::Params.parse_pairs(raw, "&")
   end
 
+  # Parses a `Cookie` request header into a decoded hash.
   def self.parse_cookies(raw : String) : Hash(String, String)
     out : Hash(String, String) = {}
     rest = raw
@@ -79,6 +85,7 @@ module Std::Web::Params
     out
   end
 
+  # Splits a URL path into decoded non-empty segments.
   def self.split_path(path : String) : Array(String)
     segs : Array(String) = []
     rest = path
@@ -102,6 +109,7 @@ module Std::Web::Params
     segs
   end
 
+  # Splits a string on ASCII spaces and tabs.
   def self.split_words(s : String) : Array(String)
     out : Array(String) = []
     start = -1
@@ -122,6 +130,7 @@ module Std::Web::Params
     out
   end
 
+  # Normalizes an HTTP method name to uppercase.
   def self.normalize_method(m : String) : String
     d = m.downcase
     return "GET" if d == "get"
@@ -136,6 +145,7 @@ module Std::Web::Params
     m
   end
 
+  # Joins a scope prefix and route path without duplicate slashes.
   def self.join_path(prefix : String, path : String) : String
     base = prefix
     while base.ends_with("/") && base.length > 0

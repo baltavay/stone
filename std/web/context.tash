@@ -1,31 +1,78 @@
 require "std/http"
+require "std/json"
+require "std/url"
+require "std/web/params"
 
-# Per-request framework context: wraps Std::Http::Context with parsed params,
-# cookies, request attributes, response helpers and halt state.
+# Per-request framework context wrapping `Std::Http::Context` with parsed
+# params, cookies, attributes, response helpers, and halt state.
 module Std::Web::Context
+  # Underlying HTTP request/response pair.
   http : Std::Http::Context
+
+  # Incoming HTTP request.
   request : Std::Http::Request
+
+  # Outgoing HTTP response.
   response : Std::Http::Response
+
+  # Original normalized request method.
   method : String
+
+  # Effective method after `_method` overrides.
   effective_method : String
+
+  # Decoded request path.
   path : String
+
+  # Raw query string.
   query : String
+
+  # Request body text.
   body : String
+
+  # Request `Content-Type` header.
   content_type : String
+
+  # Resolved locale code.
   locale : String
+
+  # Request `Referer` header.
   referer : String
+
+  # Request `User-Agent` header.
   user_agent : String
+
+  # Remote client address.
   remote_addr : String
+
+  # Matched `:param` path parameters.
   path_params : Hash(String, String)
+
+  # Parsed query parameters.
   query_params : Hash(String, String)
+
+  # Parsed form parameters.
   form_params : Hash(String, String)
+
+  # Parsed cookies.
   cookies : Hash(String, String)
+
+  # Free-form per-request attributes.
   attributes : Hash(String, String)
+
+  # True once the handler has called `halt` or `stop`.
   halted : Bool
+
+  # True when a route matched the path regardless of method.
   path_matched : Bool
+
+  # Allowed methods collected for a 405 response.
   allowed_methods : String
+
+  # Pattern of the matched route.
   matched_pattern : String
 
+  # Builds a context from the underlying HTTP request/response pair.
   def initialize(@http : Std::Http::Context)
     @request = @http.request
     @response = @http.response
@@ -52,25 +99,30 @@ module Std::Web::Context
     @matched_pattern = ""
   end
 
+  # Overrides the effective method (used for `_method` form overrides).
   def set_effective_method(m : String)
     @effective_method = Std::Web::Params.normalize_method(m)
   end
 
+  # Returns a path parameter or an empty string.
   def path_param(name : String) : String
     return @path_params[name] if @path_params.has?(name)
     ""
   end
 
+  # Returns a query parameter or an empty string.
   def query_param(name : String) : String
     return @query_params[name] if @query_params.has?(name)
     ""
   end
 
+  # Returns a form parameter or an empty string.
   def form_param(name : String) : String
     return @form_params[name] if @form_params.has?(name)
     ""
   end
 
+  # Looks up a parameter in path, query, then form order.
   def param(name : String) : String
     return @path_params[name] if @path_params.has?(name)
     return @query_params[name] if @query_params.has?(name)
@@ -78,60 +130,73 @@ module Std::Web::Context
     ""
   end
 
+  # Returns true when any parameter source contains `name`.
   def has_param(name : String) : Bool
     @path_params.has?(name) || @query_params.has?(name) || @form_params.has?(name)
   end
 
+  # Returns the numeric `id` path parameter, or 0 when absent or invalid.
   def id : Int
     path_param("id").to_i
   end
 
+  # Returns a cookie value or an empty string.
   def cookie(name : String) : String
     return @cookies[name] if @cookies.has?(name)
     ""
   end
 
+  # Returns a request attribute or an empty string.
   def attr(name : String) : String
     return @attributes[name] if @attributes.has?(name)
     ""
   end
 
+  # Returns a request attribute parsed as an integer (0 when absent).
   def attr_int(name : String) : Int
     attr(name).to_i
   end
 
+  # Stores a request-scoped attribute for downstream handlers/views.
   def set_attr(name : String, value : String)
     @attributes[name] = value
   end
 
+  # Sets the HTTP response status code.
   def set_status(code : Int)
     @response.status = code
   end
 
+  # Appends a response header line.
   def header(name : String, value : String)
     @response.headers = @response.headers + name + ": " + value + "\r\n"
   end
 
+  # Sends a plain-text response body.
   def text(body : String)
     @response.content_type = "text/plain; charset=utf-8"
     @response.body = body
   end
 
+  # Sends an HTML response body.
   def html(body : String)
     @response.content_type = "text/html; charset=utf-8"
     @response.body = body
   end
 
+  # Sends a raw JSON string response body.
   def json_string(body : String)
     @response.content_type = "application/json; charset=utf-8"
     @response.body = body
   end
 
+  # Sends a JSON handle response body.
   def json_value(value : Int)
     @response.content_type = "application/json; charset=utf-8"
     @response.body = Std::Json.stringify(value)
   end
 
+  # Redirects to `location` (303 by default) with a `Location` header.
   def redirect(location : String, code : Int = 303)
     @response.status = code
     @response.content_type = "text/html; charset=utf-8"
@@ -139,14 +204,17 @@ module Std::Web::Context
     header("Location", location)
   end
 
+  # Sets an `HttpOnly`, `SameSite=Lax` cookie.
   def set_cookie(name : String, value : String, path : String = "/")
     header("Set-Cookie", name + "=" + value + "; Path=" + path + "; HttpOnly; SameSite=Lax")
   end
 
+  # Expires a cookie with `Max-Age=0`.
   def clear_cookie(name : String, path : String = "/")
     header("Set-Cookie", name + "=; Path=" + path + "; HttpOnly; SameSite=Lax; Max-Age=0")
   end
 
+  # Sends a plain-text response and stops further handling.
   def halt(code : Int, body : String)
     @response.status = code
     @response.content_type = "text/plain; charset=utf-8"
@@ -154,6 +222,7 @@ module Std::Web::Context
     @halted = true
   end
 
+  # Stops further handling without changing the response.
   def stop
     @halted = true
   end

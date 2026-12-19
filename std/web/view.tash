@@ -1,21 +1,29 @@
+require "std/buf"
+require "std/html"
+require "std/web/context"
+
 # Fieldless MVC view helpers.
 # View modules render strings from request/model data. They may include this
 # module and define a `ctx : Std::Web::Context` field, or use the static
 # helpers directly while receiving application data explicitly.
 module Std::Web::View
 
+  # Returns the view's request context field.
   def context : Std::Web::Context
     @ctx
   end
 
+  # Escapes HTML text.
   def h(s : String) : String
     Std::Html.escape(s)
   end
 
+  # Formats an HTML attribute with escaped value.
   def attr(name : String, value : String) : String
     " " + name + "=\"" + Std::Html.escape(value) + "\""
   end
 
+  # Formats a boolean HTML attribute (` name` when enabled).
   def bool_attr(name : String, enabled : Bool) : String
     if enabled
       " " + name
@@ -24,18 +32,22 @@ module Std::Web::View
     end
   end
 
+  # Appends raw HTML to a buffer handle.
   def buf_append(b : Int, s : String)
     Std::Buf.append(b, s)
   end
 
+  # Appends escaped text to a buffer handle.
   def buf_text(b : Int, s : String)
     Std::Buf.append_escaped(b, s)
   end
 
+  # Appends an escaped HTML attribute to a buffer handle.
   def buf_attr(b : Int, name : String, value : String)
     Std::Buf.append_attr(b, name, value)
   end
 
+  # Returns the rendered HTML body.
   def render_html(body : String) : String
     body
   end
