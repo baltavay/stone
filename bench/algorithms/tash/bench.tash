@@ -46,11 +46,11 @@ module Bench
 
     i = 0
     while i < n
+      row = i * n
       j = 0
       while j < n
         sum = 0
         k = 0
-        row = i * n
         while k < n
           sum += a[row + k] * b[k * n + j]
           k += 1

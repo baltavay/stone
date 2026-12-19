@@ -56,6 +56,7 @@ typedef struct TashArray {
 
 void *tash_array_new(void);
 void *tash_array_with_len(int64_t length, int64_t value);
+void *tash_array_with_len_atomic(int64_t length, int64_t value);
 void tash_array_push(void *array, int64_t value);
 int64_t tash_array_get(void *array, int64_t index);
 void tash_array_set(void *array, int64_t index, int64_t value);

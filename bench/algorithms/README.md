@@ -61,12 +61,14 @@ for this rerun, so its column is `n/a`.
 
 | Workload | Tash | C | C++ | Rust | Crystal | Zig | Fastest |
 |---|---:|---:|---:|---:|---:|---:|---|
-| fib | 252.4 | 264.9 | 261.8 | 428.2 | 575.7 | n/a | Tash |
-| sieve | 496.1 | 477.0 | 460.8 | 446.5 | 516.5 | n/a | Rust |
-| matmul | 174.4 | 175.2 | 177.7 | 165.2 | 229.5 | n/a | Rust |
-| qsort | 257.0 | 254.1 | 251.1 | 246.5 | 324.6 | n/a | Rust |
+| fib | 234.3 | 253.1 | 260.2 | 420.7 | 596.2 | n/a | Tash |
+| sieve | 395.8 | 415.2 | 448.0 | 412.6 | 528.0 | n/a | Tash |
+| matmul | 155.8 | 177.1 | 172.9 | 165.7 | 226.1 | n/a | Tash |
+| qsort | 242.3 | 240.2 | 248.8 | 249.1 | 326.2 | n/a | C |
 
 Tash compiles to C and uses `cc -O2`; array-heavy workloads use preallocated
-`Array(Int).new`, inline checked access fast paths, and loop versioning that
-hoists array bounds guards out of simple counted loops. Remaining array
-overhead is mostly arithmetic in loops that cannot be guarded up front.
+`Array(Int).new` with atomic storage for primitive elements, inline checked
+access fast paths, loop versioning that hoists array bounds guards out of
+simple counted loops (including conditional counter increments), and 4x
+unrolling of straight-line guarded loops. Non-entry functions are file-local
+so the C compiler can inline them.

@@ -33,4 +33,9 @@ static inline void tash_array_set_unchecked(void *array, int64_t index, int64_t 
     a->data[index] = value;
 }
 
+static inline int64_t tash_array_len_fast(void *array) {
+    TashArray *a = (TashArray *)array;
+    return a != NULL ? a->len : 0;
+}
+
 #endif

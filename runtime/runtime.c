@@ -427,7 +427,7 @@ void *tash_array_new(void) {
     return a;
 }
 
-void *tash_array_with_len(int64_t length, int64_t value) {
+static void *tash_array_alloc_filled(int64_t length, int64_t value, int atomic) {
     if (length < 0) {
         tash_panic(tash_str_new("Array.new length must be non-negative", 37));
     }
@@ -441,17 +441,26 @@ void *tash_array_with_len(int64_t length, int64_t value) {
         a->data = NULL;
         return a;
     }
-    a->data = (int64_t *)GC_MALLOC((size_t)length * sizeof(int64_t));
+    size_t bytes = (size_t)length * sizeof(int64_t);
+    a->data = (int64_t *)(atomic ? GC_MALLOC_ATOMIC(bytes) : GC_MALLOC(bytes));
     if (a->data == NULL) {
         fputs("tash: out of memory\n", stderr);
         abort();
     }
     if (value == 0) {
-        memset(a->data, 0, (size_t)length * sizeof(int64_t));
+        memset(a->data, 0, bytes);
     } else {
         for (int64_t i = 0; i < length; i++) a->data[i] = value;
     }
     return a;
+}
+
+void *tash_array_with_len(int64_t length, int64_t value) {
+    return tash_array_alloc_filled(length, value, 0);
+}
+
+void *tash_array_with_len_atomic(int64_t length, int64_t value) {
+    return tash_array_alloc_filled(length, value, 1);
 }
 
 void tash_array_push(void *array, int64_t value) {
@@ -515,6 +524,11 @@ void tash_array_set_unchecked(void *array, int64_t index, int64_t value) {
 }
 
 int64_t tash_array_len(void *array) {
+    TashArray *a = (TashArray *)array;
+    return a != NULL ? a->len : 0;
+}
+
+int64_t tash_array_len_fast(void *array) {
     TashArray *a = (TashArray *)array;
     return a != NULL ? a->len : 0;
 }
