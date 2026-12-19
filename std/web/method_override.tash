@@ -1,0 +1,27 @@
+require "std/web/context"
+
+# Resolves `_method` form overrides for REST-style HTML forms.
+module Std::Web::MethodOverride
+
+  # Returns the effective method for `ctx` (POST `_method=patch|put|delete`).
+  def self.resolve(ctx : Std::Web::Context) : String
+    return ctx.method unless ctx.method == "POST"
+
+    m = ctx.form_param("_method").strip.downcase
+    return "PATCH" if m == "patch"
+
+    return "PUT" if m == "put"
+
+    return "DELETE" if m == "delete"
+
+    ctx.method
+  end
+
+  # Applies the form method override to `ctx` when applicable.
+  def self.apply(ctx : Std::Web::Context)
+    return unless ctx.method == "POST"
+
+    m = Std::Web::MethodOverride.resolve(ctx)
+    ctx.set_effective_method(m) if m != ctx.method
+  end
+end

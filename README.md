@@ -108,13 +108,20 @@ It also includes runtime-backed modules for real programs:
   `HTTP::Server.new do |context| ... end` handler API. Includes `Std::Http::Headers`
   (parse/get/set/add/remove/serialize), `Std::Http::Cookie` (`parse`, `build`,
   `expire`, value encoding), `Std::Http::CookieOptions`, `Std::Http::CookieJar`,
-  `Std::Http::Status`, and `Std::Http::Mime`.
+  `Std::Http::Status`, `Std::Http::Mime`, `Std::Http::Upload`,
+  `Std::Http::Form` (url-encoded form parsing: `get`, `has?`, `all`, `on?`,
+  `int_value`, `value`, `has_value?`, `all_values`), and
+  `Std::Http::Multipart` (`boundary`, `field`, `file`, `fields`, `values`,
+  `has_field?`, `has_file?`).
 - `Std::Web` — Kemal/router.cr-style web framework on top of `Std::Http`: route table
   (`:param` and `*wildcard` matching, specificity, 405 `Allow`), scoped routers,
   middleware pipeline (`Std::Web::Middleware`), before/after/pre-routing hooks,
   request context (params/query/form/cookies/attributes, response headers, cookies with
   path/domain/max-age/secure/SameSite options, redirects, halts), static files, custom
   404/500 handlers, and `Application#run(port)`.
+  Automatic `_method` form override (`Std::Web::MethodOverride`, POST
+  `_method=patch|put|delete`), normalized paths and `path_under?` checks, and
+  `form_param` support for multipart bodies.
   MVC bases: `Std::Web::Controller` (action request/response helpers),
   `Std::Web::View` (HTML escaping/attribute helpers) and `Std::Web::Model` (SQLite
   table gateway with query/scalar/find/count/insert/update/delete helpers)

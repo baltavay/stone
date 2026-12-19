@@ -1,5 +1,6 @@
 require "std/http"
 require "std/web/context"
+require "std/web/method_override"
 require "std/web/middleware"
 require "std/web/callback_middleware"
 require "std/web/pipeline"
@@ -130,6 +131,7 @@ module Std::Web::Application
 
     ctx = Std::Web::Context.new(http)
     begin
+      Std::Web::MethodOverride.apply(ctx)
       dispatch(ctx)
     rescue => e
       @error_handler.call(ctx, e)

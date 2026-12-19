@@ -78,7 +78,7 @@ module Std::Web::Context
     @response = @http.response
     @method = Std::Web::Params.normalize_method(@request.method)
     @effective_method = @method
-    @path = Std::Url.decode(@request.path)
+    @path = Std::Web::Params.normalize_path(Std::Url.decode(@request.path))
     @query = @request.query
     @body = @request.body
     @content_type = @request.content_type
@@ -94,7 +94,11 @@ module Std::Web::Context
     @query_params = Std::Web::Params.parse_query(@query) if @query.length > 0
     if @body.length > 0 && @content_type.length > 0
       ct = @content_type.downcase
-      @form_params = Std::Web::Params.parse_query(@body) if ct.starts_with("application/x-www-form-urlencoded")
+      if ct.starts_with("application/x-www-form-urlencoded")
+        @form_params = Std::Web::Params.parse_query(@body)
+      elsif ct.starts_with("multipart/form-data")
+        @form_params = Std::Http::Multipart.fields(@body, @content_type)
+      end
     end
     @cookies = Std::Web::Params.parse_cookies(@request.cookies) if @request.cookies.length > 0
     @attributes = Std::Web::Params.empty_hash
@@ -107,6 +111,16 @@ module Std::Web::Context
   # Overrides the effective method (used for `_method` form overrides).
   def set_effective_method(m : String)
     @effective_method = Std::Web::Params.normalize_method(m)
+  end
+
+  # Returns true when the decoded path equals or lives under `prefix`.
+  def path_under?(prefix : String) : Bool
+    Std::Web::Params.path_under?(@path, prefix)
+  end
+
+  # Returns true for requests that can mutate server state.
+  def mutating? : Bool
+    @method != "GET" && @method != "HEAD" && @method != "OPTIONS"
   end
 
   # Returns a path parameter or an empty string.

@@ -1,0 +1,130 @@
+require "std/url"
+require "std/http/multipart"
+
+# URL-encoded form parsing helpers.
+module Std::Http::Form
+
+  # Decodes one form component, treating `+` as a space.
+  def self.decode_component(s : String) : String
+    out = ""
+    rest = s
+    guard = 0
+    idx = rest.index_of("+")
+    while idx >= 0 && guard < 2000
+      out = out + rest.substring(0, idx) + "%20"
+      rest = rest.substring(idx + 1, rest.length - idx - 1)
+      idx = rest.index_of("+")
+      guard = guard + 1
+    end
+    Std::Url.decode(out + rest)
+  end
+
+  # Parses an `application/x-www-form-urlencoded` body (last value wins).
+  def self.parse(body : String) : Hash(String, String)
+    out : Hash(String, String) = {}
+    rest = body
+    guard = 0
+    while rest != "" && guard < 4000
+      amp = rest.index_of("&")
+      seg = rest
+      seg = rest.substring(0, amp) if amp >= 0
+      if seg != ""
+        eq = seg.index_of("=")
+        if eq >= 0
+          k = Std::Http::Form.decode_component(seg.substring(0, eq))
+          v = Std::Http::Form.decode_component(seg.substring(eq + 1, seg.length - eq - 1))
+          out[k] = v if k != ""
+        else
+          k = Std::Http::Form.decode_component(seg)
+          out[k] = "" if k != ""
+        end
+      end
+      break if amp < 0
+
+      rest = rest.substring(amp + 1, rest.length - amp - 1)
+      guard = guard + 1
+    end
+    out
+  end
+
+  # Returns the last decoded value for `name`, or an empty string.
+  def self.get(body : String, name : String) : String
+    parsed = Std::Http::Form.parse(body)
+    return parsed[name] if parsed.has?(name)
+
+    ""
+  end
+
+  # Returns true when a field named `name` is present.
+  def self.has?(body : String, name : String) : Bool
+    Std::Http::Form.parse(body).has?(name)
+  end
+
+  # Returns all values for `name` in submission order.
+  def self.all(body : String, name : String) : Array(String)
+    out : Array(String) = []
+    rest = body
+    guard = 0
+    while rest != "" && guard < 4000
+      amp = rest.index_of("&")
+      seg = rest
+      seg = rest.substring(0, amp) if amp >= 0
+      if seg != ""
+        eq = seg.index_of("=")
+        k = seg
+        v = ""
+        if eq >= 0
+          k = seg.substring(0, eq)
+          v = seg.substring(eq + 1, seg.length - eq - 1)
+        end
+        out.push(Std::Http::Form.decode_component(v)) if Std::Http::Form.decode_component(k) == name
+      end
+      break if amp < 0
+
+      rest = rest.substring(amp + 1, rest.length - amp - 1)
+      guard = guard + 1
+    end
+    out
+  end
+
+  # Returns true for checkbox-like values (`on`, `1`, `true`).
+  def self.on?(body : String, name : String) : Bool
+    v = Std::Http::Form.get(body, name)
+    v == "on" || v == "1" || v == "true"
+  end
+
+  # Parses an integer field, returning `fallback` when absent or empty.
+  def self.int_value(body : String, name : String, fallback : Int) : Int
+    raw = Std::Http::Form.get(body, name).strip
+    return fallback if raw == ""
+
+    raw.to_i
+  end
+
+  # Returns a form value for either url-encoded or multipart bodies.
+  def self.value(body : String, ctype : String, name : String) : String
+    if ctype.downcase.starts_with("multipart/form-data")
+      Std::Http::Multipart.field(body, ctype, name)
+    else
+      Std::Http::Form.get(body, name)
+    end
+  end
+
+  # Returns true when a field exists in either body format.
+  def self.has_value?(body : String, ctype : String, name : String) : Bool
+    if ctype.downcase.starts_with("multipart/form-data")
+      Std::Http::Multipart.has_field?(body, ctype, name)
+    else
+      Std::Http::Form.has?(body, name)
+    end
+  end
+
+  # Returns every value for `name` from either body format.
+  def self.all_values(body : String, ctype : String, name : String) : Array(String)
+    if ctype.downcase.starts_with("multipart/form-data")
+      Std::Http::Multipart.values(body, ctype, name)
+    else
+      Std::Http::Form.all(body, name)
+    end
+  end
+end

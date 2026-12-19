@@ -1,5 +1,6 @@
 require "std/url"
 require "std/http/cookie"
+require "std/http/form"
 
 # Request, path, query-string, and cookie parsing helpers for `Std::Web`.
 module Std::Web::Params
@@ -12,17 +13,7 @@ module Std::Web::Params
 
   # Decodes one query/form component, treating `+` as a space.
   def self.decode_component(s : String) : String
-    out = ""
-    rest = s
-    guard = 0
-    idx = rest.index_of("+")
-    while idx >= 0 && guard < 1000
-      out = out + rest.substring(0, idx) + "%20"
-      rest = rest.substring(idx + 1, rest.length - idx - 1)
-      idx = rest.index_of("+")
-      guard = guard + 1
-    end
-    Std::Url.decode(out + rest)
+    Std::Http::Form.decode_component(s)
   end
 
   # Parses `sep`-delimited `key=value` pairs into a decoded hash.
@@ -134,6 +125,31 @@ module Std::Web::Params
     return "CONNECT" if d == "connect"
 
     m
+  end
+
+  # Canonicalizes a URL path by trimming leading/trailing slashes.
+  def self.normalize_path(path : String) : String
+    s = path.strip
+    return "/" if s == ""
+
+    while s.starts_with("/")
+      s = s.substring(1, s.length - 1)
+    end
+    while s.ends_with("/") && s.length > 0
+      s = s.substring(0, s.length - 1)
+    end
+    return "/" if s == ""
+
+    "/" + s
+  end
+
+  # Returns true when `path` equals `prefix` or is nested beneath it.
+  def self.path_under?(path : String, prefix : String) : Bool
+    p = Std::Web::Params.normalize_path(path)
+    pre = Std::Web::Params.normalize_path(prefix)
+    return true if pre == "/"
+
+    p == pre || p.starts_with(pre + "/")
   end
 
   # Joins a scope prefix and route path without duplicate slashes.

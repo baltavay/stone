@@ -287,6 +287,7 @@ directory. It is organized by nested module domain:
   `Std::Env`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Session`, `Std::Url`
 - `std/http/` — `Std::Http::Headers`, `Std::Http::Cookie`, `Std::Http::CookieOptions`,
   `Std::Http::CookieJar`, `Std::Http::Status`, `Std::Http::Mime`,
+  `Std::Http::Upload`, `Std::Http::Form`, `Std::Http::Multipart`,
   `Std::Http::Request`, `Std::Http::Response`, `Std::Http::Context`,
   `Std::Http::Server` (split into one file per nested module; `std/http.tash` is the manifest)
 - `std/web/` — `Std::Web::*` MVC/router/middleware modules (`std/web.tash` manifest)
@@ -319,7 +320,7 @@ Available modules:
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`, `raw_headers`, `headers`, `header`, `header_values`, `has_header?`, `cookie`, `cookie_jar`) and `response` (`status`, `content_type`, `body`, `headers`, `print`, `header`, `set_header`, `add_header`, `remove_header`, `headers_obj`); `Headers` (`parse`, `get`, `all`, `has?`, `set`, `add`, `remove`, `clear`, `length`, `to_s`), `Cookie` (`parse`, `build`, `expire`, `encode_value`, `decode_value`), `CookieOptions` (`render`), `CookieJar` (`get`, `set`, `delete`, `has?`, `names`), `Status` classes/reasons, `Mime.for_path` |
-| `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; `Context` params/query/form/cookies/attributes + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
+| `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; automatic `_method` overrides via `MethodOverride`; `Context` params/query/form/cookies/attributes + `path_under?`/`mutating?` + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
 Built-in `String` methods are available on any string value:
 `length`/`size`, `byte_at(i)`, `substring(start, len)`, `contains(s)`, `starts_with(s)`,
@@ -465,13 +466,21 @@ app.run(3004)
   of its middleware stack. `use(middleware)`, `before(handler)` and `after(handler)` compose a
   `Std::Web::Middleware` pipeline; middleware may call `nxt.call()` or short-circuit.
 - `Application` owns the root router, global middleware, `before_routing` hooks (run before
-  matching for auth/method override/locale), `static(root)`, custom `not_found`/`error`
+  matching for auth/locale), `static(root)`, custom `not_found`/`error`
   handlers, and `run(port)`. `Context` provides `path_param`/`query_param`/`form_param`/`param`,
   `cookie`/`has_cookie?`/`cookie_jar`, `request_header`/`request_headers`/`request_header_values`,
   `get_header`/`set_header`/`add_header`/`remove_header`/`response_headers`,
   `attr`/`set_attr`, `set_effective_method`, `text`/`html`/`json_string`/`json_value`,
   `redirect`, `set_cookie`/`set_cookie_options`/`clear_cookie`, `header`, `halt`/`stop`, and
   route metadata.
+
+  Paths are decoded and normalized (`Std::Web::Params.normalize_path`), so
+  `ctx.path_under?("/admin")` works with trailing slashes; `ctx.mutating?` identifies
+  non-GET/HEAD/OPTIONS requests. `Std::Web::MethodOverride.apply` runs automatically
+  before dispatch and turns POST `_method=patch|put|delete` (url-encoded or multipart)
+  into the effective route method. `Std::Http::Form` and `Std::Http::Multipart`
+  provide generic form and upload parsing (`get`, `all`, `on?`, `int_value`, `value`,
+  `has_value?`, `all_values`; `field`, `file`, `fields`, `values`, `Upload`).
 - Application dispatch state reaches the HTTP handler through a runtime pointer
   (`Std::Web.set_application`/`Std::Web.application` internals) because
   `Std::Http::Server.new` blocks cannot capture locals. The route table is read-only after setup

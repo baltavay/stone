@@ -1,0 +1,248 @@
+require "std/http/headers"
+require "std/http/upload"
+
+# Multipart/form-data parsing helpers.
+module Std::Http::Multipart
+
+  # Extracts the boundary token from a `multipart/form-data` content type.
+  def self.boundary(ctype : String) : String
+    lower = ctype.downcase
+    idx = lower.index_of("boundary=")
+    return "" if idx < 0
+
+    rest = ctype.substring(idx + 9, ctype.length - idx - 9)
+    semi = rest.index_of(";")
+    rest = rest.substring(0, semi) if semi >= 0
+    b = rest.strip
+    b = b.substring(1, b.length - 2) if b.length >= 2 && b.starts_with("\"") && b.ends_with("\"")
+    b
+  end
+
+  # Returns the byte offset of `needle` at or after `start`, or -1.
+  def self.find_from(s : String, needle : String, start : Int) : Int
+    return -1 if start < 0 || start >= s.length
+
+    idx = s.substring(start, s.length - start).index_of(needle)
+    if idx < 0
+      -1
+    else
+      start + idx
+    end
+  end
+
+  # Returns true when a header parameter such as `name` or `filename` exists.
+  def self.attribute_present(hdrs : String, attr : String) : Bool
+    lower = hdrs.downcase
+    key = attr.downcase + "="
+    pos = lower.index_of(key)
+    while pos >= 0
+      ok = pos == 0
+      unless ok
+        prev = lower.byte_at(pos - 1)
+        ok = prev == 59 || prev == 32 || prev == 9 || prev == 13 || prev == 10
+      end
+      return true if ok
+
+      pos = Std::Http::Multipart.find_from(lower, key, pos + 1)
+    end
+    false
+  end
+
+  # Returns a quoted or bare header parameter value.
+  def self.header_param(hdrs : String, attr : String) : String
+    lower = hdrs.downcase
+    key = attr.downcase + "="
+    pos = lower.index_of(key)
+    while pos >= 0
+      ok = pos == 0
+      unless ok
+        prev = lower.byte_at(pos - 1)
+        ok = prev == 59 || prev == 32 || prev == 9 || prev == 13 || prev == 10
+      end
+      if ok
+        start = pos + key.length
+        rest = hdrs.substring(start, hdrs.length - start).strip
+        return "" if rest == ""
+
+        if rest.starts_with("\"")
+          tail = rest.substring(1, rest.length - 1)
+          q = tail.index_of("\"")
+          return tail.substring(0, q) if q >= 0
+
+          return tail
+        end
+        semi = rest.index_of(";")
+        rest = rest.substring(0, semi) if semi >= 0
+        cr = rest.index_of("\r")
+        rest = rest.substring(0, cr) if cr >= 0
+        nl = rest.index_of("\n")
+        rest = rest.substring(0, nl) if nl >= 0
+        return rest.strip
+      end
+      pos = Std::Http::Multipart.find_from(lower, key, pos + 1)
+    end
+    ""
+  end
+
+  # Returns a filesystem-safe basename for a client-supplied filename.
+  def self.basename(filename : String) : String
+    out = filename
+    slash = out.index_of("/")
+    while slash >= 0
+      out = out.substring(slash + 1, out.length - slash - 1)
+      slash = out.index_of("/")
+    end
+    back = out.index_of("\\")
+    while back >= 0
+      out = out.substring(back + 1, out.length - back - 1)
+      back = out.index_of("\\")
+    end
+    out
+  end
+
+  # Splits the part at `pstart` into headers and payload end.
+  def self.find_header_end(part : String) : Int
+    k = 0
+    while k + 3 < part.length
+      if part.byte_at(k) == 13 && part.byte_at(k + 1) == 10 && part.byte_at(k + 2) == 13 && part.byte_at(k + 3) == 10
+        return k
+      end
+      k = k + 1
+    end
+    -1
+  end
+
+  # Finds a multipart part by field name.
+  def self.find_part(body : String, ctype : String, field : String,
+    want_file : Bool) : Std::Http::Upload
+    boundary = Std::Http::Multipart.boundary(ctype)
+    return Std::Http::Upload.new if boundary == ""
+
+    delim = "--" + boundary
+    pos = body.index_of(delim)
+    guard = 0
+    while pos >= 0 && guard < 200
+      pstart = pos + delim.length
+      is_end = pstart + 1 < body.length && body.byte_at(pstart) == 45 && body.byte_at(pstart + 1) == 45
+      return Std::Http::Upload.new if is_end
+
+      pstart = pstart + 2 if pstart + 1 < body.length && body.byte_at(pstart) == 13 && body.byte_at(pstart + 1) == 10
+      nextp = Std::Http::Multipart.find_from(body, delim, pstart)
+      return Std::Http::Upload.new if nextp < 0
+
+      dend = nextp
+      dend = dend - 2 if dend >= 2 && body.byte_at(dend - 2) == 13 && body.byte_at(dend - 1) == 10
+      part = body.substring(pstart, dend - pstart)
+      sep = Std::Http::Multipart.find_header_end(part)
+      if sep >= 0
+        hdrs = part.substring(0, sep)
+        name = Std::Http::Multipart.header_param(hdrs, "name")
+        if name == field
+          has_file = Std::Http::Multipart.attribute_present(hdrs, "filename")
+          if want_file && has_file
+            fname = Std::Http::Multipart.basename(Std::Http::Multipart.header_param(hdrs, "filename"))
+            pctype = Std::Http::Headers.parse(hdrs).get("content-type")
+            data = part.substring(sep + 4, part.length - sep - 4)
+            return Std::Http::Upload.new(name, fname, pctype, data)
+          end
+          unless want_file || has_file
+            data = part.substring(sep + 4, part.length - sep - 4)
+            return Std::Http::Upload.new(name, "", "", data)
+          end
+        end
+      end
+      pos = nextp
+      guard = guard + 1
+    end
+    Std::Http::Upload.new
+  end
+
+  # Returns a plain text field value, or an empty string.
+  def self.field(body : String, ctype : String, field : String) : String
+    Std::Http::Multipart.find_part(body, ctype, field, false).data
+  end
+
+  # Returns a file upload part, or an empty upload when absent.
+  def self.file(body : String, ctype : String, field : String) : Std::Http::Upload
+    Std::Http::Multipart.find_part(body, ctype, field, true)
+  end
+
+  # Returns true when a plain text field named `field` is present.
+  def self.has_field?(body : String, ctype : String, field : String) : Bool
+    Std::Http::Multipart.find_part(body, ctype, field, false).name == field
+  end
+
+  # Returns true when a file field named `field` is present.
+  def self.has_file?(body : String, ctype : String, field : String) : Bool
+    part = Std::Http::Multipart.find_part(body, ctype, field, true)
+    part.name == field && part.filename != ""
+  end
+
+  # Parses non-file multipart fields into a hash (last value wins).
+  def self.fields(body : String, ctype : String) : Hash(String, String)
+    out : Hash(String, String) = {}
+    boundary = Std::Http::Multipart.boundary(ctype)
+    return out if boundary == ""
+
+    delim = "--" + boundary
+    pos = body.index_of(delim)
+    guard = 0
+    while pos >= 0 && guard < 200
+      pstart = pos + delim.length
+      break if pstart + 1 < body.length && body.byte_at(pstart) == 45 && body.byte_at(pstart + 1) == 45
+
+      pstart = pstart + 2 if pstart + 1 < body.length && body.byte_at(pstart) == 13 && body.byte_at(pstart + 1) == 10
+      nextp = Std::Http::Multipart.find_from(body, delim, pstart)
+      break if nextp < 0
+
+      dend = nextp
+      dend = dend - 2 if dend >= 2 && body.byte_at(dend - 2) == 13 && body.byte_at(dend - 1) == 10
+      part = body.substring(pstart, dend - pstart)
+      sep = Std::Http::Multipart.find_header_end(part)
+      if sep >= 0
+        hdrs = part.substring(0, sep)
+        name = Std::Http::Multipart.header_param(hdrs, "name")
+        if name != "" && !Std::Http::Multipart.attribute_present(hdrs, "filename")
+          data = part.substring(sep + 4, part.length - sep - 4)
+          out[name] = data
+        end
+      end
+      pos = nextp
+      guard = guard + 1
+    end
+    out
+  end
+
+  # Returns all plain text values for a repeated multipart field name.
+  def self.values(body : String, ctype : String, field : String) : Array(String)
+    out : Array(String) = []
+    boundary = Std::Http::Multipart.boundary(ctype)
+    return out if boundary == ""
+
+    delim = "--" + boundary
+    pos = body.index_of(delim)
+    guard = 0
+    while pos >= 0 && guard < 200
+      pstart = pos + delim.length
+      break if pstart + 1 < body.length && body.byte_at(pstart) == 45 && body.byte_at(pstart + 1) == 45
+
+      pstart = pstart + 2 if pstart + 1 < body.length && body.byte_at(pstart) == 13 && body.byte_at(pstart + 1) == 10
+      nextp = Std::Http::Multipart.find_from(body, delim, pstart)
+      break if nextp < 0
+
+      dend = nextp
+      dend = dend - 2 if dend >= 2 && body.byte_at(dend - 2) == 13 && body.byte_at(dend - 1) == 10
+      part = body.substring(pstart, dend - pstart)
+      sep = Std::Http::Multipart.find_header_end(part)
+      if sep >= 0
+        hdrs = part.substring(0, sep)
+        if Std::Http::Multipart.header_param(hdrs, "name") == field && !Std::Http::Multipart.attribute_present(hdrs, "filename")
+          out.push(part.substring(sep + 4, part.length - sep - 4))
+        end
+      end
+      pos = nextp
+      guard = guard + 1
+    end
+    out
+  end
+end

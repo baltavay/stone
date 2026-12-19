@@ -1,0 +1,29 @@
+# Parsed multipart upload part.
+module Std::Http::Upload
+  # Form field name.
+  name : String
+
+  # Client-supplied filename (empty for plain text fields).
+  filename : String
+
+  # Part `Content-Type` header value.
+  content_type : String
+
+  # Part payload bytes.
+  data : String
+
+  # Builds an upload placeholder unless explicit values are given.
+  def initialize(@name : String = "", @filename : String = "",
+    @content_type : String = "", @data : String = "")
+  end
+
+  # Returns true when no part was found.
+  def empty? : Bool
+    @name == "" && @filename == "" && @data.length == 0
+  end
+
+  # Returns the payload byte length.
+  def size : Int
+    @data.length
+  end
+end

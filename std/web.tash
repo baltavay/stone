@@ -23,6 +23,7 @@
 require "std/http"
 require "./web/params"
 require "./web/context"
+require "./web/method_override"
 require "./web/middleware"
 require "./web/callback_middleware"
 require "./web/pipeline"

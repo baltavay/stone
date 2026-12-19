@@ -14,6 +14,7 @@ fail_test() { echo "FAIL: $1"; fail=$((fail + 1)); }
 PORT=$((19000 + ($$ % 1000)))
 mkdir -p "$TMP/public/css"
 printf 'body { color: red; }\n' > "$TMP/public/css/probe.css"
+printf 'hello' > "$TMP/multi.txt"
 sqlite3 "$TMP/mvc.db" "create table widgets (id integer primary key, name text); insert into widgets (name) values ('a'), ('b');"
 
 cat > "$TMP/app.tash" <<TASH
@@ -119,6 +120,24 @@ app.post("/form") do |ctx|
   ctx.text("name=" + ctx.form_param("name"))
 end
 
+app.post("/form/multi") do |ctx|
+  f = Std::Http::Multipart.file(ctx.body, ctx.content_type, "file")
+  tags = Std::Http::Multipart.values(ctx.body, ctx.content_type, "tag")
+  ctx.text("name=" + ctx.form_param("name") + "|tags=#{tags.length}:#{tags[0]}|file=" + f.filename + "|data=" + f.data)
+end
+
+app.delete("/method-form") do |ctx|
+  ctx.text("override " + ctx.effective_method + " " + ctx.method)
+end
+
+app.put("/method-multi") do |ctx|
+  ctx.text("override " + ctx.effective_method + " " + ctx.method)
+end
+
+app.get("/pathnorm/:id") do |ctx|
+  ctx.text("path=" + ctx.path)
+end
+
 app.any("/any") do |ctx|
   ctx.text("any " + ctx.effective_method + " " + ctx.method)
 end
@@ -217,11 +236,15 @@ if [ -x "$TMP/app" ]; then
     if [ "$(get /users/new)" = "new user" ]; then pass_test "route-specificity"; else fail_test "route-specificity"; fi
     if [ "$(get /files/a/b/c)" = "file=a/b/c" ]; then pass_test "wildcard"; else fail_test "wildcard"; fi
     if [ "$(curl -s --max-time 3 -X POST -d 'name=Alice+B' "$B/form")" = "name=Alice B" ]; then pass_test "form-param"; else fail_test "form-param"; fi
+    if [ "$(curl -s --max-time 3 -X POST -F 'name=Multi' -F 'tag=a' -F 'tag=b' -F "file=@$TMP/multi.txt;filename=note.txt" "$B/form/multi")" = "name=Multi|tags=2:a|file=note.txt|data=hello" ]; then pass_test "multipart-form"; else fail_test "multipart-form"; fi
+    if [ "$(curl -s --max-time 3 "$B/pathnorm/9/")" = "path=/pathnorm/9" ]; then pass_test "path-normalization"; else fail_test "path-normalization"; fi
     code=$(curl -s --max-time 3 -o "$TMP/405.body" -D "$TMP/405.hdr" -w '%{http_code}' "$B/form")
     if [ "$code" = "405" ] && [ "$(cat "$TMP/405.body")" = "Method Not Allowed" ] && grep -qi '^Allow: POST' "$TMP/405.hdr"; then pass_test "405-allow"; else fail_test "405-allow ($code)"; fi
     if [ "$(curl -s --max-time 3 -X POST "$B/any")" = "any POST POST" ]; then pass_test "any-method"; else fail_test "any-method"; fi
     if [ "$(curl -s --max-time 3 "$B/users/42?override=patch")" = "patched 42" ]; then pass_test "method-override"; else fail_test "method-override"; fi
     if [ "$(curl -s --max-time 3 -X POST "$B/users/42?override=patch")" = "patched 42" ]; then pass_test "method-override-post"; else fail_test "method-override-post"; fi
+    if [ "$(curl -s --max-time 3 -X POST -d '_method=delete' "$B/method-form")" = "override DELETE POST" ]; then pass_test "method-override-form"; else fail_test "method-override-form"; fi
+    if [ "$(curl -s --max-time 3 -X POST -F '_method=put' "$B/method-multi")" = "override PUT POST" ]; then pass_test "method-override-multipart"; else fail_test "method-override-multipart"; fi
     curl -s --max-time 3 -D "$TMP/redir.hdr" -o /dev/null "$B/redir"
     if grep -q '^HTTP/1.1 303' "$TMP/redir.hdr" && grep -qi '^Location: /' "$TMP/redir.hdr" && grep -qi '^Set-Cookie: sid=abc' "$TMP/redir.hdr"; then pass_test "redirect-cookie"; else fail_test "redirect-cookie"; fi
     if [ "$(get /json)" = '{"ok":true}' ]; then pass_test "json-response"; else fail_test "json-response"; fi
