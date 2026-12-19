@@ -8,7 +8,9 @@ count = 0
 loop do
   count += 1
   continue if count == 2
+
   break if count == 4
+
   puts count
 end
 puts "after loop"
@@ -16,12 +18,14 @@ puts "after loop"
 sum = 0
 for n in 1..5
   continue if n == 3
+
   sum += n
 end
 puts sum
 
 for m in (0...4)
   continue if m == 2
+
   puts m
 end
 
@@ -38,6 +42,7 @@ for a in 1..2
   while b < 2
     b += 1
     continue if a == 1 && b == 2
+
     outer += 1
   end
 end
@@ -45,6 +50,7 @@ puts outer
 
 for n in 1..2
   continue if n == 2
+
   puts n
 end
 puts "last-continue"

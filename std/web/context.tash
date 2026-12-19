@@ -107,26 +107,32 @@ module Std::Web::Context
   # Returns a path parameter or an empty string.
   def path_param(name : String) : String
     return @path_params[name] if @path_params.has?(name)
+
     ""
   end
 
   # Returns a query parameter or an empty string.
   def query_param(name : String) : String
     return @query_params[name] if @query_params.has?(name)
+
     ""
   end
 
   # Returns a form parameter or an empty string.
   def form_param(name : String) : String
     return @form_params[name] if @form_params.has?(name)
+
     ""
   end
 
   # Looks up a parameter in path, query, then form order.
   def param(name : String) : String
     return @path_params[name] if @path_params.has?(name)
+
     return @query_params[name] if @query_params.has?(name)
+
     return @form_params[name] if @form_params.has?(name)
+
     ""
   end
 
@@ -143,12 +149,14 @@ module Std::Web::Context
   # Returns a cookie value or an empty string.
   def cookie(name : String) : String
     return @cookies[name] if @cookies.has?(name)
+
     ""
   end
 
   # Returns a request attribute or an empty string.
   def attr(name : String) : String
     return @attributes[name] if @attributes.has?(name)
+
     ""
   end
 

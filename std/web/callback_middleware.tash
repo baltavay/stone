@@ -21,6 +21,7 @@ module Std::Web::CallbackMiddleware
     if !@after_next
       @callback.call(ctx)
       return if ctx.halted
+
       nxt.call
     else
       nxt.call

@@ -1481,7 +1481,9 @@ statements and no def main”. Diagnostics are published on `didOpen` and `didCh
 Supported capabilities:
 
 - `textDocumentSync` (full change, open/close)
-- `textDocument/publishDiagnostics`
+- `textDocument/publishDiagnostics` (lint diagnostics immediately on change; compiler
+  diagnostics asynchronously after a 300 ms idle debounce and on save, so edits and
+  format-on-save requests never wait for a project typecheck)
 - `textDocument/hover` (keyword/builtin/declaration help, including `abstract`, `forall`,
   `where`, `includes`, `rescue`, `ensure`, `raise`, loop controls, and visibility keywords)
 - `textDocument/definition` (nested/qualified module, def, alias, and local assignments;
@@ -1494,7 +1496,10 @@ Supported capabilities:
 
 It locates the compiler via `TASH_LSP_TASHC` or a `tashc` binary next to itself.
 Lint diagnostics are published with `source: "tash-lint"` and severity warning.
-`textDocument/formatting` is supported (`documentFormattingProvider: true`).
+`textDocument/formatting` is supported (`documentFormattingProvider: true`) and handled
+immediately even while a background compiler check is running. A project entrypoint is
+cached per open document; the compiler runs in a child process and is cancelled/replaced
+when the buffer changes again.
 Compiler-side support for project checks lives in `--check --library` and `--override
 <path> <source>`; the override keeps diagnostics and relative `require` resolution anchored
 to the real path while compiling the unsaved buffer text.
@@ -1515,6 +1520,8 @@ to the real path while compiling the unsaved buffer text.
   before `#`, bare `#comment` gets `# comment`, and CRLF becomes LF.
 - An empty line is inserted before every `module` / `def` (including visibility and
   `abstract def`) declaration block, with attached leading doc comments kept together.
+- An empty line is inserted after a guard clause (`return`, `raise`, `panic`, `break`,
+  `continue`, `next`, `redo`) when another statement follows at the same indentation.
 - Consecutive blank lines collapse to one; leading/trailing blank lines are dropped; the file
   ends with one newline.
 - String literals (including interpolation/multiline strings) and comment contents are
@@ -1533,6 +1540,9 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   `EndOfLine` (CRLF), `EmptyLines` (consecutive blank lines), `TrailingEmptyLines`,
   `EmptyLineBetweenDefs` (methods and modules must be separated by an empty line; the
   formatter inserts one automatically, after leading doc comments too),
+  `EmptyLineAfterGuardClause` (an early `return`/`raise`/`panic`/`break`/`continue`/
+  `next`/`redo` must be followed by an empty line before code at the same indentation;
+  the formatter inserts it automatically),
   `LineLength` (>120 Unicode chars on lines without string literals; Tash has no
   heredocs, so HTML/SQL string lines are ignored), `EndOfFileNewline`, `LeadingCommentSpace`,
   `SpaceBeforeComment`, `EmptyComment`, `ExtraSpacing`, `SpaceAroundOperators`,
@@ -1551,7 +1561,9 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   (snake_case on `name = ...`).
 - **Lint:** `LiteralAsCondition`, `BinaryOperatorWithIdenticalOperands`,
   `SelfAssignment` (exact `x = x`, not `i = i + 1`), `Void` (bare local/literal expressions
-  in non-final position).
+  in non-final position), `ConsecutiveDuplicateLines` (one warning per run of identical
+  consecutive code lines; ignores comments, structural closers/branches, `yield`, and
+  HTML-builder lines containing `"<...`).
 
 Neovim config enables formatting on save for `*.tash` when the `tash` LSP client is
 attached; the LSP advertises `documentFormattingProvider` and returns a full-document

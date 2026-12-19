@@ -68,9 +68,11 @@ module Std::Web::Route
   # 0 method mismatch.
   def method_rank(m : String) : Int
     return 1 if @any_method
+
     i = 0
     while i < @methods.length
       return 2 if @methods[i] == m
+
       i = i + 1
     end
     0
@@ -101,10 +103,12 @@ module Std::Web::Route
         return true
       end
       return false if i >= segs.length
+
       v = segs[i]
       if p.starts_with(":")
         name = p.substring(1, p.length - 1)
         return false if v == ""
+
         params[name] = v
       elsif p != v
         return false

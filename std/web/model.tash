@@ -23,6 +23,7 @@ module Std::Web::Model
   def query(sql : String) : Int
     r = Std::Sqlite.query(@db, sql)
     panic("sqlite: " + r.error) unless r.ok?
+
     r.value
   end
 
@@ -36,7 +37,9 @@ module Std::Web::Model
   def scalar(sql : String) : String
     r = query(sql)
     return "" if Std::Sqlite.rows(r) <= 0
+
     return "" if Std::Sqlite.is_null(r, 0, 0)
+
     Std::Sqlite.get(r, 0, 0)
   end
 
@@ -44,6 +47,7 @@ module Std::Web::Model
   def scalar_int(sql : String) : Int
     r = query(sql)
     return 0 if Std::Sqlite.rows(r) <= 0
+
     Std::Sqlite.get_int(r, 0, 0)
   end
 

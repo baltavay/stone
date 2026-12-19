@@ -540,6 +540,80 @@ static bool word_equals(const char *s, size_t len, const char *w) {
     return strlen(w) == len && strncmp(s, w, len) == 0;
 }
 
+/* Returns the first word span after leading indentation (start and byte length). */
+static bool line_first_word(const char *s, size_t len, size_t *out_start, size_t *out_len) {
+    size_t i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t')) i++;
+    if (i >= len || s[i] == '#') return false;
+    size_t start = i;
+    while (i < len && (isalnum((unsigned char)s[i]) || s[i] == '_' || s[i] == '?' || s[i] == '!')) i++;
+    if (i == start) return false;
+    *out_start = start;
+    *out_len = i - start;
+    return true;
+}
+
+/* Early return/raise/loop-control statement that ends a path through a block. */
+static bool line_is_guard_clause(const char *s, size_t len) {
+    size_t start = 0, wl = 0;
+    if (!line_first_word(s, len, &start, &wl)) return false;
+    static const char *const guards[] = {
+        "return", "raise", "panic", "break", "continue", "next", "redo", NULL
+    };
+    for (int i = 0; guards[i]; i++) {
+        if (word_equals(s + start, wl, guards[i])) return true;
+    }
+    return false;
+}
+
+/* Closing/branch keywords that legitimately follow a guard clause without a blank line. */
+static bool line_closes_or_branches(const char *s, size_t len) {
+    size_t start = 0, wl = 0;
+    if (!line_first_word(s, len, &start, &wl)) return false;
+    static const char *const closers[] = {
+        "end", "else", "elsif", "when", "rescue", "ensure", NULL
+    };
+    for (int i = 0; closers[i]; i++) {
+        if (word_equals(s + start, wl, closers[i])) return true;
+    }
+    return false;
+}
+
+/* Lines that may repeat consecutively for structural reasons. */
+static bool line_is_repeat_safe(const char *s, size_t len) {
+    size_t a = 0, b = len;
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r')) b--;
+    if (a >= b || s[a] == '#') return true;
+    size_t fw_start = 0, fw_len = 0;
+    if (line_first_word(s, len, &fw_start, &fw_len) &&
+        word_equals(s + fw_start, fw_len, "yield")) {
+        return true;
+    }
+    if (strstr(s, "\"<") != NULL) return true;
+    if (line_closes_or_branches(s, len)) return true;
+    bool punctuation_only = true;
+    for (size_t i = a; i < b; i++) {
+        char c = s[i];
+        if (c != ']' && c != '}' && c != ')' && c != ',' && c != ';') {
+            punctuation_only = false;
+            break;
+        }
+    }
+    return punctuation_only;
+}
+
+/* Returns true when a guard clause at lines[i] must be followed by a blank line
+ * before lines[i + 1]. */
+static bool line_needs_blank_after(const char *s, size_t len,
+                                   const char *next, size_t next_len) {
+    if (!line_is_guard_clause(s, len)) return false;
+    if (line_is_blank(next, next_len)) return false;
+    if (line_indent_width(s, len) != line_indent_width(next, next_len)) return false;
+    if (line_closes_or_branches(next, next_len)) return false;
+    return true;
+}
+
 /* A declaration block starts with module / def / abstract def / visibility def. */
 static bool line_is_declaration(const char *s, size_t len) {
     size_t i = 0;
@@ -600,7 +674,7 @@ static void free_source_lines(char **lines, int n) {
     free(lines);
 }
 
-static char *apply_decl_blank_lines(const char *text) {
+static char *apply_blank_lines(const char *text) {
     size_t *lens = NULL;
     int n = 0;
     char **lines = split_source_lines(text, &lens, &n);
@@ -608,14 +682,18 @@ static char *apply_decl_blank_lines(const char *text) {
     bool *insert = calloc((size_t)n, sizeof(bool));
     if (!insert) { fputs("tash_format: out of memory\n", stderr); exit(1); }
     for (int i = 0; i < n; i++) {
-        if (!line_is_declaration(lines[i], lens[i])) continue;
-        size_t indent = line_indent_width(lines[i], lens[i]);
-        int j = i;
-        while (j > 0 && line_is_comment_only(lines[j - 1], lens[j - 1]) &&
-               line_indent_width(lines[j - 1], lens[j - 1]) == indent) {
-            j--;
+        if (line_is_declaration(lines[i], lens[i])) {
+            size_t indent = line_indent_width(lines[i], lens[i]);
+            int j = i;
+            while (j > 0 && line_is_comment_only(lines[j - 1], lens[j - 1]) &&
+                   line_indent_width(lines[j - 1], lens[j - 1]) == indent) {
+                j--;
+            }
+            if (j > 0 && !line_is_blank(lines[j - 1], lens[j - 1])) insert[j] = true;
         }
-        if (j > 0 && !line_is_blank(lines[j - 1], lens[j - 1])) insert[j] = true;
+        if (i + 1 < n && line_needs_blank_after(lines[i], lens[i], lines[i + 1], lens[i + 1])) {
+            insert[i + 1] = true;
+        }
     }
     SB out;
     memset(&out, 0, sizeof(out));
@@ -673,7 +751,7 @@ char *tash_format_source(const char *source) {
     free(line);
     toks_free(&tl);
     char *base = sb_take(&out);
-    char *result = apply_decl_blank_lines(base);
+    char *result = apply_blank_lines(base);
     free(base);
     return result;
 }
@@ -960,22 +1038,54 @@ static bool linter_in_type_method_at(const TokList *tl, int idx) {
     return true;
 }
 
-static void lint_declaration_blank_lines(DiagVec *v, const char *source) {
+static size_t line_rtrim_len(const char *s, size_t len) {
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r')) len--;
+    return len;
+}
+
+static void lint_source_lines(DiagVec *v, const char *source) {
     size_t *lens = NULL;
     int n = 0;
     char **lines = split_source_lines(source, &lens, &n);
     if (n == 0 || !lines) return;
     for (int i = 0; i < n; i++) {
-        if (!line_is_declaration(lines[i], lens[i])) continue;
-        size_t indent = line_indent_width(lines[i], lens[i]);
-        int j = i;
-        while (j > 0 && line_is_comment_only(lines[j - 1], lens[j - 1]) &&
-               line_indent_width(lines[j - 1], lens[j - 1]) == indent) {
-            j--;
+        if (line_is_declaration(lines[i], lens[i])) {
+            size_t indent = line_indent_width(lines[i], lens[i]);
+            int j = i;
+            while (j > 0 && line_is_comment_only(lines[j - 1], lens[j - 1]) &&
+                   line_indent_width(lines[j - 1], lens[j - 1]) == indent) {
+                j--;
+            }
+            if (j > 0 && !line_is_blank(lines[j - 1], lens[j - 1])) {
+                diag_push(v, i, (int)indent, 1, "Layout/EmptyLineBetweenDefs",
+                          "add an empty line between methods or modules");
+            }
         }
-        if (j > 0 && !line_is_blank(lines[j - 1], lens[j - 1])) {
-            diag_push(v, i, (int)indent, 1, "Layout/EmptyLineBetweenDefs",
-                      "add an empty line between methods or modules");
+        if (i > 0 && !line_is_repeat_safe(lines[i], lens[i]) &&
+            !line_is_repeat_safe(lines[i - 1], lens[i - 1])) {
+            size_t cur_len = line_rtrim_len(lines[i], lens[i]);
+            size_t prev_len = line_rtrim_len(lines[i - 1], lens[i - 1]);
+            if (cur_len > 0 && cur_len == prev_len &&
+                memcmp(lines[i], lines[i - 1], cur_len) == 0) {
+                bool already_reported = false;
+                if (i >= 2 && !line_is_repeat_safe(lines[i - 2], lens[i - 2])) {
+                    size_t prev2_len = line_rtrim_len(lines[i - 2], lens[i - 2]);
+                    already_reported = prev2_len == prev_len &&
+                        memcmp(lines[i - 2], lines[i - 1], prev2_len) == 0;
+                }
+                if (!already_reported) {
+                    size_t indent = line_indent_width(lines[i], lens[i]);
+                    diag_push(v, i, (int)indent, (int)(cur_len - indent),
+                              "Lint/ConsecutiveDuplicateLines",
+                              "duplicate consecutive line");
+                }
+            }
+        }
+        if (i + 1 < n &&
+            line_needs_blank_after(lines[i], lens[i], lines[i + 1], lens[i + 1])) {
+            size_t indent = line_indent_width(lines[i], lens[i]);
+            diag_push(v, i, (int)indent, 1, "Layout/EmptyLineAfterGuardClause",
+                      "add an empty line after a guard clause");
         }
     }
     free_source_lines(lines, n);
@@ -1080,7 +1190,7 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
                   "missing newline at end of file");
     }
 
-    lint_declaration_blank_lines(&v, source);
+    lint_source_lines(&v, source);
     TokList tl = tokenize(source);
     const Tok *prev = NULL;
     bool pipe_open = false;

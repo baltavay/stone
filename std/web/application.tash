@@ -127,6 +127,7 @@ module Std::Web::Application
   # Handles one raw HTTP request from the underlying server.
   def handle(http : Std::Http::Context)
     return if Std::Http.serve_static(http, @static_root, http.request.path) if @static_root != ""
+
     ctx = Std::Web::Context.new(http)
     begin
       dispatch(ctx)
@@ -141,10 +142,12 @@ module Std::Web::Application
     i = 0
     while i < @before_routing_hooks.length
       return if ctx.halted
+
       @before_routing_hooks[i].call(ctx)
       i = i + 1
     end
     return if ctx.halted
+
     idx = @router.resolve(ctx)
     if idx < 0
       if ctx.path_matched

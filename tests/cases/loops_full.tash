@@ -3,6 +3,7 @@ begin
   i += 1
   puts "dw#{i}"
   next if i == 1
+
   puts "after#{i}"
 end while i < 3
 
@@ -16,12 +17,14 @@ k = 0
 begin
   k += 1
   next if k == 2
+
   puts "k#{k}"
 end while k < 3
 
 sum = 0
 1.upto(4) do |n|
   next if n == 2
+
   sum += n
 end
 puts sum
@@ -46,6 +49,7 @@ puts "done"
 
 3.times do |n|
   next if n == 1
+
   puts "t#{n}"
 end
 

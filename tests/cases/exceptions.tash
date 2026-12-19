@@ -1,5 +1,6 @@
 def risky(n : Int) : Int
   raise "negative" if n < 0
+
   n * 2
 end
 

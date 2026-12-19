@@ -1,6 +1,7 @@
 total = 0
 3.times do |i|
   continue if i == 1
+
   total += i
 end
 puts total
@@ -17,6 +18,7 @@ puts total
 
 5.times do |i|
   break if i == 2
+
   puts "b#{i}"
 end
 

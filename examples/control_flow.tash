@@ -24,7 +24,9 @@ def count_to_five : Int
   while i < 10
     i += 1
     continue if i == 3
+
     break if i > 5
+
     total += i
   end
   total

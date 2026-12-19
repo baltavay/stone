@@ -45,6 +45,7 @@ module Std::Web::Params
         end
       end
       break if idx < 0
+
       step = idx + sep.length
       rest = rest.substring(step, rest.length - step)
       guard = guard + 1
@@ -78,6 +79,7 @@ module Std::Web::Params
         end
       end
       break if idx < 0
+
       step = idx + 1
       rest = rest.substring(step, rest.length - step)
       guard = guard + 1
@@ -102,6 +104,7 @@ module Std::Web::Params
       seg = rest.substring(0, slash) if slash >= 0
       segs.push(Std::Url.decode(seg)) if seg != ""
       break if slash < 0
+
       step = slash + 1
       rest = rest.substring(step, rest.length - step)
       guard = guard + 1
@@ -134,14 +137,23 @@ module Std::Web::Params
   def self.normalize_method(m : String) : String
     d = m.downcase
     return "GET" if d == "get"
+
     return "HEAD" if d == "head"
+
     return "POST" if d == "post"
+
     return "PUT" if d == "put"
+
     return "PATCH" if d == "patch"
+
     return "DELETE" if d == "delete"
+
     return "OPTIONS" if d == "options"
+
     return "TRACE" if d == "trace"
+
     return "CONNECT" if d == "connect"
+
     m
   end
 
@@ -154,10 +166,12 @@ module Std::Web::Params
     tail = path
     if tail == "" || tail == "/"
       return "/" if base == ""
+
       return base
     end
     tail = "/" + tail unless tail.starts_with("/")
     return tail if base == ""
+
     base + tail
   end
 end

@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "tash_format.h"
@@ -239,8 +242,23 @@ static char *uri_to_path(const char *uri) {
 typedef struct Doc {
     char *uri;
     char *path;
+    char *real_path;
+    char *entry;
+    bool entry_resolved;
     char *text;
+    unsigned long long hash;
+    unsigned long long last_compiled_hash;
 } Doc;
+
+static unsigned long long hash_text(const char *s) {
+    unsigned long long h = 1469598103934665603ULL;
+    if (!s) return h;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= (unsigned long long)*p;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
 
 static Doc *g_docs = NULL;
 static int g_doc_count = 0;
@@ -268,7 +286,9 @@ static Doc *doc_upsert(const char *uri, const char *text, bool have_text) {
     }
     if (have_text) {
         free(d->text);
-        d->text = xstrdup(text);
+        d->text = xstrdup(text ? text : "");
+        d->hash = hash_text(d->text);
+        d->last_compiled_hash = 0;
     }
     return d;
 }
@@ -278,6 +298,8 @@ static void doc_remove(const char *uri) {
         if (strcmp(g_docs[i].uri, uri) == 0) {
             free(g_docs[i].uri);
             free(g_docs[i].path);
+            free(g_docs[i].real_path);
+            free(g_docs[i].entry);
             free(g_docs[i].text);
             g_docs[i] = g_docs[--g_doc_count];
             return;
@@ -479,6 +501,21 @@ static char *find_project_entrypoint(const char *doc_path) {
     }
 }
 
+static const char *doc_real_path(Doc *doc) {
+    if (!doc->real_path) doc->real_path = path_real_dup(doc->path);
+    return doc->real_path;
+}
+
+static const char *doc_entry(Doc *doc, bool *standalone) {
+    if (!doc->entry_resolved) {
+        const char *real = doc_real_path(doc);
+        doc->entry = find_project_entrypoint(real);
+        doc->entry_resolved = true;
+    }
+    *standalone = doc->entry == NULL;
+    return doc->entry;
+}
+
 static int run_compiler_check(const char *path, const char *doc_path, const char *override_file,
                               bool library_mode, char *errbuf, size_t errcap) {
     char *compiler = find_compiler();
@@ -538,23 +575,11 @@ static void append_diag_json(Buf *b, bool *first, const char *msg, long line, lo
     buf_puts(b, "}");
 }
 
-static void publish_diagnostics(Doc *doc) {
-    static int tmp_seq = 0;
-    char err[16384];
-    char *doc_real = path_real_dup(doc->path);
-    char *entry = find_project_entrypoint(doc_real);
-    bool standalone = entry == NULL;
+static void send_diagnostics(Doc *doc, const char *err, int rc, bool include_compiler) {
+    const char *doc_real = doc_real_path(doc);
+    bool standalone = false;
+    const char *entry = doc_entry(doc, &standalone);
     const char *target = standalone ? doc_real : entry;
-    char tmpbuf[PATH_MAX];
-    snprintf(tmpbuf, sizeof(tmpbuf), "/tmp/tash_lsp_%ld_%d.tash", (long)getpid(), ++tmp_seq);
-    FILE *f = fopen(tmpbuf, "wb");
-    if (f) {
-        if (doc->text) fwrite(doc->text, 1, strlen(doc->text), f);
-        fclose(f);
-    }
-    int rc = run_compiler_check(target, doc_real, tmpbuf, standalone, err, sizeof(err));
-    unlink(tmpbuf);
-
     Buf b;
     memset(&b, 0, sizeof(b));
     buf_puts(&b, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":");
@@ -562,38 +587,40 @@ static void publish_diagnostics(Doc *doc) {
     buf_puts(&b, ",\"diagnostics\":[");
     bool first = true;
     bool any = false;
-    const char *linep = err;
-    while (*linep) {
-        const char *nl = strchr(linep, '\n');
-        size_t n = nl ? (size_t)(nl - linep) : strlen(linep);
-        char *line = strndup(linep, n);
-        if (strchr(line, '{')) {
-            char *file = json_get_string(line, "file");
-            bool match = file && strcmp(file, doc_real) == 0;
-            if (!file && strcmp(target, doc_real) == 0) match = true;
-            if (match) {
-                char *msg = json_get_string(line, "message");
-                if (msg) {
-                    append_diag_json(&b, &first, msg,
-                                     json_get_number(line, "line", 1),
-                                     json_get_number(line, "column", 1),
-                                     json_get_number(line, "length", 1));
-                    any = true;
-                    free(msg);
+    if (include_compiler && err) {
+        const char *linep = err;
+        while (*linep) {
+            const char *nl = strchr(linep, '\n');
+            size_t n = nl ? (size_t)(nl - linep) : strlen(linep);
+            char *line = strndup(linep, n);
+            if (strchr(line, '{')) {
+                char *file = json_get_string(line, "file");
+                bool match = file && strcmp(file, doc_real) == 0;
+                if (!file && strcmp(target, doc_real) == 0) match = true;
+                if (match) {
+                    char *msg = json_get_string(line, "message");
+                    if (msg) {
+                        append_diag_json(&b, &first, msg,
+                                         json_get_number(line, "line", 1),
+                                         json_get_number(line, "column", 1),
+                                         json_get_number(line, "length", 1));
+                        any = true;
+                        free(msg);
+                    }
                 }
+                free(file);
             }
-            free(file);
+            free(line);
+            if (!nl) break;
+            linep = nl + 1;
         }
-        free(line);
-        if (!nl) break;
-        linep = nl + 1;
-    }
-    if (rc != 0 && !any && strcmp(target, doc_real) == 0) {
-        char *msg = xstrdup(err[0] ? err : "compiler failed");
-        size_t n = strlen(msg);
-        while (n > 0 && isspace((unsigned char)msg[n - 1])) msg[--n] = '\0';
-        append_diag_json(&b, &first, msg, 1, 1, 1);
-        free(msg);
+        if (rc != 0 && !any && strcmp(target, doc_real) == 0) {
+            char *msg = xstrdup(err[0] ? err : "compiler failed");
+            size_t n = strlen(msg);
+            while (n > 0 && isspace((unsigned char)msg[n - 1])) msg[--n] = '\0';
+            append_diag_json(&b, &first, msg, 1, 1, 1);
+            free(msg);
+        }
     }
     int lint_count = 0;
     TashLintDiag *lint = doc->text ? tash_lint_source(doc->text, &lint_count) : NULL;
@@ -613,8 +640,214 @@ static void publish_diagnostics(Doc *doc) {
     buf_puts(&b, "]}}");
     send_message(&b);
     free(b.data);
-    free(entry);
-    free(doc_real);
+}
+
+static void publish_lint_diagnostics(Doc *doc) {
+    send_diagnostics(doc, NULL, 0, false);
+}
+
+static void publish_diagnostics(Doc *doc) {
+    static int tmp_seq = 0;
+    char err[16384];
+    const char *doc_real = doc_real_path(doc);
+    bool standalone = false;
+    const char *entry = doc_entry(doc, &standalone);
+    const char *target = standalone ? doc_real : entry;
+    char tmpbuf[PATH_MAX];
+    snprintf(tmpbuf, sizeof(tmpbuf), "/tmp/tash_lsp_%ld_%d.tash", (long)getpid(), ++tmp_seq);
+    FILE *f = fopen(tmpbuf, "wb");
+    if (f) {
+        if (doc->text) fwrite(doc->text, 1, strlen(doc->text), f);
+        fclose(f);
+    }
+    int rc = run_compiler_check(target, doc_real, tmpbuf, standalone, err, sizeof(err));
+    unlink(tmpbuf);
+    send_diagnostics(doc, err, rc, true);
+    doc->last_compiled_hash = doc->hash;
+}
+
+typedef struct PendingCompiler {
+    pid_t pid;
+    int fd;
+    Buf out;
+    char *uri;
+    char *doc_real;
+    char *target;
+    char *tmp_path;
+    bool standalone;
+    unsigned long long hash;
+} PendingCompiler;
+
+static PendingCompiler g_pending;
+static char *g_debounce_uri = NULL;
+static unsigned long long g_debounce_hash = 0;
+static long long g_debounce_deadline = 0;
+static bool g_debounce_active = false;
+
+static long long monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static void pending_clear_fields(void) {
+    free(g_pending.out.data);
+    free(g_pending.uri);
+    free(g_pending.doc_real);
+    free(g_pending.target);
+    free(g_pending.tmp_path);
+    memset(&g_pending, 0, sizeof(g_pending));
+}
+
+static void pending_cancel(void) {
+    if (g_pending.pid <= 0) return;
+    if (g_pending.fd >= 0) close(g_pending.fd);
+    kill(g_pending.pid, SIGTERM);
+    int status = 0;
+    while (waitpid(g_pending.pid, &status, 0) < 0 && errno == EINTR) { }
+    if (g_pending.tmp_path) unlink(g_pending.tmp_path);
+    pending_clear_fields();
+}
+
+static void pending_start(Doc *doc) {
+    if (!doc || !doc->text) return;
+    pending_cancel();
+    char *doc_real = xstrdup(doc_real_path(doc));
+    bool standalone = false;
+    const char *entry = doc_entry(doc, &standalone);
+    char *target = xstrdup(standalone ? doc_real : entry);
+    static int tmp_seq = 0;
+    char tmpbuf[PATH_MAX];
+    snprintf(tmpbuf, sizeof(tmpbuf), "/tmp/tash_lsp_%ld_%d_%lld.tash",
+             (long)getpid(), ++tmp_seq, monotonic_ms());
+    FILE *f = fopen(tmpbuf, "wb");
+    if (!f) {
+        free(doc_real);
+        free(target);
+        return;
+    }
+    fwrite(doc->text, 1, strlen(doc->text), f);
+    fclose(f);
+    char *compiler = find_compiler();
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        free(compiler);
+        free(doc_real);
+        free(target);
+        unlink(tmpbuf);
+        return;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        free(compiler);
+        free(doc_real);
+        free(target);
+        unlink(tmpbuf);
+        return;
+    }
+    if (pid == 0) {
+        dup2(pipefd[1], STDERR_FILENO);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            close(devnull);
+        }
+        close(pipefd[0]);
+        close(pipefd[1]);
+        char *argv[10];
+        int k = 0;
+        argv[k++] = compiler;
+        argv[k++] = "--check";
+        if (standalone) argv[k++] = "--library";
+        argv[k++] = "--json-diagnostics";
+        argv[k++] = "--override";
+        argv[k++] = doc_real;
+        argv[k++] = tmpbuf;
+        argv[k++] = target;
+        argv[k] = NULL;
+        execvp(compiler, argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    int flags = fcntl(pipefd[0], F_GETFL, 0);
+    if (flags >= 0) fcntl(pipefd[0], F_SETFL, flags | O_NONBLOCK);
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.pid = pid;
+    g_pending.fd = pipefd[0];
+    g_pending.uri = xstrdup(doc->uri);
+    g_pending.doc_real = doc_real;
+    g_pending.target = target;
+    g_pending.tmp_path = xstrdup(tmpbuf);
+    g_pending.standalone = standalone;
+    g_pending.hash = doc->hash;
+    free(compiler);
+}
+
+static void pending_finish(void) {
+    if (g_pending.pid <= 0) return;
+    if (g_pending.fd >= 0) close(g_pending.fd);
+    g_pending.fd = -1;
+    int status = 0;
+    while (waitpid(g_pending.pid, &status, 0) < 0 && errno == EINTR) { }
+    if (g_pending.tmp_path) unlink(g_pending.tmp_path);
+    Doc *doc = g_pending.uri ? doc_find(g_pending.uri) : NULL;
+    if (doc && doc->hash == g_pending.hash) {
+        int rc = (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+        send_diagnostics(doc, g_pending.out.data ? g_pending.out.data : "", rc, true);
+        doc->last_compiled_hash = g_pending.hash;
+    }
+    pending_clear_fields();
+}
+
+static void pending_drain(void) {
+    if (g_pending.pid <= 0) return;
+    bool eof = false;
+    for (;;) {
+        char buf[4096];
+        ssize_t n = read(g_pending.fd, buf, sizeof(buf));
+        if (n > 0) {
+            buf_append(&g_pending.out, buf, (size_t)n);
+        } else if (n == 0) {
+            eof = true;
+            break;
+        } else if (errno == EINTR) {
+            continue;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            break;
+        } else {
+            eof = true;
+            break;
+        }
+    }
+    if (eof) pending_finish();
+}
+
+static void debounce_clear(void) {
+    free(g_debounce_uri);
+    g_debounce_uri = NULL;
+    g_debounce_active = false;
+}
+
+static void debounce_schedule(Doc *doc) {
+    debounce_clear();
+    g_debounce_uri = xstrdup(doc->uri);
+    g_debounce_hash = doc->hash;
+    g_debounce_deadline = monotonic_ms() + 300;
+    g_debounce_active = true;
+}
+
+static void debounce_fire(void) {
+    if (!g_debounce_active) return;
+    char *uri = g_debounce_uri;
+    g_debounce_uri = NULL;
+    g_debounce_active = false;
+    Doc *doc = uri ? doc_find(uri) : NULL;
+    if (doc && doc->hash == g_debounce_hash && doc->hash != doc->last_compiled_hash) {
+        pending_start(doc);
+    }
+    free(uri);
 }
 
 static const char *word_at(const char *text, long line, long col, char *out, size_t outcap) {
@@ -1290,79 +1523,149 @@ static char *read_message(void) {
     return body;
 }
 
+static void lsp_cleanup(void) {
+    pending_cancel();
+    debounce_clear();
+    for (int i = 0; i < g_doc_count; i++) {
+        free(g_docs[i].uri);
+        free(g_docs[i].path);
+        free(g_docs[i].real_path);
+        free(g_docs[i].entry);
+        free(g_docs[i].text);
+    }
+    free(g_docs);
+    g_docs = NULL;
+    g_doc_count = 0;
+    g_doc_cap = 0;
+}
+
 int main(void) {
+    setvbuf(stdin, NULL, _IONBF, 0);
     bool shutdown_seen = false;
-    char *msg;
-    while ((msg = read_message()) != NULL) {
-        char *method = json_get_string(msg, "method");
-        char *id_raw = json_get_raw_value(msg, "id");
-        if (method == NULL) { free(msg); continue; }
-        if (strcmp(method, "initialize") == 0) {
-            const char *caps =
-                "{\"capabilities\":{"
-                "\"textDocumentSync\":{\"openClose\":true,\"change\":1},"
-                "\"hoverProvider\":true,\"definitionProvider\":true,"
-                "\"documentFormattingProvider\":true,"
-                "\"documentSymbolProvider\":true,"
-                "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}"
-                "},\"serverInfo\":{\"name\":\"tash-lsp\",\"version\":\"0.1.0-dev\"}}";
-            send_response_raw(id_raw, caps);
-        } else if (strcmp(method, "initialized") == 0) {
-            /* no-op */
-        } else if (strcmp(method, "shutdown") == 0) {
-            shutdown_seen = true;
-            send_response_raw(id_raw, "null");
-        } else if (strcmp(method, "exit") == 0) {
+    for (;;) {
+        int timeout = -1;
+        if (g_debounce_active && g_pending.pid <= 0) {
+            long long remaining = g_debounce_deadline - monotonic_ms();
+            if (remaining <= 0) {
+                debounce_fire();
+                continue;
+            }
+            timeout = (int)remaining;
+        }
+        struct pollfd fds[2];
+        fds[0].fd = STDIN_FILENO;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        int nfds = 1;
+        if (g_pending.pid > 0) {
+            fds[1].fd = g_pending.fd;
+            fds[1].events = POLLIN;
+            fds[1].revents = 0;
+            nfds = 2;
+        }
+        int pr = poll(fds, (nfds_t)nfds, timeout);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            debounce_fire();
+            continue;
+        }
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            char *msg = read_message();
+            if (!msg) break;
+            char *method = json_get_string(msg, "method");
+            char *id_raw = json_get_raw_value(msg, "id");
+            if (method == NULL) {
+                free(msg);
+                continue;
+            }
+            if (strcmp(method, "initialize") == 0) {
+                const char *caps =
+                    "{\"capabilities\":{"
+                    "\"textDocumentSync\":{\"openClose\":true,\"change\":1},"
+                    "\"hoverProvider\":true,\"definitionProvider\":true,"
+                    "\"documentFormattingProvider\":true,"
+                    "\"documentSymbolProvider\":true,"
+                    "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}"
+                    "},\"serverInfo\":{\"name\":\"tash-lsp\",\"version\":\"0.1.0-dev\"}}";
+                send_response_raw(id_raw, caps);
+            } else if (strcmp(method, "initialized") == 0) {
+                /* no-op */
+            } else if (strcmp(method, "shutdown") == 0) {
+                shutdown_seen = true;
+                send_response_raw(id_raw, "null");
+            } else if (strcmp(method, "exit") == 0) {
+                free(method);
+                free(id_raw);
+                free(msg);
+                lsp_cleanup();
+                return shutdown_seen ? 0 : 0;
+            } else if (strcmp(method, "textDocument/didOpen") == 0) {
+                char *uri = json_get_string(msg, "uri");
+                char *text = json_get_string(msg, "text");
+                if (uri && text) {
+                    Doc *d = doc_upsert(uri, text, true);
+                    publish_diagnostics(d);
+                }
+                free(uri);
+                free(text);
+            } else if (strcmp(method, "textDocument/didChange") == 0) {
+                char *uri = json_get_string(msg, "uri");
+                const char *changes = strstr(msg, "\"contentChanges\"");
+                char *text = NULL;
+                if (changes) text = json_get_string(changes, "text");
+                if (uri && text) {
+                    Doc *d = doc_upsert(uri, text, true);
+                    pending_cancel();
+                    publish_lint_diagnostics(d);
+                    debounce_schedule(d);
+                }
+                free(uri);
+                free(text);
+            } else if (strcmp(method, "textDocument/didSave") == 0) {
+                char *uri = json_get_string(msg, "uri");
+                Doc *d = uri ? doc_find(uri) : NULL;
+                if (d) {
+                    debounce_clear();
+                    if (!(g_pending.pid > 0 && strcmp(g_pending.uri, d->uri) == 0 &&
+                          g_pending.hash == d->hash)) {
+                        if (d->hash != d->last_compiled_hash) pending_start(d);
+                    }
+                }
+                free(uri);
+            } else if (strcmp(method, "textDocument/didClose") == 0) {
+                char *uri = json_get_string(msg, "uri");
+                if (uri) {
+                    if (g_debounce_uri && strcmp(g_debounce_uri, uri) == 0) debounce_clear();
+                    if (g_pending.pid > 0 && g_pending.uri &&
+                        strcmp(g_pending.uri, uri) == 0) pending_cancel();
+                    doc_remove(uri);
+                }
+                free(uri);
+            } else if (strcmp(method, "textDocument/hover") == 0) {
+                handle_hover(msg, id_raw);
+            } else if (strcmp(method, "textDocument/definition") == 0) {
+                handle_definition(msg, id_raw);
+            } else if (strcmp(method, "textDocument/formatting") == 0) {
+                handle_formatting(msg, id_raw);
+            } else if (strcmp(method, "textDocument/documentSymbol") == 0) {
+                handle_document_symbols(msg, id_raw);
+            } else if (strcmp(method, "textDocument/completion") == 0) {
+                handle_completion(msg, id_raw);
+            } else if (id_raw) {
+                send_response_raw(id_raw, "null");
+            }
             free(method);
             free(id_raw);
             free(msg);
-            return shutdown_seen ? 0 : 0;
-        } else if (strcmp(method, "textDocument/didOpen") == 0) {
-            char *uri = json_get_string(msg, "uri");
-            char *text = json_get_string(msg, "text");
-            if (uri && text) {
-                Doc *d = doc_upsert(uri, text, true);
-                publish_diagnostics(d);
-            }
-            free(uri);
-            free(text);
-        } else if (strcmp(method, "textDocument/didChange") == 0) {
-            char *uri = json_get_string(msg, "uri");
-            const char *changes = strstr(msg, "\"contentChanges\"");
-            char *text = NULL;
-            if (changes) text = json_get_string(changes, "text");
-            if (uri && text) {
-                Doc *d = doc_upsert(uri, text, true);
-                publish_diagnostics(d);
-            }
-            free(uri);
-            free(text);
-        } else if (strcmp(method, "textDocument/didSave") == 0) {
-            char *uri = json_get_string(msg, "uri");
-            Doc *d = uri ? doc_find(uri) : NULL;
-            if (d) publish_diagnostics(d);
-            free(uri);
-        } else if (strcmp(method, "textDocument/didClose") == 0) {
-            char *uri = json_get_string(msg, "uri");
-            if (uri) doc_remove(uri);
-            free(uri);
-        } else if (strcmp(method, "textDocument/hover") == 0) {
-            handle_hover(msg, id_raw);
-        } else if (strcmp(method, "textDocument/definition") == 0) {
-            handle_definition(msg, id_raw);
-        } else if (strcmp(method, "textDocument/formatting") == 0) {
-            handle_formatting(msg, id_raw);
-        } else if (strcmp(method, "textDocument/documentSymbol") == 0) {
-            handle_document_symbols(msg, id_raw);
-        } else if (strcmp(method, "textDocument/completion") == 0) {
-            handle_completion(msg, id_raw);
-        } else if (id_raw) {
-            /* Unknown request: respond null so clients do not hang. */
-            send_response_raw(id_raw, "null");
+            continue;
         }
-        free(method);
-        free(id_raw);
-        free(msg);
+        if (nfds > 1 && fds[1].revents) {
+            pending_drain();
+        }
     }
+    lsp_cleanup();
     return 0;
 }

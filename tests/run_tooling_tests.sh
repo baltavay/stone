@@ -356,6 +356,25 @@ else
     fail_test "lsp-formatting-and-lint: $(head -c 1400 "$TMP/lsp_fmt.out")"
 fi
 
+QUEUED_URI="file://$TMP/queued_lsp.tash"
+{
+    send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    send '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$QUEUED_URI\",\"languageId\":\"tash\",\"version\":1,\"text\":\"def main : Int\\n  x=1\\n  x\\nend\\n\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$QUEUED_URI\",\"version\":2},\"contentChanges\":[{\"text\":\"def main : Int\\n  x=1  \\n  x\\nend\\n\"}]}}"
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$QUEUED_URI\",\"version\":3},\"contentChanges\":[{\"text\":\"def main : Int\\n  x=1  \\n  x\\nend\\n\"}]}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"$QUEUED_URI\"},\"options\":{\"tabSize\":2,\"insertSpaces\":true}}}"
+    send '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":{}}'
+    send '{"jsonrpc":"2.0","method":"exit","params":{}}'
+} | timeout 10 "$ROOT/build/tash-lsp" >"$TMP/lsp_queued.out" 2>"$TMP/lsp_queued.err" || true
+LQUEUED=$(cat "$TMP/lsp_queued.out")
+if [[ "$LQUEUED" == *'"id":2,"result":[{"range"'* ]] && \
+   [[ "$LQUEUED" == *'"newText":"def main : Int\n  x = 1\n  x\nend\n"'* ]]; then
+    pass_test "lsp-queued-didchange-formatting"
+else
+    fail_test "lsp-queued-didchange-formatting: $(head -c 1400 "$TMP/lsp_queued.out")"
+fi
+
 cat > "$TMP/lint_type_method_self.tash" <<'EOF'
 module M
 
@@ -414,6 +433,55 @@ if [ "$NAMED_FMT" = "puts add(1, c: 20)" ]; then
     pass_test "formatter-named-argument-colon"
 else
     fail_test "formatter-named-argument-colon: $NAMED_FMT"
+fi
+
+cat > "$TMP/lint_guard_duplicate.tash" <<'EOF'
+def value(x : Int) : Int
+  return 1 if x > 0
+  x + 1
+end
+
+def copy(x : Int) : Int
+  helper(x)
+  helper(x)
+  helper(x)
+  H.raw(x, "<div>")
+  H.raw(x, "<div>")
+  yield
+  yield
+  x
+end
+EOF
+GUARD_OUT=$("$ROOT/build/tashfmt" --lint "$TMP/lint_guard_duplicate.tash" 2>&1 || true)
+GUARD_COUNT=$(grep -c 'Lint/ConsecutiveDuplicateLines' <<< "$GUARD_OUT" || true)
+if [[ "$GUARD_OUT" == *"Layout/EmptyLineAfterGuardClause"* ]] && \
+   [[ "$GUARD_OUT" == *"lint_guard_duplicate.tash:2:"* ]] && \
+   [[ "$GUARD_OUT" == *"lint_guard_duplicate.tash:8:"* ]] && \
+   [ "$GUARD_COUNT" -eq 1 ] && \
+   [[ "$GUARD_OUT" != *":10:"* ]] && \
+   [[ "$GUARD_OUT" != *":12:"* ]]; then
+    pass_test "linter-guard-and-duplicate-lines"
+else
+    fail_test "linter-guard-and-duplicate-lines: $GUARD_OUT"
+fi
+GUARD_FMT=$("$ROOT/build/tashfmt" "$TMP/lint_guard_duplicate.tash")
+if [[ "$GUARD_FMT" == *$'  return 1 if x > 0\n\n  x + 1'* ]] && \
+   [[ "$GUARD_FMT" != *"Layout/"* ]]; then
+    pass_test "formatter-empty-line-after-guard"
+else
+    fail_test "formatter-empty-line-after-guard: $GUARD_FMT"
+fi
+cat > "$TMP/lint_guard_clean.tash" <<'EOF'
+def value(x : Int) : Int
+  return 1 if x > 0
+
+  x + 1
+end
+EOF
+if [ -z "$("$ROOT/build/tashfmt" --lint "$TMP/lint_guard_clean.tash" 2>&1 || true)" ]; then
+    pass_test "linter-guard-clean"
+else
+    fail_test "linter-guard-clean"
 fi
 
 cat > "$TMP/lint_nested_module.tash" <<'EOF'
