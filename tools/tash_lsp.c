@@ -200,6 +200,15 @@ static long json_get_number(const char *json, const char *key, long dflt) {
     return end == p ? dflt : v;
 }
 
+static bool json_get_bool(const char *json, const char *key, bool dflt) {
+    const char *p = find_key(json, key);
+    if (!p) return dflt;
+    while (*p && isspace((unsigned char)*p)) p++;
+    if (strncmp(p, "true", 4) == 0) return true;
+    if (strncmp(p, "false", 5) == 0) return false;
+    return dflt;
+}
+
 static char *json_get_raw_value(const char *json, const char *key) {
     const char *p = find_key(json, key);
     if (!p) return NULL;
@@ -343,6 +352,12 @@ static bool path_is_file(const char *path) {
 static bool path_is_dir(const char *path) {
     struct stat st;
     return path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static bool path_under_dir(const char *path, const char *dir) {
+    if (!path || !dir || !*dir) return false;
+    size_t n = strlen(dir);
+    return strncmp(path, dir, n) == 0 && (path[n] == '/' || path[n] == '\0');
 }
 
 static char *path_dirname_dup(const char *path) {
@@ -875,11 +890,237 @@ static const char *word_at(const char *text, long line, long col, char *out, siz
         if (isalnum(ch) || ch == '_' || ch == '?' || ch == '!' || ch == ':') b++;
         else break;
     }
+    if (a > 0 && line_start[a - 1] == '@') a--;
     size_t n = b - a;
     if (n >= outcap) n = outcap - 1;
     memcpy(out, line_start + a, n);
     out[n] = '\0';
     return line_start + a;
+}
+
+static bool is_simple_ident_char(unsigned char ch) {
+    return isalnum(ch) || ch == '_' || ch == '?' || ch == '!';
+}
+
+typedef struct {
+    char word[160];
+    char chain[512];
+    char prefix_chain[512];
+    char receiver[512];
+    bool has_receiver;
+    bool is_field;
+} CursorSymbol;
+
+static const char *line_start_for(const char *text, long line, size_t *line_len_out) {
+    const char *p = text;
+    long cur = 0;
+    while (*p && cur < line) {
+        if (*p == '\n') cur++;
+        p++;
+    }
+    if (cur < line) {
+        if (line_len_out) *line_len_out = 0;
+        return NULL;
+    }
+    const char *nl = strchr(p, '\n');
+    if (line_len_out) *line_len_out = nl ? (size_t)(nl - p) : strlen(p);
+    return p;
+}
+
+static bool cursor_symbol_at(const char *text, long line, long col, CursorSymbol *out) {
+    memset(out, 0, sizeof(*out));
+    size_t len = 0;
+    const char *ls = line_start_for(text, line, &len);
+    if (!ls) return false;
+    long c = col;
+    if (c < 0) c = 0;
+    if ((size_t)c > len) c = len;
+    size_t a = 0, b = 0;
+    if ((size_t)c < len && ls[c] == '@' && (size_t)c + 1 < len &&
+        is_simple_ident_char((unsigned char)ls[c + 1])) {
+        a = (size_t)c;
+        b = a + 1;
+        while (b < len && is_simple_ident_char((unsigned char)ls[b])) b++;
+    } else {
+        size_t start = 0;
+        if ((size_t)c < len && is_simple_ident_char((unsigned char)ls[c])) {
+            start = (size_t)c;
+        } else if (c > 0 && is_simple_ident_char((unsigned char)ls[c - 1])) {
+            start = (size_t)c - 1;
+        } else {
+            return false;
+        }
+        a = start;
+        b = start;
+        while (a > 0 && is_simple_ident_char((unsigned char)ls[a - 1])) a--;
+        while (b < len && is_simple_ident_char((unsigned char)ls[b])) b++;
+        if (a > 0 && ls[a - 1] == '@') a--;
+    }
+    if (a >= b) return false;
+    size_t wn = b - a;
+    if (wn >= sizeof(out->word)) wn = sizeof(out->word) - 1;
+    memcpy(out->word, ls + a, wn);
+    out->word[wn] = '\0';
+    out->is_field = out->word[0] == '@';
+
+    size_t chain_start = a, chain_end = b, prefix_end = b;
+    if (!out->is_field) {
+        while (chain_start >= 2 && ls[chain_start - 1] == ':' && ls[chain_start - 2] == ':') {
+            size_t pe = chain_start - 2;
+            size_t ps = pe;
+            while (ps > 0 && is_simple_ident_char((unsigned char)ls[ps - 1])) ps--;
+            if (ps == pe) break;
+            chain_start = ps;
+        }
+        for (;;) {
+            if (chain_end + 1 >= len || ls[chain_end] != ':' || ls[chain_end + 1] != ':') break;
+            size_t ns = chain_end + 2;
+            if (ns >= len || !is_simple_ident_char((unsigned char)ls[ns])) break;
+            size_t ne = ns;
+            while (ne < len && is_simple_ident_char((unsigned char)ls[ne])) ne++;
+            chain_end = ne;
+        }
+        size_t cn = chain_end - chain_start;
+        if (cn >= sizeof(out->chain)) cn = sizeof(out->chain) - 1;
+        memcpy(out->chain, ls + chain_start, cn);
+        out->chain[cn] = '\0';
+        size_t pn = prefix_end - chain_start;
+        if (pn >= sizeof(out->prefix_chain)) pn = sizeof(out->prefix_chain) - 1;
+        memcpy(out->prefix_chain, ls + chain_start, pn);
+        out->prefix_chain[pn] = '\0';
+
+        if (a > 0 && ls[a - 1] == '.') {
+            size_t re = a - 1;
+            while (re > 0 && (ls[re - 1] == ' ' || ls[re - 1] == '\t')) re--;
+            size_t rs = re;
+            while (rs > 0 &&
+                   (is_simple_ident_char((unsigned char)ls[rs - 1]) ||
+                    ls[rs - 1] == ':' || ls[rs - 1] == '@')) {
+                rs--;
+            }
+            if (rs < re) {
+                size_t rn = re - rs;
+                if (rn >= sizeof(out->receiver)) rn = sizeof(out->receiver) - 1;
+                memcpy(out->receiver, ls + rs, rn);
+                out->receiver[rn] = '\0';
+                out->has_receiver = true;
+            }
+        }
+    } else {
+        snprintf(out->chain, sizeof(out->chain), "%s", out->word);
+        snprintf(out->prefix_chain, sizeof(out->prefix_chain), "%s", out->word);
+    }
+    return true;
+}
+
+static bool is_module_reference_name(const char *s) {
+    if (!s || !*s) return false;
+    if (!(isupper((unsigned char)s[0]) || s[0] == '_')) return false;
+    for (const char *p = s; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == '_' || *p == ':')) return false;
+    }
+    return true;
+}
+
+static void extract_type_name(const char *p, char *out, size_t cap) {
+    out[0] = '\0';
+    while (*p && isspace((unsigned char)*p)) p++;
+    size_t n = 0;
+    while (*p && (isalnum((unsigned char)*p) || *p == '_' || *p == ':')) {
+        if (n + 1 < cap) out[n++] = *p;
+        p++;
+    }
+    out[n] = '\0';
+}
+
+static bool receiver_type_in_line(const char *text, const char *receiver, char *out, size_t cap) {
+    size_t rlen = strlen(receiver);
+    if (rlen == 0) return false;
+    const char *p = text;
+    while (*p) {
+        if (is_simple_ident_char((unsigned char)*p) || *p == '@') {
+            const char *start = p;
+            if (*p == '@') p++;
+            if (!(isalpha((unsigned char)*p) || *p == '_')) {
+                p = start + 1;
+                continue;
+            }
+            while (*p && is_simple_ident_char((unsigned char)*p)) p++;
+            size_t toklen = (size_t)(p - start);
+            if (toklen == rlen && strncmp(start, receiver, rlen) == 0) {
+                const char *q = p;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q == ':' && q[1] != ':') {
+                    const char *before = start;
+                    bool boundary = before == text ||
+                                    (!is_simple_ident_char((unsigned char)before[-1]) &&
+                                     before[-1] != '@' && before[-1] != ':');
+                    bool had_space = q > p;
+                    if (boundary && had_space) {
+                        char typebuf[256];
+                        extract_type_name(q + 1, typebuf, sizeof(typebuf));
+                        if (typebuf[0] && (isupper((unsigned char)typebuf[0]) || strchr(typebuf, ':'))) {
+                            snprintf(out, cap, "%s", typebuf);
+                            return true;
+                        }
+                    }
+                }
+                q = p;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q == '=' && q[1] != '=') {
+                    const char *before = start;
+                    bool boundary = before == text ||
+                                    (!is_simple_ident_char((unsigned char)before[-1]) &&
+                                     before[-1] != '@' && before[-1] != ':');
+                    if (boundary) {
+                        q++;
+                        while (*q == ' ' || *q == '\t') q++;
+                        char typebuf[256];
+                        extract_type_name(q, typebuf, sizeof(typebuf));
+                        if (typebuf[0] && isupper((unsigned char)typebuf[0])) {
+                            const char *after = q;
+                            while (*after && (isalnum((unsigned char)*after) || *after == '_' || *after == ':')) after++;
+                            while (*after == ' ' || *after == '\t') after++;
+                            bool construction = strncmp(after, ".new", 4) == 0 ||
+                                                *after == '(' || *after == '\0' || *after == '\r';
+                            if (construction) {
+                                snprintf(out, cap, "%s", typebuf);
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        p++;
+    }
+    return false;
+}
+
+static void infer_receiver_type(const char *text, long before_line, const char *receiver,
+                                char *out, size_t cap) {
+    out[0] = '\0';
+    if (!text || !receiver || !*receiver) return;
+    const char *p = text;
+    long ln = 0;
+    while (*p && ln < before_line) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char *line = strndup(p, len);
+        char *s = line;
+        while (*s == ' ' || *s == '\t') s++;
+        if (*s && *s != '#') {
+            char found[256];
+            if (receiver_type_in_line(s, receiver, found, sizeof(found))) {
+                snprintf(out, cap, "%s", found);
+            }
+        }
+        free(line);
+        if (!nl) break;
+        p = nl + 1;
+        ln++;
+    }
 }
 
 static const char *hover_doc(const char *word) {
@@ -1012,6 +1253,8 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
     int depth = 0;
     const char *p = text;
     long ln = 0;
+    bool have_local = false;
+    long local_line = 0, local_col = 0;
     while (*p) {
         const char *line_start = p;
         const char *nl = strchr(p, '\n');
@@ -1023,12 +1266,20 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
             indent += (*s == '\t') ? 4 : 1;
             s++;
         }
+        if (*s == '\0' || *s == '\r' || *s == '#') {
+            free(tmp);
+            if (!nl) break;
+            p = nl + 1;
+            ln++;
+            continue;
+        }
         while (depth > 0 && stack[depth - 1].indent >= indent) depth--;
 
         char full_name[512];
         char *name = NULL;
         long name_col = 0;
         bool is_module = false;
+        bool is_local_decl = false;
 
         if (strncmp(s, "module ", 7) == 0) {
             char *q = s + 7;
@@ -1056,6 +1307,12 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
             while (*q == ' ' || *q == '\t') q++;
             name = q;
             name_col = (long)(q - tmp);
+        } else if (*s == '@') {
+            char *q = s + 1;
+            if (isalpha((unsigned char)*q) || *q == '_') {
+                name = s;
+                name_col = (long)(s - tmp);
+            }
         } else {
             char *q = s;
             /* Skip visibility/abstract prefixes before def. */
@@ -1085,18 +1342,26 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
                 if ((*r == '=' && r[1] != '=') || (*r == ':' && r[1] != ':')) {
                     name = s;
                     name_col = (long)(s - tmp);
+                    is_local_decl = true;
                 }
             }
         }
 
         if (name) {
             char *q = name;
+            if (*q == '@') q++;
             while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '?' ||
                           *q == '!' || *q == ':')) q++;
             char save = *q;
             *q = '\0';
             bool ok = decl_name_matches(name, word);
-            if (ok) {
+            if (ok && is_local_decl) {
+                if (!have_local) {
+                    have_local = true;
+                    local_line = ln;
+                    local_col = name_col;
+                }
+            } else if (ok) {
                 *out_line = ln;
                 *out_col = name_col;
                 *q = save;
@@ -1106,6 +1371,104 @@ static bool find_decl_in_text(const char *text, const char *word, long *out_line
             *q = save;
         }
         (void)is_module;
+        free(tmp);
+        if (!nl) break;
+        p = nl + 1;
+        ln++;
+    }
+    if (have_local) {
+        *out_line = local_line;
+        *out_col = local_col;
+        return true;
+    }
+    return false;
+}
+
+static bool find_method_in_module_in_text(const char *text, const char *module_ref,
+                                          const char *method, long *out_line, long *out_col) {
+    if (!text || !module_ref || !*module_ref || !method || !*method) return false;
+    LspModuleFrame stack[32];
+    int depth = 0;
+    const char *p = text;
+    long ln = 0;
+    while (*p) {
+        const char *line_start = p;
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - line_start) : strlen(line_start);
+        char *tmp = strndup(line_start, len);
+        char *s = tmp;
+        int indent = 0;
+        while (*s == ' ' || *s == '\t') {
+            indent += (*s == '\t') ? 4 : 1;
+            s++;
+        }
+        if (*s == '\0' || *s == '\r' || *s == '#') {
+            free(tmp);
+            if (!nl) break;
+            p = nl + 1;
+            ln++;
+            continue;
+        }
+        while (depth > 0 && stack[depth - 1].indent >= indent) depth--;
+
+        if (strncmp(s, "module ", 7) == 0) {
+            char *q = s + 7;
+            while (*q == ' ' || *q == '\t') q++;
+            char *start_name = q;
+            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == ':')) q++;
+            char save = *q;
+            *q = '\0';
+            char full_name[512];
+            if (depth > 0 && indent > stack[depth - 1].indent) {
+                snprintf(full_name, sizeof(full_name), "%.200s::%.200s",
+                         stack[depth - 1].name, start_name);
+            } else {
+                snprintf(full_name, sizeof(full_name), "%.500s", start_name);
+            }
+            if (depth < 32) {
+                stack[depth].indent = indent;
+                snprintf(stack[depth].name, sizeof(stack[depth].name), "%.255s", full_name);
+                depth++;
+            }
+            *q = save;
+            free(tmp);
+            if (!nl) break;
+            p = nl + 1;
+            ln++;
+            continue;
+        }
+
+        char *q = s;
+        for (;;) {
+            char *w = q;
+            while (*q && (isalpha((unsigned char)*q) || *q == '_')) q++;
+            size_t n = (size_t)(q - w);
+            if (is_kw_lsp(w, n, "private") || is_kw_lsp(w, n, "public") ||
+                is_kw_lsp(w, n, "protected") || is_kw_lsp(w, n, "abstract")) {
+                while (*q == ' ' || *q == '\t') q++;
+                continue;
+            }
+            q = w;
+            break;
+        }
+        if (depth > 0 && strncmp(q, "def", 3) == 0 && (q[3] == ' ' || q[3] == '\t') &&
+            decl_name_matches(stack[depth - 1].name, module_ref)) {
+            q += 3;
+            while (*q == ' ' || *q == '\t') q++;
+            if (strncmp(q, "self.", 5) == 0) q += 5;
+            char *name = q;
+            while (*q && (isalnum((unsigned char)*q) || *q == '_' || *q == '?' || *q == '!')) q++;
+            char save = *q;
+            *q = '\0';
+            if (strcmp(name, method) == 0) {
+                *out_line = ln;
+                *out_col = (long)(name - tmp);
+                *q = save;
+                free(tmp);
+                return true;
+            }
+            *q = save;
+        }
         free(tmp);
         if (!nl) break;
         p = nl + 1;
@@ -1132,13 +1495,80 @@ static bool ends_with_str(const char *s, const char *suffix) {
     return ls >= lf && strcmp(s + ls - lf, suffix) == 0;
 }
 
-static bool scan_dir_recursive(const char *dir, const char *word, char **out_path,
+static bool find_field_in_text(const char *text, const char *field_word,
                                long *out_line, long *out_col) {
+    if (!text || !field_word || field_word[0] != '@') return false;
+    const char *name = field_word + 1;
+    size_t nlen = strlen(name);
+    if (nlen == 0) return false;
+    const char *p = text;
+    long ln = 0;
+    while (*p) {
+        const char *line_start = p;
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - line_start) : strlen(line_start);
+        char *tmp = strndup(line_start, len);
+        char *s = tmp;
+        while (*s == ' ' || *s == '\t') s++;
+        if (*s && *s != '#' && *s != '\r') {
+            if (strncmp(s, name, nlen) == 0 && !is_simple_ident_char((unsigned char)s[nlen])) {
+                char *q = s + nlen;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q == ':' && q[1] != ':') {
+                    *out_line = ln;
+                    *out_col = (long)(s - tmp);
+                    free(tmp);
+                    return true;
+                }
+            }
+            for (char *a = s; *a; a++) {
+                if (*a != '@') continue;
+                if (strncmp(a + 1, name, nlen) != 0 ||
+                    is_simple_ident_char((unsigned char)a[1 + nlen])) continue;
+                char *q = a + 1 + nlen;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q == ':' && q[1] != ':') {
+                    *out_line = ln;
+                    *out_col = (long)(a - tmp);
+                    free(tmp);
+                    return true;
+                }
+            }
+        }
+        free(tmp);
+        if (!nl) break;
+        p = nl + 1;
+        ln++;
+    }
+    return false;
+}
+
+typedef struct {
+    char **paths;
+    int count;
+    int cap;
+} PathList;
+
+static void pathlist_add(PathList *list, const char *path) {
+    if (list->count == list->cap) {
+        list->cap = list->cap ? list->cap * 2 : 32;
+        list->paths = realloc(list->paths, sizeof(char *) * (size_t)list->cap);
+        if (!list->paths) { fputs("tash-lsp: out of memory\n", stderr); exit(1); }
+    }
+    list->paths[list->count++] = xstrdup(path);
+}
+
+static int path_cmp(const void *a, const void *b) {
+    const char * const *pa = (const char * const *)a;
+    const char * const *pb = (const char * const *)b;
+    return strcmp(*pa, *pb);
+}
+
+static void collect_tash_files(const char *dir, PathList *list) {
     DIR *dp = opendir(dir);
-    if (!dp) return false;
+    if (!dp) return;
     struct dirent *ent;
-    bool found = false;
-    while (!found && (ent = readdir(dp)) != NULL) {
+    while ((ent = readdir(dp)) != NULL) {
         const char *name = ent->d_name;
         if (name[0] == '.') continue;
         if (strcmp(name, "build") == 0 || strcmp(name, "node_modules") == 0 ||
@@ -1152,21 +1582,72 @@ static bool scan_dir_recursive(const char *dir, const char *word, char **out_pat
             continue;
         }
         if (S_ISDIR(st.st_mode)) {
-            if (scan_dir_recursive(full, word, out_path, out_line, out_col)) found = true;
-        } else if (S_ISREG(st.st_mode) && ends_with_str(full, ".tash") && !path_is_open_doc(full)) {
-            char *text = read_text_file(full);
-            if (text) {
-                if (find_decl_in_text(text, word, out_line, out_col)) {
-                    *out_path = xstrdup(full);
-                    found = true;
-                }
-                free(text);
-            }
+            collect_tash_files(full, list);
+        } else if (S_ISREG(st.st_mode) && ends_with_str(full, ".tash")) {
+            pathlist_add(list, full);
         }
         free(full);
     }
     closedir(dp);
-    return found;
+}
+
+static void pathlist_free(PathList *list) {
+    for (int i = 0; i < list->count; i++) free(list->paths[i]);
+    free(list->paths);
+    list->paths = NULL;
+    list->count = 0;
+    list->cap = 0;
+}
+
+static bool find_in_candidates(Doc *current, PathList *files, const char *target,
+                               const char *module_ref, char **out_uri,
+                               long *out_line, long *out_col) {
+    bool module_scoped = module_ref && *module_ref;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < g_doc_count; i++) {
+            Doc *cand = &g_docs[i];
+            if (pass == 0) {
+                if (i != (int)(current - g_docs)) continue;
+            } else {
+                if (i == (int)(current - g_docs)) continue;
+            }
+            if (!cand->text) continue;
+            bool ok;
+            if (module_scoped) {
+                ok = find_method_in_module_in_text(cand->text, module_ref, target, out_line, out_col);
+            } else if (target[0] == '@') {
+                ok = find_field_in_text(cand->text, target, out_line, out_col);
+            } else {
+                ok = find_decl_in_text(cand->text, target, out_line, out_col);
+            }
+            if (ok) {
+                *out_uri = xstrdup(cand->uri);
+                return true;
+            }
+        }
+    }
+    if (!files) return false;
+    for (int i = 0; i < files->count; i++) {
+        const char *path = files->paths[i];
+        if (path_is_open_doc(path)) continue;
+        char *text = read_text_file(path);
+        if (!text) continue;
+        bool ok;
+        if (module_scoped) {
+            ok = find_method_in_module_in_text(text, module_ref, target, out_line, out_col);
+        } else if (target[0] == '@') {
+            ok = find_field_in_text(text, target, out_line, out_col);
+        } else {
+            ok = find_decl_in_text(text, target, out_line, out_col);
+        }
+        if (ok) {
+            *out_uri = path_to_uri(path);
+            free(text);
+            return true;
+        }
+        free(text);
+    }
+    return false;
 }
 
 static char *find_source_root(const char *doc_path) {
@@ -1312,42 +1793,325 @@ static void handle_definition(const char *msg, const char *id_raw) {
         return;
     }
 
-    char word[128];
-    word_at(d->text, line, col, word, sizeof(word));
-    if (!word[0]) { send_response_raw(id_raw, "null"); free(uri); return; }
-
-    long found_line = 0, found_col = 0;
-    if (find_decl_in_text(d->text, word, &found_line, &found_col)) {
-        send_location(id_raw, d->uri, found_line, found_col, (long)strlen(word));
+    CursorSymbol sym;
+    if (!cursor_symbol_at(d->text, line, col, &sym) || !sym.word[0]) {
+        send_response_raw(id_raw, "null");
         free(uri);
         return;
     }
-    for (int i = 0; i < g_doc_count; i++) {
-        if (g_docs[i].uri == d->uri || strcmp(g_docs[i].uri, d->uri) == 0) continue;
-        if (find_decl_in_text(g_docs[i].text, word, &found_line, &found_col)) {
-            send_location(id_raw, g_docs[i].uri, found_line, found_col, (long)strlen(word));
-            free(uri);
-            return;
+
+    char receiver_module[512];
+    receiver_module[0] = '\0';
+    if (sym.has_receiver && sym.receiver[0]) {
+        if (is_module_reference_name(sym.receiver)) {
+            snprintf(receiver_module, sizeof(receiver_module), "%s", sym.receiver);
+        } else {
+            char inferred[256];
+            infer_receiver_type(d->text, line, sym.receiver, inferred, sizeof(inferred));
+            if (inferred[0]) snprintf(receiver_module, sizeof(receiver_module), "%s", inferred);
         }
     }
 
+    PathList files;
+    memset(&files, 0, sizeof(files));
     char *src_root = find_source_root(d->path);
-    char *found_path = NULL;
-    if (src_root) scan_dir_recursive(src_root, word, &found_path, &found_line, &found_col);
+    if (src_root) collect_tash_files(src_root, &files);
     free(src_root);
-    if (!found_path) {
-        char *std_root = find_std_root();
-        if (std_root) scan_dir_recursive(std_root, word, &found_path, &found_line, &found_col);
-        free(std_root);
+    char *std_root = find_std_root();
+    if (std_root) collect_tash_files(std_root, &files);
+    free(std_root);
+    if (files.count > 1) qsort(files.paths, (size_t)files.count, sizeof(char *), path_cmp);
+
+    char *found_uri = NULL;
+    long found_line = 0, found_col = 0;
+    long found_len = (long)strlen(sym.word);
+    bool found = false;
+    bool is_new = strcmp(sym.word, "new") == 0;
+
+    if (receiver_module[0] && !sym.is_field) {
+        const char *method = is_new ? "initialize" : sym.word;
+        found = find_in_candidates(d, &files, method, receiver_module,
+                                   &found_uri, &found_line, &found_col);
+        if (found) found_len = (long)strlen(method);
     }
-    if (!found_path) {
-        send_response_raw(id_raw, "null");
-    } else {
-        char *found_uri = path_to_uri(found_path);
-        send_location(id_raw, found_uri, found_line, found_col, (long)strlen(word));
+
+    if (!found && sym.is_field) {
+        found = find_in_candidates(d, &files, sym.word, NULL,
+                                   &found_uri, &found_line, &found_col);
+    }
+
+    if (!found && !sym.is_field && !is_new) {
+        if (strchr(sym.prefix_chain, ':') != NULL) {
+            found = find_in_candidates(d, &files, sym.prefix_chain, NULL,
+                                       &found_uri, &found_line, &found_col);
+        }
+        if (!found && strcmp(sym.chain, sym.prefix_chain) != 0 &&
+            strchr(sym.chain, ':') != NULL) {
+            found = find_in_candidates(d, &files, sym.chain, NULL,
+                                       &found_uri, &found_line, &found_col);
+        }
+        if (!found) {
+            found = find_in_candidates(d, &files, sym.word, NULL,
+                                       &found_uri, &found_line, &found_col);
+        }
+    }
+
+    if (found) {
+        send_location(id_raw, found_uri, found_line, found_col, found_len);
         free(found_uri);
-        free(found_path);
+    } else {
+        send_response_raw(id_raw, "null");
     }
+    pathlist_free(&files);
+    free(uri);
+}
+
+static bool line_declares_symbol(const char *ls, size_t len, const char *token, bool field) {
+    char *tmp = strndup(ls, len);
+    char *s = tmp;
+    while (*s == ' ' || *s == '\t') s++;
+    bool result = false;
+    if (field) {
+        const char *name = token[0] == '@' ? token + 1 : token;
+        size_t nlen = strlen(name);
+        for (char *a = s; *a; a++) {
+            if (*a != '@') continue;
+            if (strncmp(a + 1, name, nlen) != 0 ||
+                is_simple_ident_char((unsigned char)a[1 + nlen])) continue;
+            char *q = a + 1 + nlen;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == ':' && q[1] != ':') {
+                result = true;
+                break;
+            }
+        }
+        free(tmp);
+        return result;
+    }
+    for (;;) {
+        char *w = s;
+        while (*s && (isalpha((unsigned char)*s) || *s == '_')) s++;
+        size_t n = (size_t)(s - w);
+        if (is_kw_lsp(w, n, "private") || is_kw_lsp(w, n, "public") ||
+            is_kw_lsp(w, n, "protected") || is_kw_lsp(w, n, "abstract")) {
+            while (*s == ' ' || *s == '\t') s++;
+            continue;
+        }
+        s = w;
+        break;
+    }
+    if (strncmp(s, "module ", 7) == 0) {
+        result = strstr(s, token) != NULL;
+    } else if (strncmp(s, "alias ", 6) == 0) {
+        char *q = s + 6;
+        while (*q == ' ' || *q == '\t') q++;
+        char *start = q;
+        while (*q && is_simple_ident_char((unsigned char)*q)) q++;
+        size_t n = (size_t)(q - start);
+        result = n == strlen(token) && strncmp(start, token, n) == 0;
+    } else if (strncmp(s, "def", 3) == 0 && (s[3] == ' ' || s[3] == '\t')) {
+        s += 3;
+        while (*s == ' ' || *s == '\t') s++;
+        if (strncmp(s, "self.", 5) == 0) s += 5;
+        char *start = s;
+        while (*s && is_simple_ident_char((unsigned char)*s)) s++;
+        size_t n = (size_t)(s - start);
+        result = n == strlen(token) && strncmp(start, token, n) == 0;
+    } else {
+        char *start = s;
+        while (*s && is_simple_ident_char((unsigned char)*s)) s++;
+        size_t n = (size_t)(s - start);
+        if (n == strlen(token) && strncmp(start, token, n) == 0) {
+            while (*s == ' ' || *s == '\t') s++;
+            if ((*s == ':' && s[1] != ':') || (*s == '=' && s[1] != '=')) result = true;
+        }
+    }
+    free(tmp);
+    return result;
+}
+
+static void refs_add_location(Buf *out, int *count, const char *uri,
+                              long line, long col, long len) {
+    if (*count > 0) buf_puts(out, ",");
+    buf_puts(out, "{\"uri\":");
+    buf_json_string(out, uri);
+    buf_puts(out, ",\"range\":{\"start\":{\"line\":");
+    buf_printf(out, "%ld,\"character\":%ld},\"end\":{\"line\":%ld,\"character\":%ld}}}",
+               line, col, line, col + len);
+    (*count)++;
+}
+
+static void scan_field_decls_references(Buf *out, int *count, const char *uri,
+                                        const char *text, const char *field_word) {
+    const char *name = field_word[0] == '@' ? field_word + 1 : field_word;
+    size_t nlen = strlen(name);
+    if (nlen == 0) return;
+    const char *p = text;
+    long ln = 0;
+    while (*p) {
+        const char *line_start = p;
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - line_start) : strlen(line_start);
+        char *tmp = strndup(line_start, len);
+        char *s = tmp;
+        while (*s == ' ' || *s == '\t') s++;
+        if (*s && *s != '#' && *s != '\r' &&
+            strncmp(s, name, nlen) == 0 && !is_simple_ident_char((unsigned char)s[nlen])) {
+            char *q = s + nlen;
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q == ':' && q[1] != ':') {
+                refs_add_location(out, count, uri, ln, (long)(s - tmp), (long)nlen);
+            }
+        }
+        free(tmp);
+        if (!nl) break;
+        p = nl + 1;
+        ln++;
+    }
+}
+
+static void scan_references_text(Buf *out, int *count, const char *uri,
+                                 const char *text, const char *word, bool include_decl) {
+    if (!text || !word || !*word) return;
+    bool field = word[0] == '@';
+    const char *p = text;
+    const char *ls = text;
+    long line = 0, col = 0;
+    while (*p) {
+        if (*p == '#') {
+            while (*p && *p != '\n') {
+                p++;
+                col++;
+            }
+            continue;
+        }
+        if (*p == '"') {
+            p++;
+            col++;
+            while (*p && *p != '"') {
+                if (*p == '\\' && p[1]) {
+                    p += 2;
+                    col += 2;
+                } else if (*p == '\n') {
+                    p++;
+                    line++;
+                    col = 0;
+                    ls = p;
+                } else {
+                    p++;
+                    col++;
+                }
+            }
+            if (*p == '"') {
+                p++;
+                col++;
+            }
+            continue;
+        }
+        if (field && *p == '@' && is_simple_ident_char((unsigned char)p[1])) {
+            const char *start = p;
+            p++;
+            while (*p && is_simple_ident_char((unsigned char)*p)) p++;
+            size_t n = (size_t)(p - start);
+            if (n == strlen(word) && strncmp(start, word, n) == 0) {
+                const char *le = strchr(start, '\n');
+                size_t ll = le ? (size_t)(le - ls) : strlen(ls);
+                bool decl = line_declares_symbol(ls, ll, word, true);
+                if (include_decl || !decl) {
+                    refs_add_location(out, count, uri, line, col, (long)n);
+                }
+            }
+            col += (long)n;
+            continue;
+        }
+        if (!field && (isalpha((unsigned char)*p) || *p == '_')) {
+            const char *start = p;
+            p++;
+            while (*p && is_simple_ident_char((unsigned char)*p)) p++;
+            size_t n = (size_t)(p - start);
+            if (n == strlen(word) && strncmp(start, word, n) == 0) {
+                const char *le = strchr(start, '\n');
+                size_t ll = le ? (size_t)(le - ls) : strlen(ls);
+                bool decl = line_declares_symbol(ls, ll, word, false);
+                if (include_decl || !decl) {
+                    refs_add_location(out, count, uri, line, col, (long)n);
+                }
+            }
+            col += (long)n;
+            continue;
+        }
+        if (*p == '\n') {
+            p++;
+            line++;
+            col = 0;
+            ls = p;
+            continue;
+        }
+        p++;
+        col++;
+    }
+    if (field && include_decl) {
+        scan_field_decls_references(out, count, uri, text, word);
+    }
+}
+
+static void handle_references(const char *msg, const char *id_raw) {
+    char *uri = json_get_string(msg, "uri");
+    long line = json_get_number(msg, "line", 0);
+    long col = json_get_number(msg, "character", 0);
+    Doc *d = uri ? doc_find(uri) : NULL;
+    if (!d || !d->text) {
+        send_response_raw(id_raw, "[]");
+        free(uri);
+        return;
+    }
+    CursorSymbol sym;
+    if (!cursor_symbol_at(d->text, line, col, &sym) || !sym.word[0]) {
+        send_response_raw(id_raw, "[]");
+        free(uri);
+        return;
+    }
+    bool include_decl = json_get_bool(msg, "includeDeclaration", false);
+    const char *word = sym.word;
+    Buf out;
+    memset(&out, 0, sizeof(out));
+    buf_puts(&out, "[");
+    int count = 0;
+
+    for (int i = 0; i < g_doc_count; i++) {
+        if (g_docs[i].text) {
+            scan_references_text(&out, &count, g_docs[i].uri, g_docs[i].text,
+                                 word, include_decl);
+        }
+    }
+
+    PathList files;
+    memset(&files, 0, sizeof(files));
+    char *src_root = find_source_root(d->path);
+    char *std_root = find_std_root();
+    bool in_std = std_root && path_under_dir(d->path, std_root);
+    if (in_std) {
+        collect_tash_files(std_root, &files);
+    } else if (src_root) {
+        collect_tash_files(src_root, &files);
+    }
+    free(src_root);
+    free(std_root);
+    if (files.count > 1) qsort(files.paths, (size_t)files.count, sizeof(char *), path_cmp);
+    for (int i = 0; i < files.count; i++) {
+        const char *path = files.paths[i];
+        if (path_is_open_doc(path)) continue;
+        char *text = read_text_file(path);
+        if (!text) continue;
+        char *furi = path_to_uri(path);
+        scan_references_text(&out, &count, furi, text, word, include_decl);
+        free(furi);
+        free(text);
+    }
+    pathlist_free(&files);
+    buf_puts(&out, "]");
+    send_response_raw(id_raw, out.data);
+    free(out.data);
     free(uri);
 }
 
@@ -1518,7 +2282,19 @@ static char *read_message(void) {
     }
     if (content_length < 0) return NULL;
     char *body = xcalloc((size_t)content_length + 1, 1);
-    size_t got = fread(body, 1, (size_t)content_length, stdin);
+    size_t want = (size_t)content_length, got = 0;
+    while (got < want) {
+        size_t n = fread(body + got, 1, want - got, stdin);
+        if (n == 0) {
+            if (ferror(stdin) && errno == EINTR) {
+                clearerr(stdin);
+                continue;
+            }
+            free(body);
+            return NULL;
+        }
+        got += n;
+    }
     body[got] = '\0';
     return body;
 }
@@ -1586,6 +2362,7 @@ int main(void) {
                     "{\"capabilities\":{"
                     "\"textDocumentSync\":{\"openClose\":true,\"change\":1},"
                     "\"hoverProvider\":true,\"definitionProvider\":true,"
+                    "\"referencesProvider\":true,"
                     "\"documentFormattingProvider\":true,"
                     "\"documentSymbolProvider\":true,"
                     "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]}"
@@ -1648,6 +2425,8 @@ int main(void) {
                 handle_hover(msg, id_raw);
             } else if (strcmp(method, "textDocument/definition") == 0) {
                 handle_definition(msg, id_raw);
+            } else if (strcmp(method, "textDocument/references") == 0) {
+                handle_references(msg, id_raw);
             } else if (strcmp(method, "textDocument/formatting") == 0) {
                 handle_formatting(msg, id_raw);
             } else if (strcmp(method, "textDocument/documentSymbol") == 0) {

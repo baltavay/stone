@@ -616,6 +616,105 @@ else
     fail_test "lsp-qualified-type-definition: $(head -c 1600 "$TMP/lsp_qual.out")"
 fi
 
+mkdir -p "$TMP/fix/src"
+cat > "$TMP/fix/src/lib.tash" <<'EOF'
+module Demo::Widget
+  name : String
+
+  def initialize(@name : String)
+    @name
+  end
+
+  def title : String
+    @name
+  end
+
+  def self.build : Demo::Widget
+    new("x")
+  end
+end
+
+module Demo::Runner
+  def self.run(w : Demo::Widget) : String
+    w.title
+  end
+end
+EOF
+cat > "$TMP/fix/src/app.tash" <<'EOF'
+require "./lib"
+
+module Demo::App
+  def self.main
+    w = Demo::Widget.new("hi")
+    w.title
+    Demo::Widget.build.title
+  end
+end
+EOF
+FIX_APP="file://$TMP/fix/src/app.tash"
+FIX_LIB="file://$TMP/fix/src/lib.tash"
+FIX_APP_TEXT='require \"./lib\"\n\nmodule Demo::App\n  def self.main\n    w = Demo::Widget.new(\"hi\")\n    w.title\n    Demo::Widget.build.title\n  end\nend\n'
+FIX_LIB_TEXT='module Demo::Widget\n  name : String\n\n  def initialize(@name : String)\n    @name\n  end\n\n  def title : String\n    @name\n  end\n\n  def self.build : Demo::Widget\n    new(\"x\")\n  end\nend\n\nmodule Demo::Runner\n  def self.run(w : Demo::Widget) : String\n    w.title\n  end\nend\n'
+send_split() {
+    local m="$1"
+    local len=${#m}
+    local cut=$((len / 2))
+    printf 'Content-Length: %d\r\n\r\n%s' "$len" "${m:0:cut}"
+    sleep 0.02
+    printf '%s' "${m:cut}"
+}
+{
+    send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    send '{"jsonrpc":"2.0","method":"initialized","params":{}}'
+    send "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\",\"languageId\":\"tash\",\"version\":1,\"text\":\"$FIX_APP_TEXT\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\"},\"position\":{\"line\":4,\"character\":22}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\"},\"position\":{\"line\":5,\"character\":8}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\"},\"position\":{\"line\":6,\"character\":19}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\"},\"position\":{\"line\":6,\"character\":25}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\"},\"position\":{\"line\":5,\"character\":8},\"context\":{\"includeDeclaration\":true}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\"},\"position\":{\"line\":5,\"character\":8},\"context\":{\"includeDeclaration\":false}}}"
+    send_split "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_LIB\",\"languageId\":\"tash\",\"version\":1,\"text\":\"$FIX_LIB_TEXT\"}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_LIB\"},\"position\":{\"line\":4,\"character\":6}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_LIB\"},\"position\":{\"line\":4,\"character\":6},\"context\":{\"includeDeclaration\":true}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_LIB\"},\"position\":{\"line\":4,\"character\":6},\"context\":{\"includeDeclaration\":false}}}"
+    send "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_LIB\"},\"position\":{\"line\":18,\"character\":6}}}"
+    send_split "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"$FIX_APP\"},\"position\":{\"line\":5,\"character\":8}}}"
+    send '{"jsonrpc":"2.0","id":13,"method":"shutdown","params":{}}'
+    send '{"jsonrpc":"2.0","method":"exit","params":{}}'
+} | timeout 10 "$ROOT/build/tash-lsp" >"$TMP/lsp_fix.out" 2>"$TMP/lsp_fix.err" || true
+LFIX=$(cat "$TMP/lsp_fix.out")
+R2=$(printf '%s\n' "$LFIX" | grep '"id":2' || true)
+R3=$(printf '%s\n' "$LFIX" | grep '"id":3' || true)
+R4=$(printf '%s\n' "$LFIX" | grep '"id":4' || true)
+R5=$(printf '%s\n' "$LFIX" | grep '"id":5' || true)
+R6=$(printf '%s\n' "$LFIX" | grep '"id":6' || true)
+R7=$(printf '%s\n' "$LFIX" | grep '"id":7' || true)
+R8=$(printf '%s\n' "$LFIX" | grep '"id":8' || true)
+R9=$(printf '%s\n' "$LFIX" | grep '"id":9' || true)
+R10=$(printf '%s\n' "$LFIX" | grep '"id":10' || true)
+R11=$(printf '%s\n' "$LFIX" | grep '"id":11' || true)
+R12=$(printf '%s\n' "$LFIX" | grep '"id":12' || true)
+if [[ "$LFIX" == *'"referencesProvider":true'* ]] && \
+   [[ "$R2" == *"\"uri\":\"$FIX_LIB\""* && "$R2" == *'"line":3,"character":6'* ]] && \
+   [[ "$R3" == *"\"uri\":\"$FIX_LIB\""* && "$R3" == *'"line":7,"character":6'* ]] && \
+   [[ "$R4" == *"\"uri\":\"$FIX_LIB\""* && "$R4" == *'"line":11,"character":11'* ]] && \
+   [[ "$R5" == *"\"uri\":\"$FIX_LIB\""* && "$R5" == *'"line":7,"character":6'* ]] && \
+   [[ "$R8" == *"\"uri\":\"$FIX_LIB\""* && "$R8" == *'"line":1,"character":2'* ]] && \
+   [[ "$R11" == *"\"uri\":\"$FIX_LIB\""* && "$R11" == *'"line":7,"character":6'* ]] && \
+   [[ "$R12" == *"\"uri\":\"$FIX_LIB\""* && "$R12" == *'"line":7,"character":6'* ]]; then
+    pass_test "lsp-definition-blank-lines-fields-constructors"
+else
+    fail_test "lsp-definition-blank-lines-fields-constructors: $(head -c 2200 "$TMP/lsp_fix.out")"
+fi
+if [[ "$R6" == *'"line":7,"character":6'* && "$R6" == *'"line":5,"character":6'* ]] && \
+   [[ "$R7" != *'"line":7,"character":6'* && "$R7" == *'"line":5,"character":6'* ]] && \
+   [[ "$R9" == *'"line":1,"character":2'* && "$R9" != *"std/http/upload.tash"* ]] && \
+   [[ "$R10" != *'"line":1,"character":2'* && "$R10" == *'"line":4,"character":4'* ]]; then
+    pass_test "lsp-references-include-declaration-and-field"
+else
+    fail_test "lsp-references-include-declaration-and-field: $(head -c 2200 "$TMP/lsp_fix.out")"
+fi
+
 if command -v tree-sitter >/dev/null 2>&1; then
     ts_ok=1
     for f in \
