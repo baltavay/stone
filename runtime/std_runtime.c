@@ -3208,6 +3208,8 @@ typedef struct HttpConn {
     void *h2;
     HttpAsyncJob *async_job;
     int async_pending;
+    int closing;
+    int h2_pending_count;
     struct HttpConn *next;
 } HttpConn;
 
@@ -3501,27 +3503,6 @@ typedef struct TashHttpCtxData {
     void *response;
     void *conn;
 } TashHttpCtxData;
-
-typedef struct HttpIsolatedCall {
-    HttpCtxHandlerFn fn;
-    void *ctx;
-} HttpIsolatedCall;
-
-static void http_ctx_isolated_thunk(void *env) {
-    HttpIsolatedCall *call = (HttpIsolatedCall *)env;
-    if (call != NULL && call->fn != NULL) call->fn(call->ctx);
-}
-
-static int http_call_ctx_handler(HttpServer *s, void *ctx) {
-    if (s == NULL || s->ctx_handler == NULL) return 0;
-    HttpIsolatedCall *call = (HttpIsolatedCall *)GC_MALLOC(sizeof(HttpIsolatedCall));
-    if (call == NULL) return 0;
-    call->fn = s->ctx_handler;
-    call->ctx = ctx;
-    void *proc = tash_proc_new((void *)http_ctx_isolated_thunk, call);
-    if (proc == NULL) return 0;
-    return tash_process_run_isolated(proc) ? 1 : 0;
-}
 
 typedef struct HttpStream {
     uint32_t magic;
@@ -3948,10 +3929,13 @@ static void conn_clear_async(HttpConn *c) {
     c->async_pending = 0;
 }
 
-static void conn_close(HttpWorker *w, HttpConn *c) {
+static void conn_close_final(HttpWorker *w, HttpConn *c) {
     conn_clear_async(c);
-    epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
-    close(c->fd);
+    if (c->fd >= 0) {
+        epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
+        close(c->fd);
+        c->fd = -1;
+    }
     conn_remove(w, c);
     http_h2_cleanup(c);
     if (c->owned_resp != NULL) free(c->owned_resp);
@@ -3960,6 +3944,19 @@ static void conn_close(HttpWorker *w, HttpConn *c) {
     if (c->stream_headers != NULL) free(c->stream_headers);
     if (c->stream_ws_accept != NULL) free(c->stream_ws_accept);
     free(c);
+}
+
+static void conn_close(HttpWorker *w, HttpConn *c) {
+    if (c->h2_pending_count > 0) {
+        c->closing = 1;
+        if (c->fd >= 0) {
+            epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
+            close(c->fd);
+            c->fd = -1;
+        }
+        return;
+    }
+    conn_close_final(w, c);
 }
 
 static void conn_detach(HttpWorker *w, HttpConn *c) {
@@ -4138,6 +4135,10 @@ struct HttpAsyncJob {
     int failed;
     int stream_mode;
     void *stream_proc;
+    int protocol;
+    int32_t stream_id;
+    void *h2_conn;
+    char raw_headers_buf[8192];
     HttpAsyncJob *next_ready;
 };
 
@@ -4150,10 +4151,12 @@ static void http_async_cleanup(void *arg, int failed) {
     HttpAsyncJob *job = (HttpAsyncJob *)arg;
     if (job == NULL) return;
     job->failed = failed;
-    HttpConn *c = job->conn;
-    if (c != NULL) {
-        job->stream_mode = c->streaming_mode;
-        job->stream_proc = c->stream_proc;
+    if (job->protocol == 0) {
+        HttpConn *c = job->conn;
+        if (c != NULL) {
+            job->stream_mode = c->streaming_mode;
+            job->stream_proc = c->stream_proc;
+        }
     }
     HttpWorkerShared *sh = job->shared;
     if (sh == NULL) return;
@@ -4367,8 +4370,11 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         job->remote_addr_v.data = job->peer_ip;
         const char *hdr_start = line_end + 2;
         size_t hdr_len = end > hdr_start ? (size_t)(end - hdr_start) : 0;
-        job->raw_headers_v.len = (int64_t)hdr_len;
-        job->raw_headers_v.data = hdr_start;
+        size_t raw_copy = hdr_len < sizeof(job->raw_headers_buf) ? hdr_len : sizeof(job->raw_headers_buf) - 1;
+        if (raw_copy > 0) memcpy(job->raw_headers_buf, hdr_start, raw_copy);
+        job->raw_headers_buf[raw_copy] = '\0';
+        job->raw_headers_v.len = (int64_t)raw_copy;
+        job->raw_headers_v.data = job->raw_headers_buf;
         job->body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
         job->req.method = &job->method_v;
         job->req.path = &job->path_v;
@@ -4435,12 +4441,19 @@ typedef struct H2Response {
     size_t off;
 } H2Response;
 
+typedef struct HttpH2Pending {
+    HttpAsyncJob *job;
+    struct HttpH2Pending *next;
+} HttpH2Pending;
+
 typedef struct H2Conn {
     nghttp2_session *session;
     HttpServer *server;
     HttpWorker *worker;
     HttpConn *conn;
     H2Request *requests;
+    HttpH2Pending *pending;
+    int pending_count;
 } H2Conn;
 
 static H2Request *h2_find_request(H2Conn *h2, int32_t stream_id) {
@@ -4572,67 +4585,15 @@ static int h2_flush(HttpWorker *w, HttpConn *c) {
     return 0;
 }
 
-static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
-    HttpServer *s = h2->server;
-    HttpConn *c = h2->conn;
-    if (req->handled) return 0;
-    req->handled = 1;
-    TashHttpReqData treq;
-    TashHttpResData tres;
-    memset(&treq, 0, sizeof(treq));
-    memset(&tres, 0, sizeof(tres));
-    char cookie_buf[4096];
-    size_t cookie_len = http_header_copy(req->headers, req->headers_len, "cookie", cookie_buf, sizeof(cookie_buf));
-    char ctype_buf[512];
-    size_t ctype_len = http_header_copy(req->headers, req->headers_len, "content-type", ctype_buf, sizeof(ctype_buf));
-    char referer_buf[2048];
-    size_t referer_len = http_header_copy(req->headers, req->headers_len, "referer", referer_buf, sizeof(referer_buf));
-    char ua_buf[1024];
-    size_t ua_len = http_header_copy(req->headers, req->headers_len, "user-agent", ua_buf, sizeof(ua_buf));
-    TashStrView method_v = { (int64_t)strlen(req->method), req->method };
-    TashStrView path_v = { (int64_t)strlen(req->path), req->path };
-    TashStrView query_v = { (int64_t)strlen(req->query), req->query };
-    const char *locale_val = http_cookie_locale(req->headers, req->headers_len);
-    TashStrView locale_v = { 2, locale_val };
-    TashStrView cookies_v = { (int64_t)cookie_len, cookie_buf };
-    TashStrView ctype_v = { (int64_t)ctype_len, ctype_buf };
-    TashStrView referer_v = { (int64_t)referer_len, referer_buf };
-    TashStrView ua_v = { (int64_t)ua_len, ua_buf };
-    TashStrView ip_v = { (int64_t)strlen(c->peer_ip), c->peer_ip };
-    TashStrView raw_v = { (int64_t)req->headers_len, req->headers };
-    void *body_str = req->body_len > 0 ? tash_str_new(req->body, (int64_t)req->body_len) : s->empty_str;
-    treq.method = &method_v;
-    treq.path = &path_v;
-    treq.query = &query_v;
-    treq.body = body_str;
-    treq.locale = &locale_v;
-    treq.cookies = &cookies_v;
-    treq.content_type = &ctype_v;
-    treq.referer = &referer_v;
-    treq.user_agent = &ua_v;
-    treq.remote_addr = &ip_v;
-    treq.raw_headers = &raw_v;
-    tres.status = 200;
-    tres.content_type = s->default_content_type;
-    tres.body = s->empty_str;
-    tres.headers = s->empty_str;
-    TashHttpCtxData tctx;
-    tctx.request = &treq;
-    tctx.response = &tres;
-    tctx.conn = NULL;
-    if (!http_call_ctx_handler(s, &tctx)) {
-        tres.status = 500;
-        tres.content_type = s->default_content_type;
-        tres.body = tash_str_new("Internal Server Error", 21);
-        tres.headers = s->empty_str;
-    }
-    int status = (int)tres.status;
+static int h2_send_response(H2Conn *h2, int32_t stream_id, int64_t status_in,
+                            void *ctv, void *bdv, void *ehv) {
+    int status = (int)status_in;
     if (status <= 0) status = 200;
-    const char *ct = tres.content_type != NULL ? str_data(tres.content_type) : "text/plain";
-    const char *bd = tres.body != NULL ? str_data(tres.body) : "";
-    size_t bdlen = tres.body != NULL ? (size_t)str_len(tres.body) : 0;
-    const char *eh = tres.headers != NULL ? str_data(tres.headers) : "";
-    size_t ehlen = tres.headers != NULL ? (size_t)str_len(tres.headers) : 0;
+    const char *ct = ctv != NULL ? str_data(ctv) : "text/plain";
+    const char *bd = bdv != NULL ? str_data(bdv) : "";
+    size_t bdlen = bdv != NULL ? (size_t)str_len(bdv) : 0;
+    const char *eh = ehv != NULL ? str_data(ehv) : "";
+    size_t ehlen = ehv != NULL ? (size_t)str_len(ehv) : 0;
     nghttp2_nv *nva = (nghttp2_nv *)calloc(3 + (ehlen / 4) + 4, sizeof(nghttp2_nv));
     if (nva == NULL) return NGHTTP2_ERR_CALLBACK_FAILURE;
     char status_buf[16];
@@ -4669,15 +4630,18 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
     }
     size_t pos = 0;
     while (pos < ehlen) {
-        size_t end = pos;
-        while (end + 1 < ehlen && !(eh[end] == '\r' && eh[end + 1] == '\n')) end++;
-        size_t len = end - pos;
+        size_t hend = pos;
+        while (hend + 1 < ehlen && !(eh[hend] == '\r' && eh[hend + 1] == '\n')) hend++;
+        size_t len = hend - pos;
         size_t colon = 0;
         while (colon < len && eh[pos + colon] != ':') colon++;
         if (colon > 0 && colon < len) {
             size_t vstart = pos + colon + 1;
             size_t vlen = len - colon - 1;
-            while (vlen > 0 && (eh[vstart] == ' ' || eh[vstart] == '\t')) { vstart++; vlen--; }
+            while (vlen > 0 && (eh[vstart] == ' ' || eh[vstart] == '\t')) {
+                vstart++;
+                vlen--;
+            }
             if (vlen > 0 && vlen < 2048) {
                 char hname[128];
                 size_t hn = colon < sizeof(hname) - 1 ? colon : sizeof(hname) - 1;
@@ -4686,7 +4650,8 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
                 char hval[2048];
                 memcpy(hval, eh + vstart, vlen);
                 hval[vlen] = '\0';
-                if (strncasecmp(hname, "connection", 10) != 0 && strncasecmp(hname, "transfer-encoding", 17) != 0 &&
+                if (strncasecmp(hname, "connection", 10) != 0 &&
+                    strncasecmp(hname, "transfer-encoding", 17) != 0 &&
                     strncasecmp(hname, "content-length", 14) != 0) {
                     nva[nvlen].name = (uint8_t *)strdup(hname);
                     nva[nvlen].namelen = hn;
@@ -4697,7 +4662,7 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
                 }
             }
         }
-        pos = end + 2;
+        pos = hend + 2;
     }
     H2Response *resp = (H2Response *)calloc(1, sizeof(H2Response));
     if (resp == NULL) {
@@ -4713,12 +4678,12 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
     nghttp2_data_provider prd;
     prd.source.ptr = resp;
     prd.read_callback = h2_data_read;
-    int rc = nghttp2_submit_response(h2->session, req->stream_id, nva, nvlen,
+    int rc = nghttp2_submit_response(h2->session, stream_id, nva, nvlen,
                                      bdlen > 0 ? &prd : NULL);
-    /* Submit copies names/values, but free our strdup'd pieces. */
     for (size_t i = 0; i < nvlen; i++) {
         if (nva[i].flags == NGHTTP2_NV_FLAG_NONE &&
-            nva[i].value != (uint8_t *)ct && nva[i].value != (uint8_t *)status_buf &&
+            nva[i].value != (uint8_t *)ct &&
+            nva[i].value != (uint8_t *)status_buf &&
             nva[i].name != (uint8_t *)":status" &&
             nva[i].name != (uint8_t *)"content-type" &&
             nva[i].name != (uint8_t *)"content-length") {
@@ -4734,9 +4699,146 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
         free(resp);
         return rc;
     }
-    nghttp2_session_set_stream_user_data(h2->session, req->stream_id, resp);
-    (void)w;
+    nghttp2_session_set_stream_user_data(h2->session, stream_id, resp);
     return 0;
+}
+
+static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
+    HttpServer *s = h2->server;
+    HttpConn *c = h2->conn;
+    if (req->handled) return 0;
+    req->handled = 1;
+    HttpAsyncJob *job = (HttpAsyncJob *)GC_MALLOC(sizeof(HttpAsyncJob));
+    if (job == NULL) return NGHTTP2_ERR_CALLBACK_FAILURE;
+    memset(job, 0, sizeof(*job));
+    job->fn = s->ctx_handler;
+    job->protocol = 1;
+    job->stream_id = req->stream_id;
+    job->h2_conn = h2;
+    job->shared = w->shared;
+    job->conn = c;
+    size_t mlen = strlen(req->method);
+    if (mlen >= sizeof(job->method)) mlen = sizeof(job->method) - 1;
+    memcpy(job->method, req->method, mlen);
+    job->method[mlen] = '\0';
+    job->method_v.len = (int64_t)mlen;
+    job->method_v.data = job->method;
+    size_t plen = strlen(req->path);
+    if (plen >= sizeof(job->path)) plen = sizeof(job->path) - 1;
+    memcpy(job->path, req->path, plen);
+    job->path[plen] = '\0';
+    job->path_v.len = (int64_t)plen;
+    job->path_v.data = job->path;
+    size_t qlen = strlen(req->query);
+    if (qlen >= sizeof(job->query)) qlen = sizeof(job->query) - 1;
+    memcpy(job->query, req->query, qlen);
+    job->query[qlen] = '\0';
+    job->query_v.len = (int64_t)qlen;
+    job->query_v.data = job->query;
+    size_t rlen = req->headers_len;
+    if (rlen >= sizeof(job->raw_headers_buf)) rlen = sizeof(job->raw_headers_buf) - 1;
+    if (rlen > 0) memcpy(job->raw_headers_buf, req->headers, rlen);
+    job->raw_headers_buf[rlen] = '\0';
+    job->raw_headers_v.len = (int64_t)rlen;
+    job->raw_headers_v.data = job->raw_headers_buf;
+    const char *locale_val = http_cookie_locale(req->headers, req->headers_len);
+    job->locale_buf[0] = locale_val[0];
+    job->locale_buf[1] = locale_val[1];
+    job->locale_buf[2] = '\0';
+    job->locale_v.len = 2;
+    job->locale_v.data = job->locale_buf;
+    size_t cookie_len = http_header_copy(req->headers, req->headers_len, "cookie", job->cookie_buf, sizeof(job->cookie_buf));
+    job->cookies_v.len = (int64_t)cookie_len;
+    job->cookies_v.data = job->cookie_buf;
+    size_t ctype_len = http_header_copy(req->headers, req->headers_len, "content-type", job->ctype_buf, sizeof(job->ctype_buf));
+    job->ctype_v.len = (int64_t)ctype_len;
+    job->ctype_v.data = job->ctype_buf;
+    size_t referer_len = http_header_copy(req->headers, req->headers_len, "referer", job->referer_buf, sizeof(job->referer_buf));
+    job->referer_v.len = (int64_t)referer_len;
+    job->referer_v.data = job->referer_buf;
+    size_t ua_len = http_header_copy(req->headers, req->headers_len, "user-agent", job->ua_buf, sizeof(job->ua_buf));
+    job->user_agent_v.len = (int64_t)ua_len;
+    job->user_agent_v.data = job->ua_buf;
+    memcpy(job->peer_ip, c->peer_ip, sizeof(job->peer_ip));
+    job->remote_addr_v.len = (int64_t)strlen(job->peer_ip);
+    job->remote_addr_v.data = job->peer_ip;
+    job->body_str = req->body_len > 0 ? tash_str_new(req->body, (int64_t)req->body_len) : s->empty_str;
+    job->req.method = &job->method_v;
+    job->req.path = &job->path_v;
+    job->req.query = &job->query_v;
+    job->req.body = job->body_str;
+    job->req.locale = &job->locale_v;
+    job->req.cookies = &job->cookies_v;
+    job->req.content_type = &job->ctype_v;
+    job->req.referer = &job->referer_v;
+    job->req.user_agent = &job->user_agent_v;
+    job->req.remote_addr = &job->remote_addr_v;
+    job->req.raw_headers = &job->raw_headers_v;
+    job->res.status = 200;
+    job->res.content_type = s->default_content_type;
+    job->res.body = s->empty_str;
+    job->res.headers = s->empty_str;
+    job->ctx.request = &job->req;
+    job->ctx.response = &job->res;
+    job->ctx.conn = NULL;
+    HttpH2Pending *pending = (HttpH2Pending *)GC_MALLOC(sizeof(HttpH2Pending));
+    if (pending == NULL) return NGHTTP2_ERR_CALLBACK_FAILURE;
+    pending->job = job;
+    pending->next = h2->pending;
+    h2->pending = pending;
+    h2->pending_count++;
+    c->h2_pending_count++;
+    pthread_mutex_lock(&w->shared->mu);
+    w->shared->inflight++;
+    pthread_mutex_unlock(&w->shared->mu);
+    void *proc = tash_proc_new((void *)http_async_thunk, job);
+    if (proc == NULL) {
+        http_async_cleanup(job, 1);
+        return 0;
+    }
+    job->pid = tash_process_spawn_cleanup_raw(proc, http_async_cleanup, job);
+    return 0;
+}
+
+static void h2_remove_pending(H2Conn *h2, HttpAsyncJob *job, HttpConn *c) {
+    HttpH2Pending **pp = &h2->pending;
+    while (*pp != NULL) {
+        if ((*pp)->job == job) {
+            *pp = (*pp)->next;
+            if (h2->pending_count > 0) h2->pending_count--;
+            if (c != NULL && c->h2_pending_count > 0) c->h2_pending_count--;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static void h2_async_complete(HttpWorker *w, HttpAsyncJob *job) {
+    H2Conn *h2 = (H2Conn *)job->h2_conn;
+    if (h2 == NULL || h2->conn == NULL) return;
+    HttpConn *c = h2->conn;
+    if (c->closing) {
+        h2_remove_pending(h2, job, c);
+        if (h2->pending_count == 0 && c->closing) conn_close_final(w, c);
+        return;
+    }
+    HttpServer *s = h2->server;
+    if (job->failed) {
+        job->res.status = 500;
+        job->res.content_type = s->default_content_type;
+        job->res.body = tash_str_new("Internal Server Error", 21);
+        job->res.headers = s->empty_str;
+    }
+    int rc = h2_send_response(h2, job->stream_id, job->res.status,
+                              job->res.content_type, job->res.body, job->res.headers);
+    h2_remove_pending(h2, job, c);
+    if (rc == 0) {
+        if (h2_flush(w, c) != 0) {
+            conn_close(w, c);
+            return;
+        }
+    }
+    if (c->closing && h2->pending_count == 0) conn_close_final(w, c);
 }
 
 static int h2_on_frame_recv(nghttp2_session *session, const nghttp2_frame *frame,
@@ -4782,6 +4884,7 @@ static int h2_on_stream_close(nghttp2_session *session, int32_t stream_id,
 static void http_h2_cleanup(HttpConn *c) {
     if (c == NULL || c->h2 == NULL) return;
     H2Conn *h2 = (H2Conn *)c->h2;
+    GC_remove_roots(&h2->pending, &h2->pending + 1);
     if (h2->session != NULL) nghttp2_session_del(h2->session);
     H2Request *r = h2->requests;
     while (r != NULL) {
@@ -4818,6 +4921,7 @@ static int h2_init(HttpWorker *w, HttpConn *c) {
     }
     nghttp2_session_callbacks_del(cbs);
     c->h2 = h2;
+    GC_add_roots(&h2->pending, &h2->pending + 1);
     nghttp2_settings_entry iv[1] = { { NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 100 } };
     if (nghttp2_submit_settings(h2->session, NGHTTP2_FLAG_NONE, iv, 1) != 0) {
         http_h2_cleanup(c);
@@ -4951,6 +5055,10 @@ static void http_clear_stream_state(HttpConn *c) {
 
 static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_t *completed,
                                 int64_t max_requests, atomic_int *stop) {
+    if (job->protocol == 1) {
+        h2_async_complete(w, job);
+        return;
+    }
     HttpConn *c = job->conn;
     if (c == NULL || c->async_job != job || !c->async_pending) return;
     HttpServer *s = w->server;
@@ -5025,6 +5133,14 @@ static void http_worker_shutdown(HttpWorker *w, HttpWorkerShared *shared) {
         if (c->async_job != NULL && c->async_job->pid > 0) {
             tash_process_kill_pid(c->async_job->pid);
         }
+        if (c->h2 != NULL) {
+            H2Conn *h2 = (H2Conn *)c->h2;
+            HttpH2Pending *p = h2->pending;
+            while (p != NULL) {
+                if (p->job != NULL && p->job->pid > 0) tash_process_kill_pid(p->job->pid);
+                p = p->next;
+            }
+        }
     }
     pthread_mutex_lock(&shared->mu);
     while (shared->inflight > 0) {
@@ -5035,8 +5151,7 @@ static void http_worker_shutdown(HttpWorker *w, HttpWorkerShared *shared) {
     pthread_mutex_unlock(&shared->mu);
     while (w->conns != NULL) {
         HttpConn *c = w->conns;
-        conn_clear_async(c);
-        conn_close(w, c);
+        conn_close_final(w, c);
     }
 }
 
@@ -5143,7 +5258,7 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
                 continue;
             }
             HttpConn *c = (HttpConn *)events[i].data.ptr;
-            if (c->async_pending) continue;
+            if (c->async_pending || c->closing) continue;
             if ((events[i].events & (EPOLLERR | EPOLLHUP)) != 0) {
                 conn_close(w, c);
                 continue;

@@ -566,14 +566,15 @@ end
   lightweight processes run on blocking workers while the calling process parks, so
   normal scheduler workers stay responsive.
 
-HTTP/1 request handlers run asynchronously in isolated lightweight processes: a parked
-handler (sleep, blocking offload, message wait) does not block the HTTP epoll worker or
-other connections, and responses are delivered back to the owning worker through an
-eventfd completion queue. HTTP/2 requests and stream/WebSocket callbacks also run in
-isolated lightweight processes (HTTP/2 dispatch is synchronous per request; stream and
-WebSocket callbacks are process-native and socket waits park the process). A Tash-level
-`panic` or uncaught exception returns 500 or closes that connection without terminating
-the server. SSE and WebSocket callbacks run directly as lightweight processes
+HTTP/1 and cleartext HTTP/2 request handlers run asynchronously in isolated lightweight
+processes: a parked handler (sleep, blocking offload, message wait) does not block the
+HTTP epoll worker or other connections, and responses are delivered back to the owning
+worker through an eventfd completion queue. HTTP/2 streams are multiplexed per
+connection and responses are submitted on the owning worker when each handler process
+finishes; connection teardown is deferred while streams are pending. Stream/WebSocket
+callbacks also run in isolated lightweight processes and socket waits park the process.
+A Tash-level `panic` or uncaught exception returns 500 or closes that connection without
+terminating the server. SSE and WebSocket callbacks run directly as lightweight processes
 (no per-connection pthread); a runtime cleanup callback closes the socket if the handler
 exits or panics. Implementation limits: structured `Std::Term` values cover atoms,
 strings, binaries, integers, floats, pids, tuples, lists, and maps, but not functions or
