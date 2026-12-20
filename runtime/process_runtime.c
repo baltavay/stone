@@ -151,6 +151,13 @@ typedef struct TashLink {
     struct TashLink *next;
 } TashLink;
 
+typedef struct TashFunEntry {
+    char *name;
+    int64_t name_len;
+    void *proc;
+    struct TashFunEntry *next;
+} TashFunEntry;
+
 static pthread_mutex_t g_conc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
 
@@ -167,6 +174,7 @@ static pthread_t g_io_thread;
 static TashMonitor *g_monitors = NULL;
 static int64_t g_next_monitor_ref = 1;
 static TashLink *g_links = NULL;
+static TashFunEntry *g_fun_registry = NULL;
 static TashTimer *g_timers = NULL;
 static int64_t g_next_timer_id = 1;
 static int g_process_count = 0;
@@ -1139,6 +1147,84 @@ int64_t tash_process_spawn_dirty_named_raw(void *name, void *proc) {
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return p->pid;
+}
+
+static TashFunEntry *fun_find_locked(const char *name, int64_t name_len) {
+    TashFunEntry *e = g_fun_registry;
+    while (e != NULL) {
+        if (e->name_len == name_len && (name_len == 0 || memcmp(e->name, name, (size_t)name_len) == 0)) {
+            return e;
+        }
+        e = e->next;
+    }
+    return NULL;
+}
+
+int8_t tash_process_register_factory_raw(void *name, void *proc) {
+    ensure_conc_init();
+    if (name == NULL || proc == NULL) return 0;
+    const char *n = str_data_safe(name);
+    int64_t nl = str_len_safe(name);
+    pthread_mutex_lock(&g_conc_lock);
+    TashFunEntry *e = fun_find_locked(n, nl);
+    if (e != NULL) {
+        e->proc = proc;
+        pthread_mutex_unlock(&g_conc_lock);
+        return 1;
+    }
+    e = (TashFunEntry *)GC_MALLOC(sizeof(TashFunEntry));
+    if (e == NULL) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 0;
+    }
+    e->name = (char *)GC_MALLOC((size_t)nl + 1);
+    if (e->name == NULL) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 0;
+    }
+    if (nl > 0) memcpy(e->name, n, (size_t)nl);
+    e->name[nl] = '\0';
+    e->name_len = nl;
+    e->proc = proc;
+    e->next = g_fun_registry;
+    g_fun_registry = e;
+    pthread_mutex_unlock(&g_conc_lock);
+    return 1;
+}
+
+int8_t tash_process_unregister_factory_raw(void *name) {
+    ensure_conc_init();
+    if (name == NULL) return 0;
+    const char *n = str_data_safe(name);
+    int64_t nl = str_len_safe(name);
+    pthread_mutex_lock(&g_conc_lock);
+    int removed = 0;
+    TashFunEntry **pp = &g_fun_registry;
+    while (*pp != NULL) {
+        TashFunEntry *e = *pp;
+        if (e->name_len == nl && (nl == 0 || memcmp(e->name, n, (size_t)nl) == 0)) {
+            *pp = e->next;
+            e->next = NULL;
+            removed = 1;
+        } else {
+            pp = &e->next;
+        }
+    }
+    pthread_mutex_unlock(&g_conc_lock);
+    return removed ? 1 : 0;
+}
+
+int64_t tash_process_spawn_factory_raw(void *name) {
+    ensure_conc_init();
+    if (name == NULL) return 0;
+    const char *n = str_data_safe(name);
+    int64_t nl = str_len_safe(name);
+    pthread_mutex_lock(&g_conc_lock);
+    TashFunEntry *e = fun_find_locked(n, nl);
+    void *proc = e != NULL ? e->proc : NULL;
+    pthread_mutex_unlock(&g_conc_lock);
+    if (proc == NULL) return 0;
+    return tash_process_spawn_raw(proc);
 }
 
 int64_t tash_process_spawn_raw(void *proc) {

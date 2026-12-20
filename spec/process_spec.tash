@@ -707,6 +707,49 @@ describe "processes" do
     expect(stuck_down.value).to eq("DOWN:#{stuck_pid}:killed")
   end
 
+  it "runs dynamic supervisors with runtime child specs" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    factory : Proc(Void) = proc do
+      Std::Process.send_term(main, Std::Term::Pid.new(Std::Process.current))
+      msg = Std::Process.receive
+      panic("dyn_fail") if msg == "boom"
+    end
+    sup = Std::Supervisor.start_dynamic(2, 60)
+    expect(sup > 0).to be_true
+    expect(Std::Supervisor.start_child(sup, "dyn-worker", factory, "permanent", 200)).to be_true
+    first = Std::Process.receive_term_timeout(2000)
+    expect(first.some?).to be_true
+    first_pid = -1
+    first_value = first.value
+    case first_value
+    when Std::Term::Pid
+      first_pid = first_value.value
+    end
+    expect(first_pid > 0).to be_true
+    expect(Std::Process.send(first_pid, "boom")).to be_true
+    second = Std::Process.receive_term_timeout(2000)
+    expect(second.some?).to be_true
+    second_pid = -1
+    second_value = second.value
+    case second_value
+    when Std::Term::Pid
+      second_pid = second_value.value
+    end
+    expect(second_pid > 0).to be_true
+    expect(second_pid != first_pid).to be_true
+    expect(Std::Process.monitor(second_pid)).to be_true
+    expect(Std::Supervisor.terminate_child(sup, "dyn-worker")).to be_true
+    child_down = Std::Process.receive_timeout(2000)
+    expect(child_down.some?).to be_true
+    expect(child_down.value.starts_with("DOWN:#{second_pid}:")).to be_true
+    expect(Std::Process.monitor(sup)).to be_true
+    expect(Std::Supervisor.stop_dynamic(sup)).to be_true
+    sup_down = Std::Process.receive_timeout(2000)
+    expect(sup_down.some?).to be_true
+    expect(sup_down.value.starts_with("DOWN:#{sup}:")).to be_true
+  end
+
   it "supports structured monitor refs and process info" do
     ProcessSpecSupport.drain_mailbox
     worker = Std::Process.spawn_named("info_worker", proc do

@@ -542,6 +542,10 @@ end
   `kill`. Nested supervisors are plain child factories running `Std::Supervisor.run*`,
   with shutdown cascading through the tree. `Std::Supervisor.stop(pid)` stops children
   gracefully and exits the supervisor normally.
+  Dynamic supervisors: `start_dynamic(max_restarts = 5, max_seconds = 60)` plus
+  `start_child(sup, name, factory, restart = "permanent", shutdown = 5000)`,
+  `terminate_child(sup, name)`, `stop_dynamic(sup)`. Factories are registered by name
+  and restarted one-for-one using structured monitor `DOWN` events.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
   `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
@@ -555,8 +559,8 @@ exits or panics. Implementation limits: structured `Std::Term` values cover atom
 strings, binaries, integers, floats, pids, tuples, lists, and maps, but not functions or
 references; Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
-dynamic child specs, per-process heaps, and automatic classification of blocking C calls
-onto the dirty pool are not yet implemented (blocking work can opt in via `spawn_dirty`)
+per-process heaps and automatic classification of blocking C calls onto the dirty pool are
+not yet implemented (blocking work can opt in via `spawn_dirty`)
 (links, trap_exit, monitors, process dictionaries, timers, and nested multi-child
 supervisors with per-child restart/shutdown policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would

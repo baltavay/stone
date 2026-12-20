@@ -313,4 +313,245 @@ module Std::Supervisor
       Std::Supervisor.run_specs(children, strategy, max_restarts, max_seconds)
     end
   end
+
+  # Registers a named child factory for dynamic supervisors.
+  def self.register_factory(name : String, factory : Proc(Void)) : Bool
+    Std::Supervisor.register_factory_raw(name, factory)
+  end
+
+  # Removes a named child factory.
+  def self.unregister_factory(name : String) : Bool
+    Std::Supervisor.unregister_factory_raw(name)
+  end
+
+  # Spawns a registered factory as an unlinked process.
+  def self.spawn_registered(name : String) : Int
+    Std::Supervisor.spawn_registered_raw(name)
+  end
+
+  # Starts a dynamic supervisor process. Children are added with
+  # `start_child(sup, name, factory, restart, shutdown)`.
+  def self.start_dynamic(max_restarts : Int = 5, max_seconds : Int = 60) : Int
+    Std::Process.spawn do
+      Std::Supervisor.run_dynamic(max_restarts, max_seconds)
+    end
+  end
+
+  private def self.term_field_string(term : Std::Term::Base, key : String) : String
+    out = ""
+    case term
+    when Std::Term::Map
+      found = term.get(Std::Term::Atom.new(key))
+      if found.some?
+        value = found.value
+        case value
+        when Std::Term::String
+          out = value.value
+        when Std::Term::Atom
+          out = value.value
+        end
+      end
+    end
+    out
+  end
+
+  private def self.term_field_int(term : Std::Term::Base, key : String, fallback : Int) : Int
+    out = fallback
+    case term
+    when Std::Term::Map
+      found = term.get(Std::Term::Atom.new(key))
+      if found.some?
+        value = found.value
+        case value
+        when Std::Term::Integer
+          out = value.value
+        end
+      end
+    end
+    out
+  end
+
+  private def self.term_field_pid(term : Std::Term::Base, key : String) : Int
+    out = 0
+    case term
+    when Std::Term::Map
+      found = term.get(Std::Term::Atom.new(key))
+      if found.some?
+        value = found.value
+        case value
+        when Std::Term::Pid
+          out = value.value
+        end
+      end
+    end
+    out
+  end
+
+  private def self.wait_down_term(pid : Int, timeout : Int) : Bool
+    if timeout < 0
+      Std::Process.receive_term_if(proc do |term|
+        event = Std::Supervisor.term_field_string(term, "event")
+        target = Std::Supervisor.term_field_pid(term, "pid")
+        event == "DOWN" && target == pid
+      end)
+      return true
+    end
+    got = Std::Process.receive_term_if_timeout(proc do |term|
+      event = Std::Supervisor.term_field_string(term, "event")
+      target = Std::Supervisor.term_field_pid(term, "pid")
+      event == "DOWN" && target == pid
+    end, timeout)
+    got.some?
+  end
+
+  private def self.shutdown_child_dynamic(pid : Int, timeout : Int) : Void
+    return if pid == 0
+
+    if timeout <= 0
+      Std::Process.exit(pid, "kill")
+      Std::Supervisor.wait_down_term(pid, 1000)
+    else
+      Std::Process.exit(pid, "shutdown")
+      stopped = Std::Supervisor.wait_down_term(pid, timeout)
+      unless stopped
+        Std::Process.exit(pid, "kill")
+        Std::Supervisor.wait_down_term(pid, 1000)
+      end
+    end
+  end
+
+  private def self.command_map(action : String) : Std::Term::Map
+    cmd = Std::Term::Map.new
+    cmd.put(Std::Term::Atom.new("action"), Std::Term::Atom.new(action))
+    cmd
+  end
+
+  # Adds a dynamic child to `sup`. The child factory is registered under
+  # `name`; the supervisor monitors it and restarts it per `restart`.
+  def self.start_child(sup : Int, name : String, factory : Proc(Void),
+    restart : String = "permanent", shutdown : Int = 5000) : Bool
+    return false unless Std::Supervisor.register_factory(name, factory)
+
+    cmd = Std::Supervisor.command_map("start_child")
+    cmd.put(Std::Term::Atom.new("name"), Std::Term::String.new(name))
+    cmd.put(Std::Term::Atom.new("restart"), Std::Term::Atom.new(restart))
+    cmd.put(Std::Term::Atom.new("shutdown"), Std::Term::Integer.new(shutdown))
+    Std::Process.send_term(sup, cmd)
+  end
+
+  # Terminates a named dynamic child (if running).
+  def self.terminate_child(sup : Int, name : String) : Bool
+    cmd = Std::Supervisor.command_map("terminate_child")
+    cmd.put(Std::Term::Atom.new("name"), Std::Term::String.new(name))
+    Std::Process.send_term(sup, cmd)
+  end
+
+  # Stops a dynamic supervisor and all its children.
+  def self.stop_dynamic(sup : Int) : Bool
+    Std::Process.send_term(sup, Std::Supervisor.command_map("stop"))
+  end
+
+  # Runs the dynamic supervisor loop in the current process. Commands and
+  # structured monitor DOWN events are term maps; startup is one_for_one.
+  def self.run_dynamic(max_restarts : Int, max_seconds : Int) : Void
+    names = Array(String).new(0, "")
+    pids = Array(Int).new(0, 0)
+    policies = Array(String).new(0, "permanent")
+    shutdowns = Array(Int).new(0, 5000)
+    refs = Array(Int).new(0, 0)
+    restarts = 0
+    window_start = Std::Time.now_ms
+    window_ms = max_seconds > 0 ? max_seconds * 1000 : 60_000
+    loop do
+      term = Std::Process.receive_term
+      action = Std::Supervisor.term_field_string(term, "action")
+      action = Std::Supervisor.term_field_string(term, "event") if action == ""
+      case action
+      when "stop"
+        i = 0
+        while i < pids.length
+          Std::Supervisor.shutdown_child_dynamic(pids[i], shutdowns[i])
+          Std::Process.demonitor_ref(refs[i])
+          i = i + 1
+        end
+        Std::Process.exit_current("normal")
+      when "start_child"
+        name = Std::Supervisor.term_field_string(term, "name")
+        policy = Std::Supervisor.term_field_string(term, "restart")
+        policy = "permanent" if policy == ""
+        timeout = Std::Supervisor.term_field_int(term, "shutdown", 5000)
+        idx = -1
+        active = false
+        i = 0
+        while i < names.length
+          if names[i] == name
+            idx = i
+            active = pids[i] != 0
+          end
+          i = i + 1
+        end
+        unless active
+          child = Std::Supervisor.spawn_registered(name)
+          ref = 0
+          ref = Std::Process.monitor_ref(child) if child > 0
+          if idx < 0
+            names.push(name)
+            pids.push(child)
+            policies.push(policy)
+            shutdowns.push(timeout)
+            refs.push(ref)
+          else
+            pids[idx] = child
+            policies[idx] = policy
+            shutdowns[idx] = timeout
+            refs[idx] = ref
+          end
+        end
+      when "terminate_child"
+        name = Std::Supervisor.term_field_string(term, "name")
+        i = 0
+        while i < names.length
+          if names[i] == name && pids[i] != 0
+            Std::Supervisor.shutdown_child_dynamic(pids[i], shutdowns[i])
+            Std::Process.demonitor_ref(refs[i])
+            pids[i] = 0
+            refs[i] = 0
+          end
+          i = i + 1
+        end
+      when "DOWN"
+        pid = Std::Supervisor.term_field_pid(term, "pid")
+        i = 0
+        while i < pids.length
+          if pids[i] == pid
+            normal = Std::Supervisor.term_field_string(term, "reason") == "normal"
+            policy = policies[i]
+            restart = true
+            if policy == "temporary"
+              restart = false
+            elsif policy == "transient" && normal
+              restart = false
+            end
+            if restart
+              now = Std::Time.now_ms
+              if now - window_start > window_ms
+                window_start = now
+                restarts = 0
+              end
+              restarts = restarts + 1
+              Std::Process.exit_current("restart_limit") if restarts > max_restarts
+              child = Std::Supervisor.spawn_registered(names[i])
+              pids[i] = child
+              refs[i] = 0
+              refs[i] = Std::Process.monitor_ref(child) if child > 0
+            else
+              pids[i] = 0
+              refs[i] = 0
+            end
+          end
+          i = i + 1
+        end
+      end
+    end
+  end
 end
