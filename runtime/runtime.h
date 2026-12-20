@@ -98,6 +98,8 @@ void *tash_process_receive_raw(void);
 void *tash_process_try_receive_raw(void);
 void *tash_process_receive_timeout_raw(int64_t ms);
 void *tash_process_receive_if_raw(void *predicate);
+void *tash_process_receive_if_timeout_raw(void *predicate, int64_t ms);
+void *tash_process_whereis_raw(void *name);
 void tash_process_sleep_raw(int64_t ms);
 void tash_process_yield_raw(void);
 int8_t tash_process_alive_raw(int64_t pid);

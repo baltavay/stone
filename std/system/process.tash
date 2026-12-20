@@ -51,6 +51,17 @@ module Std::Process
     Std::Process.receive_if_raw(predicate)
   end
 
+  # Waits up to `ms` milliseconds for the first message matching `predicate`.
+  # Non-matching messages remain in the mailbox.
+  def self.receive_if_timeout(predicate : Proc(String, Bool), ms : Int) : Option(String)
+    Std::Process.receive_if_timeout_raw(predicate, ms)
+  end
+
+  # Returns the pid registered under `name`, if any.
+  def self.whereis(name : String) : Option(Int)
+    Std::Process.whereis_raw(name)
+  end
+
   # Suspends the current process for `ms` milliseconds without blocking a
   # scheduler worker.
   def self.sleep(ms : Int) : Void

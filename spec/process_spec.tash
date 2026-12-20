@@ -439,6 +439,87 @@ describe "processes" do
     expect(Std::Process.alive?(sup)).to be_false
   end
 
+  it "supports selective receive timeouts and name lookup" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    named = Std::Process.spawn_named("spec-lookup", proc do
+      Std::Process.receive
+    end)
+    found = Std::Process.whereis("spec-lookup")
+    expect(found.some?).to be_true
+    expect(found.value).to eq(named)
+    expect(Std::Process.whereis("spec-missing-name").none?).to be_true
+
+    expect(Std::Process.send(main, "drop-one")).to be_true
+    expect(Std::Process.send(main, "drop-two")).to be_true
+    miss = Std::Process.receive_if_timeout(proc do |m| m == "special" end, 20)
+    expect(miss.none?).to be_true
+    second = Std::Process.receive_if_timeout(proc do |m| m == "drop-two" end, 500)
+    expect(second.some?).to be_true
+    expect(second.value).to eq("drop-two")
+    expect(Std::Process.try_receive.value).to eq("drop-one")
+    expect(Std::Process.exit(named, "kill")).to be_true
+    Std::Process.sleep(20)
+  end
+
+  it "supports per-child supervisor restart policies" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    t_factory : Proc(Void) = proc do
+      Std::Process.send(main, "transient_started")
+      Std::Process.sleep(10)
+    end
+    t_child = Std::Supervisor::Child.new(t_factory, "transient")
+    t_kids = Array(Std::Supervisor::Child).new(0, t_child)
+    t_kids.push(t_child)
+    tsup = Std::Supervisor.start_specs(t_kids, "one_for_one", 5, 60)
+    expect(Std::Process.receive_timeout(500).value).to eq("transient_started")
+    Std::Process.sleep(80)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(Std::Supervisor.stop(tsup)).to be_true
+    Std::Process.sleep(20)
+
+    p_factory : Proc(Void) = proc do
+      Std::Process.send(main, "permanent_started")
+    end
+    p_child = Std::Supervisor::Child.new(p_factory)
+    p_kids = Array(Std::Supervisor::Child).new(0, p_child)
+    p_kids.push(p_child)
+    psup = Std::Supervisor.start_specs(p_kids, "one_for_one", 2, 60)
+    expect(Std::Process.monitor(psup)).to be_true
+    starts = 0
+    down = ""
+    i = 0
+    while i < 10 && down == ""
+      msg = Std::Process.receive_timeout(1000)
+      if msg.some?
+        if msg.value == "permanent_started"
+          starts = starts + 1
+        elsif msg.value.starts_with("DOWN:")
+          down = msg.value
+        end
+      else
+        break
+      end
+      i = i + 1
+    end
+    expect(starts).to eq(3)
+    expect(down).to eq("DOWN:#{psup}:restart_limit")
+
+    x_factory : Proc(Void) = proc do
+      Std::Process.send(main, "temporary_started")
+    end
+    x_child = Std::Supervisor::Child.new(x_factory, "temporary")
+    x_kids = Array(Std::Supervisor::Child).new(0, x_child)
+    x_kids.push(x_child)
+    xsup = Std::Supervisor.start_specs(x_kids, "one_for_one", 5, 60)
+    expect(Std::Process.receive_timeout(500).value).to eq("temporary_started")
+    Std::Process.sleep(80)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(Std::Supervisor.stop(xsup)).to be_true
+    Std::Process.sleep(20)
+  end
+
   it "reports live process count" do
     ProcessSpecSupport.drain_mailbox
     base = Std::Process.count

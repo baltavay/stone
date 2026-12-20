@@ -4,6 +4,36 @@ require "./time.tash"
 
 module Std::Supervisor
 
+  # A supervised child specification.
+  module Child
+    factory : Proc(Void)
+    restart : String
+
+    # Creates a child spec. `restart` is `permanent`, `transient`, or
+    # `temporary` (default `permanent`).
+    def initialize(@factory : Proc(Void), @restart : String = "permanent")
+    end
+
+    def start_child : Int
+      Std::Process.spawn_link(@factory)
+    end
+
+    def restart_policy : String
+      @restart
+    end
+
+    def should_restart(normal_exit : Bool) : Bool
+      case @restart
+      when "temporary"
+        false
+      when "transient"
+        !normal_exit
+      else
+        true
+      end
+    end
+  end
+
   # Runs the supervisor loop in the current process. Restarts are limited to
   # `max_restarts` within each `max_seconds` window; exceeding the budget exits
   # the supervisor with `restart_limit`.
@@ -57,6 +87,8 @@ module Std::Supervisor
   end
 
   private def self.kill_child(pid : Int) : Void
+    return if pid == 0
+
     Std::Process.unlink(pid)
     Std::Process.exit(pid, "kill")
   end
@@ -73,6 +105,20 @@ module Std::Supervisor
     i = from
     while i < children.length
       pids[i] = Std::Process.spawn_link(children[i])
+      i = i + 1
+    end
+  end
+
+  private def self.spawn_specs(pids : Array(Int), children : Array(Std::Supervisor::Child),
+    from : Int, skip_temporary : Bool) : Void
+    i = from
+    while i < children.length
+      policy = children[i].restart_policy
+      if skip_temporary && policy == "temporary"
+        pids[i] = 0
+      else
+        pids[i] = children[i].start_child
+      end
       i = i + 1
     end
   end
@@ -143,6 +189,81 @@ module Std::Supervisor
     max_restarts : Int = 5, max_seconds : Int = 60) : Int
     Std::Process.spawn do
       Std::Supervisor.run_children(children, strategy, max_restarts, max_seconds)
+    end
+  end
+
+  # Runs a multi-child supervisor with per-child restart policies:
+  # `permanent` restarts on any exit, `transient` restarts on abnormal exits,
+  # and `temporary` is never restarted.
+  def self.run_specs(children : Array(Std::Supervisor::Child), strategy : String,
+    max_restarts : Int, max_seconds : Int) : Void
+    Std::Process.trap_exit(true)
+    pids = Array(Int).new(0, 0)
+    i = 0
+    while i < children.length
+      pids.push(children[i].start_child)
+      i = i + 1
+    end
+    restarts = 0
+    window_start = Std::Time.now_ms
+    window_ms = max_seconds > 0 ? max_seconds * 1000 : 60_000
+    loop do
+      msg = Std::Process.receive
+      if msg == "stop"
+        Std::Supervisor.kill_children(pids, 0)
+        Std::Process.exit_current("normal")
+      end
+      if msg.starts_with("EXIT:")
+        idx = -1
+        i = 0
+        while i < pids.length
+          idx = i if pids[i] != 0 && msg.starts_with("EXIT:#{pids[i]}:")
+          i = i + 1
+        end
+        if idx < 0
+          Std::Supervisor.kill_children(pids, 0)
+          Std::Process.exit_current("linked_exit")
+        end
+        normal_exit = msg == "EXIT:#{pids[idx]}:normal"
+        if children[idx].should_restart(normal_exit)
+          now = Std::Time.now_ms
+          if now - window_start > window_ms
+            window_start = now
+            restarts = 0
+          end
+          restarts = restarts + 1
+          Std::Process.exit_current("restart_limit") if restarts > max_restarts
+
+          case strategy
+          when "one_for_all"
+            Std::Supervisor.kill_children(pids, 0)
+            Std::Supervisor.spawn_specs(pids, children, 0, true)
+          when "rest_for_one"
+            Std::Supervisor.kill_children(pids, idx + 1)
+            Std::Supervisor.spawn_specs(pids, children, idx, true)
+          else
+            pids[idx] = children[idx].start_child
+          end
+        else
+          pids[idx] = 0
+        end
+      end
+    end
+  end
+
+  # Starts a multi-child supervisor with child specs linked to the caller.
+  def self.start_link_specs(children : Array(Std::Supervisor::Child),
+    strategy : String = "one_for_one", max_restarts : Int = 5, max_seconds : Int = 60) : Int
+    Std::Process.spawn_link do
+      Std::Supervisor.run_specs(children, strategy, max_restarts, max_seconds)
+    end
+  end
+
+  # Starts an unlinked multi-child supervisor with child specs.
+  def self.start_specs(children : Array(Std::Supervisor::Child),
+    strategy : String = "one_for_one", max_restarts : Int = 5, max_seconds : Int = 60) : Int
+    Std::Process.spawn do
+      Std::Supervisor.run_specs(children, strategy, max_restarts, max_seconds)
     end
   end
 end

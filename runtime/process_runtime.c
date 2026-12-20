@@ -1440,6 +1440,105 @@ void tash_process_tick(void) {
     swapcontext(&p->ctx, &tls_scheduler->ctx);
 }
 
+void *tash_process_whereis_raw(void *name) {
+    ensure_conc_init();
+    const char *cname = str_data_safe(name);
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *p = find_name_locked(cname);
+    int64_t pid = p != NULL ? p->pid : 0;
+    pthread_mutex_unlock(&g_conc_lock);
+    if (pid != 0) return tash_result_new(0, pid);
+    return tash_result_new(1, 0);
+}
+
+void *tash_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
+    ensure_conc_init();
+    check_pending_fail(tls_process);
+    TashProcess *p = tls_process;
+    if (p == NULL) p = &g_main_process;
+    void *fn = tash_proc_fn(predicate);
+    void *env = tash_proc_env(predicate);
+    int has_timeout = timeout_ms >= 0;
+    int64_t deadline = has_timeout ? now_ms() + (timeout_ms > 0 ? timeout_ms : 0) : 0;
+    for (;;) {
+        TashMessage *skipped_head = NULL;
+        TashMessage *skipped_tail = NULL;
+        for (;;) {
+            pthread_mutex_lock(&g_conc_lock);
+            TashMessage *node = mailbox_pop_node_locked(p);
+            pthread_mutex_unlock(&g_conc_lock);
+            if (node == NULL) break;
+            int8_t ok = ((int8_t (*)(void *, void *))fn)(node->value, env);
+            if (ok) {
+                pthread_mutex_lock(&g_conc_lock);
+                p->has_deadline = 0;
+                p->wait_kind = WAIT_NONE;
+                mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
+                pthread_mutex_unlock(&g_conc_lock);
+                return tash_result_new(0, (int64_t)(intptr_t)node->value);
+            }
+            node->next = NULL;
+            if (skipped_tail == NULL) {
+                skipped_head = node;
+                skipped_tail = node;
+            } else {
+                skipped_tail->next = node;
+                skipped_tail = node;
+            }
+            check_pending_fail(p);
+        }
+        pthread_mutex_lock(&g_conc_lock);
+        TashMessage *new_head = p->mail_head;
+        mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
+        if (new_head != NULL) {
+            pthread_mutex_unlock(&g_conc_lock);
+            continue;
+        }
+        if (has_timeout && now_ms() >= deadline) {
+            p->has_deadline = 0;
+            p->wait_kind = WAIT_NONE;
+            pthread_mutex_unlock(&g_conc_lock);
+            return tash_result_new(1, 0);
+        }
+        if (p->is_main) {
+            p->state = PST_WAITING;
+            if (has_timeout) {
+                int64_t wait = deadline - now_ms();
+                if (wait < 0) wait = 0;
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_sec += wait / 1000;
+                ts.tv_nsec += (wait % 1000) * 1000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                pthread_cond_timedwait(&g_conc_cond, &g_conc_lock, &ts);
+            } else {
+                pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+            }
+            p->state = PST_RUNNING;
+            pthread_mutex_unlock(&g_conc_lock);
+            check_pending_fail(p);
+            continue;
+        }
+        p->state = PST_PARKING;
+        p->wake_pending = 0;
+        if (has_timeout) {
+            p->wait_kind = WAIT_RECEIVE_TIMEOUT;
+            p->deadline_ms = deadline;
+            p->has_deadline = 1;
+            pthread_cond_broadcast(&g_conc_cond);
+        } else {
+            p->wait_kind = WAIT_RECEIVE;
+            p->has_deadline = 0;
+        }
+        pthread_mutex_unlock(&g_conc_lock);
+        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        check_pending_fail(p);
+    }
+}
+
 void *tash_process_receive_if_raw(void *predicate) {
     ensure_conc_init();
     check_pending_fail(tls_process);

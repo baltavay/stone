@@ -482,7 +482,9 @@ end
   to a dead or unknown pid returns `false`.
 - `receive : String` parks the process; `receive_timeout(ms) : Option(String)` and
   `try_receive : Option(String)` avoid blocking indefinitely. `receive_if(Proc(String, Bool))`
-  scans the mailbox for the first matching message.
+  scans the mailbox for the first matching message; `receive_if_timeout(predicate, ms)`
+  does the same with a timeout and leaves non-matching messages in the mailbox.
+- `whereis(name : String) : Option(Int)` resolves a registered process name.
 - `sleep(ms)` parks the process (not the scheduler worker); `yield_now` requeues it;
   `alive?(pid)` reports process state; `failed?(pid)` reports an unhandled panic/exception;
   `current` returns the current pid; `count` returns the number of live processes.
@@ -508,6 +510,9 @@ end
   with `restart_limit`. `Std::Supervisor.start_link_children(children, strategy = "one_for_one",
   max_restarts = 5, max_seconds = 60)` / `start_children(...)` supervise multiple permanent
   children using `one_for_one`, `one_for_all`, or `rest_for_one` restart strategies.
+  For per-child policies, `Std::Supervisor::Child.new(factory, "permanent" | "transient" | "temporary")`
+  specs are accepted by `start_link_specs` / `start_specs` (same options): `permanent`
+  restarts on any exit, `transient` only on abnormal exits, and `temporary` never restarts.
   `Std::Supervisor.stop(pid)` kills the supervised children and stops the supervisor normally.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
@@ -516,10 +521,10 @@ end
 Implementation limits: messages are currently copied `String`s (no tagged term/type
 system yet); Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
-a full OTP supervisor hierarchy (nested supervisors, per-child restart policies), per-process
+a full OTP supervisor hierarchy (dynamic child specs and shutdown timeouts), per-process
 heaps/copyable terms, and a dirty-scheduler pool for blocking C calls are not yet implemented
-(links, trap_exit, monitors, process dictionaries, timers, and multi-child supervisors provide
-the primitives).
+(links, trap_exit, monitors, process dictionaries, timers, and multi-child supervisors with
+per-child restart policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
 need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for
 parked processes are also future work; the current HTTP server uses its own pthread worker
