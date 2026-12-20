@@ -1113,7 +1113,7 @@ void *tash_web_application(void) {
 /* In-process full-page cache for anonymous GET pages. Entries hold GC string
  * pointers; the static cache array keeps them reachable. */
 #define TASH_CACHE_MAX 256
-#define TASH_CACHE_TTL 30
+#define TASH_CACHE_TTL 3600
 
 typedef struct {
     void *key;

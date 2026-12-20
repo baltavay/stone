@@ -213,6 +213,44 @@ module Std::Http::Multipart
     out
   end
 
+  # Returns all part names in submission order (unique), including file parts.
+  def self.names(body : String, ctype : String) : Array(String)
+    out = Array(String).new(0, "")
+    boundary = Std::Http::Multipart.boundary(ctype)
+    return out if boundary == ""
+
+    delim = "--" + boundary
+    pos = body.index_of(delim)
+    guard = 0
+    while pos >= 0 && guard < 400
+      pstart = pos + delim.length
+      break if pstart + 1 < body.length && body.byte_at(pstart) == 45 && body.byte_at(pstart + 1) == 45
+
+      pstart = pstart + 2 if pstart + 1 < body.length && body.byte_at(pstart) == 13 && body.byte_at(pstart + 1) == 10
+      nextp = Std::Http::Multipart.find_from(body, delim, pstart)
+      break if nextp < 0
+
+      dend = nextp
+      dend = dend - 2 if dend >= 2 && body.byte_at(dend - 2) == 13 && body.byte_at(dend - 1) == 10
+      part = body.substring(pstart, dend - pstart)
+      sep = Std::Http::Multipart.find_header_end(part)
+      if sep >= 0
+        hdrs = part.substring(0, sep)
+        name = Std::Http::Multipart.header_param(hdrs, "name")
+        if name != ""
+          seen = false
+          out.each do |x|
+            seen = true if x == name
+          end
+          out.push(name) if !seen
+        end
+      end
+      pos = nextp
+      guard = guard + 1
+    end
+    out
+  end
+
   # Returns all plain text values for a repeated multipart field name.
   def self.values(body : String, ctype : String, field : String) : Array(String)
     out : Array(String) = []

@@ -119,6 +119,34 @@ module Std::Http::Form
     end
   end
 
+  # Returns all parameter names in submission order (unique).
+  def self.names(body : String) : Array(String)
+    out = Array(String).new(0, "")
+    rest = body
+    guard = 0
+    while rest != "" && guard < 4000
+      amp = rest.index_of("&")
+      seg = rest
+      seg = rest.substring(0, amp) if amp >= 0
+      if seg != ""
+        eq = seg.index_of("=")
+        k = seg
+        k = seg.substring(0, eq) if eq >= 0
+        k = Std::Http::Form.decode_component(k)
+        seen = false
+        out.each do |x|
+          seen = true if x == k
+        end
+        out.push(k) if k != "" && !seen
+      end
+      break if amp < 0
+
+      rest = rest.substring(amp + 1, rest.length - amp - 1)
+      guard = guard + 1
+    end
+    out
+  end
+
   # Returns every value for `name` from either body format.
   def self.all_values(body : String, ctype : String, name : String) : Array(String)
     if ctype.downcase.starts_with("multipart/form-data")
