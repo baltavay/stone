@@ -929,6 +929,8 @@ describe "processes" do
 
   it "uses stack arenas and reports stack metrics" do
     ProcessSpecSupport.drain_mailbox
+    old_max = Std::Env.get("TASH_PROCESS_STACK_MAX_KB")
+    Std::Env.set("TASH_PROCESS_STACK_MAX_KB", "256")
     main = Std::Process.current
     pid = Std::Process.spawn do
       depth = ProcessSpecSupport.deep(4000)
@@ -964,6 +966,7 @@ describe "processes" do
     expect(reserved_bytes >= 262_144).to be_true
     Std::Process.send(pid, "stop")
     Std::Process.sleep(20)
+    Std::Env.set("TASH_PROCESS_STACK_MAX_KB", old_max)
   end
 
   it "isolates processes that exhaust their stack limit" do

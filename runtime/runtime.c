@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 typedef struct TashString {
     int64_t len;
@@ -794,9 +795,14 @@ void tash_exc_raise(void *value) {
     }
     TashString *s = (TashString *)value;
     if (s != NULL) {
-        fprintf(stderr, "Unhandled exception: %.*s\n", (int)s->len, s->data);
+        const char *prefix = "Unhandled exception: ";
+        ssize_t wr = write(2, prefix, 21);
+        if (s->len > 0) wr = write(2, s->data, (size_t)s->len);
+        wr = write(2, "\n", 1);
+        (void)wr;
     } else {
-        fprintf(stderr, "Unhandled exception\n");
+        ssize_t wr = write(2, "Unhandled exception\n", 21);
+        (void)wr;
     }
     tash_process_fail_current(value);
     exit(1);
@@ -827,11 +833,12 @@ void tash_exc_pop(void) {
 
 void tash_panic(void *message) {
     TashString *str = (TashString *)message;
-    fputs("panic: ", stderr);
+    ssize_t wr = write(2, "panic: ", 7);
     if (str != NULL && str->len > 0) {
-        fwrite(str->data, 1, (size_t)str->len, stderr);
+        wr = write(2, str->data, (size_t)str->len);
     }
-    fputc('\n', stderr);
+    wr = write(2, "\n", 1);
+    (void)wr;
     tash_process_fail_current(message);
     exit(1);
 }

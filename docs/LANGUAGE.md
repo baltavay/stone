@@ -566,11 +566,14 @@ end
   workers, not scheduler workers.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_MAX_KB` sets the per-process stack limit (default
-  256 KiB, 16–16384 KiB); `TASH_PROCESS_STACK_KB` is a fallback limit when
+  64 KiB, 1–16384 KiB); `TASH_PROCESS_STACK_KB` is a fallback limit when
   `TASH_PROCESS_STACK_MAX_KB` is unset. Process stacks are carved from shared
   power-of-two-slot mmap arenas (one VMA per arena, pages committed on touch, returned
   with `MADV_DONTNEED` on exit); runtime ticks enforce the stack limit and fail only the
-  offending process with `stack_overflow` instead of crashing the runtime.
+  offending process with `stack_overflow` instead of crashing the runtime. Parked
+  processes copy their live stack bytes into a GC-rooted buffer and release stack pages
+  with `MADV_DONTNEED`, restoring the same virtual stack on resume; idle processes
+  therefore need only a few hundred bytes of physical memory instead of a stack page.
   `Std::Process.info` reports `stack_bytes` (peak used) and `stack_reserved_bytes` (slot
   size); `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
   sizes the lazy dirty scheduler pool (default 4); `TASH_BLOCKING_WORKERS` sizes the
