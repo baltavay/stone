@@ -34,6 +34,26 @@ describe "processes" do
     expect(Std::Process.alive?(pid)).to be_false
   end
 
+  it "runs dirty-scheduler processes without blocking normal workers" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    dirty = Std::Process.spawn_dirty do
+      Std::Process.send(main, "dirty-ready")
+      Std::Process.receive
+    end
+    expect(dirty > 0).to be_true
+    reply = Std::Process.receive_timeout(1000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("dirty-ready")
+    named = Std::Process.spawn_dirty_named("dirty-spec", proc do
+      Std::Process.send(main, "dirty-named")
+    end)
+    expect(named > 0).to be_true
+    expect(Std::Process.receive_timeout(1000).value).to eq("dirty-named")
+    expect(Std::Process.exit(dirty, "kill")).to be_true
+    Std::Process.sleep(20)
+  end
+
   it "supports named processes and try_receive" do
     ProcessSpecSupport.drain_mailbox
     main = Std::Process.current

@@ -13,6 +13,16 @@ module Std::Process
     Std::Process.spawn_named_raw(name, f)
   end
 
+  # Spawns a process on the dirty scheduler pool for blocking C/FFI work.
+  def self.spawn_dirty(f : Proc(Void)) : Int
+    Std::Process.spawn_dirty_raw(f)
+  end
+
+  # Spawns a named process on the dirty scheduler pool.
+  def self.spawn_dirty_named(name : String, f : Proc(Void)) : Int
+    Std::Process.spawn_dirty_named_raw(name, f)
+  end
+
   # Spawns a process linked to the caller.
   def self.spawn_link(f : Proc(Void)) : Int
     Std::Process.spawn_link_raw(f)

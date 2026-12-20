@@ -99,6 +99,7 @@ typedef struct TashProcess {
     int in_run_queue;
     int cleanup_done;
     int keep_for_waiter;
+    int dirty;
     void (*cleanup_fn)(void *);
     void *cleanup_arg;
     void *start_proc;
@@ -140,8 +141,9 @@ static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
 static int g_conc_initialized = 0;
 static int g_next_pid = 2;
 static TashProcess *g_processes = NULL;
-static TashProcess *g_run_head = NULL;
-static TashProcess *g_run_tail = NULL;
+static TashProcess *g_run_head[2] = { NULL, NULL };
+static TashProcess *g_run_tail[2] = { NULL, NULL };
+static int g_dirty_started = 0;
 static TashMonitor *g_monitors = NULL;
 static TashLink *g_links = NULL;
 static TashTimer *g_timers = NULL;
@@ -216,22 +218,23 @@ static TashProcess *find_name_locked(const char *name) {
 
 static void enqueue_run_locked(TashProcess *p) {
     if (p == NULL || p->in_run_queue) return;
+    int q = p->dirty ? 1 : 0;
     p->in_run_queue = 1;
     p->next_run = NULL;
-    if (g_run_tail == NULL) {
-        g_run_head = p;
-        g_run_tail = p;
+    if (g_run_tail[q] == NULL) {
+        g_run_head[q] = p;
+        g_run_tail[q] = p;
     } else {
-        g_run_tail->next_run = p;
-        g_run_tail = p;
+        g_run_tail[q]->next_run = p;
+        g_run_tail[q] = p;
     }
 }
 
-static TashProcess *dequeue_run_locked(void) {
-    TashProcess *p = g_run_head;
+static TashProcess *dequeue_run_locked(int q) {
+    TashProcess *p = g_run_head[q];
     if (p == NULL) return NULL;
-    g_run_head = p->next_run;
-    if (g_run_head == NULL) g_run_tail = NULL;
+    g_run_head[q] = p->next_run;
+    if (g_run_head[q] == NULL) g_run_tail[q] = NULL;
     p->next_run = NULL;
     p->in_run_queue = 0;
     return p;
@@ -758,7 +761,7 @@ static void handle_process_after_switch_locked(TashProcess *p) {
 }
 
 static void *worker_loop(void *arg) {
-    (void)arg;
+    int q = arg != NULL ? 1 : 0;
     TashScheduler sched;
     memset(&sched, 0, sizeof(sched));
     struct GC_stack_base base;
@@ -768,10 +771,10 @@ static void *worker_loop(void *arg) {
     tls_scheduler = &sched;
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
-        while (g_run_head == NULL) {
+        while (g_run_head[q] == NULL) {
             pthread_cond_wait(&g_conc_cond, &g_conc_lock);
         }
-        TashProcess *p = dequeue_run_locked();
+        TashProcess *p = dequeue_run_locked(q);
         if (p == NULL) {
             pthread_mutex_unlock(&g_conc_lock);
             continue;
@@ -880,6 +883,70 @@ static void *timer_loop(void *arg) {
         pthread_mutex_unlock(&g_conc_lock);
     }
     return NULL;
+}
+
+static void ensure_dirty_workers_locked(void) {
+    if (g_dirty_started) return;
+    g_dirty_started = 1;
+    long n = 4;
+    const char *env = getenv("TASH_DIRTY_SCHEDULERS");
+    if (env != NULL && atoi(env) > 0) n = atoi(env);
+    if (n > 32) n = 32;
+    for (long i = 0; i < n; i++) {
+        pthread_t th;
+        if (GC_pthread_create(&th, NULL, worker_loop, (void *)1) == 0) {
+            GC_pthread_detach(th);
+        }
+    }
+}
+
+int64_t tash_process_spawn_dirty_raw(void *proc) {
+    ensure_conc_init();
+    TashProcess *p = create_process(proc, NULL);
+    if (p == NULL) return 0;
+    p->dirty = 1;
+    pthread_mutex_lock(&g_conc_lock);
+    ensure_dirty_workers_locked();
+    if (g_max_processes > 0 && g_process_count >= g_max_processes) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
+        return 0;
+    }
+    p->pid = g_next_pid++;
+    register_process_locked(p);
+    p->state = PST_RUNNABLE;
+    enqueue_run_locked(p);
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+    return p->pid;
+}
+
+int64_t tash_process_spawn_dirty_named_raw(void *name, void *proc) {
+    ensure_conc_init();
+    const char *cname = str_data_safe(name);
+    TashProcess *p = create_process(proc, cname);
+    if (p == NULL) return 0;
+    p->dirty = 1;
+    pthread_mutex_lock(&g_conc_lock);
+    ensure_dirty_workers_locked();
+    TashProcess *existing = find_name_locked(cname);
+    if (existing != NULL && existing != p && existing->active && existing->state != PST_DEAD) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
+        return 0;
+    }
+    if (g_max_processes > 0 && g_process_count >= g_max_processes) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
+        return 0;
+    }
+    p->pid = g_next_pid++;
+    register_process_locked(p);
+    p->state = PST_RUNNABLE;
+    enqueue_run_locked(p);
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+    return p->pid;
 }
 
 int64_t tash_process_spawn_raw(void *proc) {

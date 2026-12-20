@@ -123,6 +123,8 @@ void *tash_term_clone(void *handle);
 
 /* BEAM-inspired process runtime (runtime/process_runtime.c). */
 int64_t tash_process_spawn_raw(void *proc);
+int64_t tash_process_spawn_dirty_raw(void *proc);
+int64_t tash_process_spawn_dirty_named_raw(void *name, void *proc);
 int64_t tash_process_spawn_named_raw(void *name, void *proc);
 int64_t tash_process_spawn_link_raw(void *proc);
 int8_t tash_process_link_raw(int64_t pid);

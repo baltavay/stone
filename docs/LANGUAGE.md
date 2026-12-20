@@ -479,6 +479,10 @@ end
 ```
 
 - `Std::Process.spawn(f : Proc(Void)) : Int` and `spawn_named(name, f)` return a pid.
+- `spawn_dirty(f)` and `spawn_dirty_named(name, f)` place the process on a dedicated dirty
+  scheduler pool (`TASH_DIRTY_SCHEDULERS`, default 4, capped at 32) so blocking C/FFI work
+  does not occupy a normal scheduler worker. Dirty processes support the same links,
+  monitors, mailboxes, timers, and failure containment as normal processes.
 - `send(pid, message : String) : Bool` copies the string into the target mailbox; a message
   to a dead or unknown pid returns `false`.
 - `receive : String` parks the process; `receive_timeout(ms) : Option(String)` and
@@ -533,7 +537,8 @@ end
   `Std::Supervisor.stop(pid)` kills the supervised children and stops the supervisor normally.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
-  `TASH_PROCESS_MAX` caps live processes (default 100000).
+  `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
+  sizes the lazy dirty scheduler pool (default 4).
 
 HTTP request handlers and stream/WebSocket callbacks run in isolated lightweight processes:
 a Tash-level `panic` or uncaught exception returns 500 or closes that connection without
@@ -544,7 +549,8 @@ strings, binaries, integers, floats, pids, tuples, lists, and maps, but not func
 references; Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
 a full OTP supervisor hierarchy (dynamic child specs and shutdown timeouts), per-process
-heaps, and a dirty-scheduler pool for blocking C calls are not yet implemented
+heaps, and automatic classification of blocking C calls onto the dirty pool are not yet
+implemented (blocking work can opt in via `spawn_dirty`)
 (links, trap_exit, monitors, process dictionaries, timers, and multi-child supervisors with
 per-child restart policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
