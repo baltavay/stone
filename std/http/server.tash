@@ -13,6 +13,11 @@ module Std::Http::Server
     Std::Http.enable_http2(@handle, enabled)
   end
 
+  # Enables the pre-process page-cache fast path for `prefix`.
+  def enable_page_cache(prefix : String) : Void
+    Std::Http.enable_page_cache(@handle, prefix)
+  end
+
   # Accepts and serves up to `max_requests` requests, then returns.
   def run(max_requests : Int)
     Std::Http.run(@handle, max_requests)

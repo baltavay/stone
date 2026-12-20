@@ -363,6 +363,8 @@ int8_t tash_http_ws_send_binary(int64_t stream, void *data);
 void *tash_http_ws_recv(int64_t stream);
 int8_t tash_http_ws_close(int64_t stream, int64_t code, void *reason);
 void tash_http_enable_http2(int64_t server, int8_t enabled);
+void tash_http_enable_page_cache(int64_t server, void *prefix);
+void *tash_http_fast_cache_key(void *ctx);
 
 #ifdef __cplusplus
 }

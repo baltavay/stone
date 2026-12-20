@@ -1390,15 +1390,19 @@ static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static TashCacheEntry g_cache[TASH_CACHE_MAX];
 static void *const TASH_CACHE_TOMB = (void *)(intptr_t)1;
 
-static uint64_t tash_cache_hash(void *key) {
-    const char *d = tash_str_data(key);
-    int64_t n = tash_str_len(key);
+static uint64_t tash_cache_hash_bytes(const char *d, size_t n) {
     uint64_t h = 1469598103934665603ULL;
-    for (int64_t i = 0; i < n; i++) {
+    for (size_t i = 0; i < n; i++) {
         h ^= (unsigned char)d[i];
         h *= 1099511628211ULL;
     }
     return h;
+}
+
+static uint64_t tash_cache_hash(void *key) {
+    const char *d = tash_str_data(key);
+    int64_t n = tash_str_len(key);
+    return tash_cache_hash_bytes(d, (size_t)n);
 }
 
 static int tash_cache_key_eq(void *a, void *b) {
@@ -1428,6 +1432,34 @@ void *tash_cache_get(void *key) {
             continue;
         }
         if (tash_cache_key_eq(e->key, key)) {
+            found = e->value;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cache_lock);
+    return found != NULL ? found : tash_str_empty();
+}
+
+/* Looks up a cache entry without allocating a Tash string key. Used by the
+ * HTTP worker's pre-process page-cache fast path. */
+static void *tash_cache_get_bytes(const char *data, size_t len) {
+    if (data == NULL) return tash_str_empty();
+    int64_t now = (int64_t)time(NULL);
+    void *found = NULL;
+    size_t start = (size_t)(tash_cache_hash_bytes(data, len) & TASH_CACHE_MASK);
+    pthread_mutex_lock(&g_cache_lock);
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        TashCacheEntry *e = &g_cache[(start + (size_t)i) & TASH_CACHE_MASK];
+        if (e->key == NULL) break;
+        if (e->key == TASH_CACHE_TOMB) continue;
+        if (e->expires < now) {
+            e->key = TASH_CACHE_TOMB;
+            e->value = NULL;
+            e->expires = 0;
+            continue;
+        }
+        int64_t kl = tash_str_len(e->key);
+        if ((size_t)kl == len && (len == 0 || memcmp(tash_str_data(e->key), data, len) == 0)) {
             found = e->value;
             break;
         }
@@ -3419,6 +3451,7 @@ typedef struct HttpServer {
     void *default_content_type;
     HttpCtxHandlerFn ctx_handler;
     int http2_enabled;
+    char *page_cache_prefix;
 } HttpServer;
 
 typedef struct HttpWorker {
@@ -3695,6 +3728,14 @@ void *tash_http_bind_tcp(int64_t server, int64_t port) {
 void tash_http_enable_http2(int64_t server, int8_t enabled) {
     HttpServer *s = http_server(server);
     s->http2_enabled = enabled ? 1 : 0;
+}
+
+void tash_http_enable_page_cache(int64_t server, void *prefix) {
+    HttpServer *s = http_server(server);
+    free(s->page_cache_prefix);
+    const char *p = str_data(prefix);
+    s->page_cache_prefix = strdup(p != NULL ? p : "");
+    if (s->page_cache_prefix == NULL) s->page_cache_prefix = strdup("");
 }
 
 typedef struct TashHttpCtxData {
@@ -4291,6 +4332,250 @@ typedef struct TashHttpResData {
     void *headers;
 } TashHttpResData;
 
+/* ── Pre-process page-cache fast path ──────────────────────────────────
+ * Mountain::PageCache stores an extra copy of each cached response under a
+ * key derived from the raw request signature (method, path, query, host,
+ * cookie, accept-language, accept). The HTTP worker can look that key up
+ * before spawning a request process and write the cached response directly;
+ * dynamic/missed requests keep full process isolation. */
+#define HTTP_FAST_SIG_CAP 16384
+
+typedef struct HttpSigBuilder {
+    char *data;
+    size_t len;
+    size_t cap;
+    int failed;
+} HttpSigBuilder;
+
+static void http_sig_init(HttpSigBuilder *b, char *buf, size_t cap) {
+    b->data = buf;
+    b->len = 0;
+    b->cap = cap;
+    b->failed = 0;
+}
+
+static void http_sig_append(HttpSigBuilder *b, const char *data, size_t len) {
+    if (b->failed || len == 0) return;
+    if (b->len + len >= b->cap) {
+        b->failed = 1;
+        return;
+    }
+    memcpy(b->data + b->len, data, len);
+    b->len += len;
+}
+
+static void http_sig_field(HttpSigBuilder *b, char tag, const char *val, size_t len) {
+    char head[40];
+    int n = snprintf(head, sizeof(head), "%c=%zu:", tag, len);
+    if (n <= 0 || (size_t)n >= sizeof(head)) {
+        b->failed = 1;
+        return;
+    }
+    http_sig_append(b, head, (size_t)n);
+    http_sig_append(b, val, len);
+    http_sig_append(b, ";", 1);
+}
+
+static int http_header_lookup(const char *headers, size_t hlen, const char *want,
+                              const char **out_val, size_t *out_len) {
+    size_t want_len = strlen(want);
+    size_t pos = 0;
+    while (pos < hlen) {
+        size_t end = pos;
+        while (end < hlen && headers[end] != '\r' && headers[end] != '\n') end++;
+        size_t ls = pos;
+        size_t le = end;
+        while (ls < le && (headers[ls] == ' ' || headers[ls] == '\t')) ls++;
+        while (le > ls && (headers[le - 1] == ' ' || headers[le - 1] == '\t')) le--;
+        const char *colon = (const char *)memchr(headers + ls, ':', le - ls);
+        if (colon != NULL) {
+            size_t ns = ls;
+            size_t ne = (size_t)(colon - headers);
+            while (ne > ns && (headers[ne - 1] == ' ' || headers[ne - 1] == '\t')) ne--;
+            if (ne - ns == want_len && strncasecmp(headers + ns, want, want_len) == 0) {
+                size_t vs = (size_t)(colon - headers) + 1;
+                while (vs < le && (headers[vs] == ' ' || headers[vs] == '\t')) vs++;
+                size_t ve = le;
+                while (ve > vs && (headers[ve - 1] == ' ' || headers[ve - 1] == '\t')) ve--;
+                *out_val = headers + vs;
+                *out_len = ve - vs;
+                return 1;
+            }
+        }
+        pos = end;
+        if (pos < hlen && headers[pos] == '\r') {
+            pos++;
+            if (pos < hlen && headers[pos] == '\n') pos++;
+        } else if (pos < hlen && headers[pos] == '\n') {
+            pos++;
+        }
+    }
+    *out_val = "";
+    *out_len = 0;
+    return 0;
+}
+
+static void http_sig_build(HttpSigBuilder *b, const char *method, size_t method_len,
+                           const char *path, size_t path_len, const char *query,
+                           size_t query_len, const char *raw_headers, size_t raw_headers_len) {
+    const char *host = "";
+    const char *cookie = "";
+    const char *lang = "";
+    const char *accept = "";
+    size_t host_len = 0;
+    size_t cookie_len = 0;
+    size_t lang_len = 0;
+    size_t accept_len = 0;
+    http_header_lookup(raw_headers, raw_headers_len, "host", &host, &host_len);
+    http_header_lookup(raw_headers, raw_headers_len, "cookie", &cookie, &cookie_len);
+    http_header_lookup(raw_headers, raw_headers_len, "accept-language", &lang, &lang_len);
+    http_header_lookup(raw_headers, raw_headers_len, "accept", &accept, &accept_len);
+    http_sig_field(b, 'm', method, method_len);
+    http_sig_field(b, 'p', path, path_len);
+    http_sig_field(b, 'q', query, query_len);
+    http_sig_field(b, 'h', host, host_len);
+    http_sig_field(b, 'c', cookie, cookie_len);
+    http_sig_field(b, 'l', lang, lang_len);
+    http_sig_field(b, 'a', accept, accept_len);
+}
+
+void *tash_http_fast_cache_key(void *ctx_raw) {
+    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
+    if (ctx == NULL || ctx->request == NULL) return tash_str_new("", 0);
+    TashHttpReqData *req = (TashHttpReqData *)ctx->request;
+    const char *method = str_data(req->method);
+    size_t method_len = (size_t)str_len(req->method);
+    const char *path = str_data(req->path);
+    size_t path_len = (size_t)str_len(req->path);
+    const char *query = str_data(req->query);
+    size_t query_len = (size_t)str_len(req->query);
+    const char *raw_headers = str_data(req->raw_headers);
+    size_t raw_headers_len = (size_t)str_len(req->raw_headers);
+    char buf[HTTP_FAST_SIG_CAP];
+    HttpSigBuilder b;
+    http_sig_init(&b, buf, sizeof(buf));
+    http_sig_build(&b, method, method_len, path, path_len, query, query_len,
+                   raw_headers, raw_headers_len);
+    if (b.failed || b.len == 0) return tash_str_new("", 0);
+    return tash_str_new(b.data, (int64_t)b.len);
+}
+
+static int http_fast_cache_lookup(HttpServer *s,
+                                  const char *method, size_t method_len,
+                                  const char *path, size_t path_len,
+                                  const char *query, size_t query_len,
+                                  const char *raw_headers, size_t raw_headers_len,
+                                  void **out_body, void **out_ct, void **out_gz) {
+    if (s->page_cache_prefix == NULL) return 0;
+    if (method_len != 3 || memcmp(method, "GET", 3) != 0) return 0;
+    if (query_len != 0) return 0;
+    size_t prefix_len = strlen(s->page_cache_prefix);
+    if (prefix_len > 512) return 0;
+    char sigbuf[HTTP_FAST_SIG_CAP];
+    HttpSigBuilder sig;
+    http_sig_init(&sig, sigbuf, sizeof(sigbuf));
+    http_sig_build(&sig, method, method_len, path, path_len, query, query_len,
+                   raw_headers, raw_headers_len);
+    if (sig.failed) return 0;
+    size_t base_len = 3 + prefix_len + 1 + sig.len;
+    if (base_len + 3 > sizeof(sigbuf)) return 0;
+    char keybuf[HTTP_FAST_SIG_CAP + 1024];
+    if (base_len + 3 > sizeof(keybuf)) return 0;
+    size_t off = 0;
+    memcpy(keybuf, "fp|", 3);
+    off = 3;
+    memcpy(keybuf + off, s->page_cache_prefix, prefix_len);
+    off += prefix_len;
+    keybuf[off++] = '|';
+    memcpy(keybuf + off, sig.data, sig.len);
+    off += sig.len;
+    keybuf[off++] = '|';
+    size_t keylen = off + 1;
+    keybuf[off] = 'b';
+    void *body = tash_cache_get_bytes(keybuf, keylen);
+    if (tash_str_len(body) <= 0) return 0;
+    keybuf[off] = 'c';
+    void *ct = tash_cache_get_bytes(keybuf, keylen);
+    if (tash_str_len(ct) <= 0) ct = NULL;
+    int accept_gzip = 0;
+    const char *ae = "";
+    size_t ae_len = 0;
+    if (http_header_lookup(raw_headers, raw_headers_len, "accept-encoding", &ae, &ae_len) &&
+        contains_ci(ae, ae_len, "gzip")) {
+        accept_gzip = 1;
+    }
+    void *gz = NULL;
+    if (accept_gzip) {
+        keybuf[off] = 'g';
+        gz = tash_cache_get_bytes(keybuf, keylen);
+        if (tash_str_len(gz) <= 0) gz = NULL;
+    }
+    *out_body = body;
+    *out_ct = ct;
+    *out_gz = gz;
+    return 1;
+}
+
+static void http_fast_cache_headers(void *ct, void *gz, TashStrView *ct_view,
+                                    TashStrView *eh_view, void **ct_ptr, void **body_ptr) {
+    static const char fallback_ct[] = "text/html; charset=utf-8";
+    if (ct == NULL) {
+        ct_view->len = (int64_t)(sizeof(fallback_ct) - 1);
+        ct_view->data = fallback_ct;
+        *ct_ptr = ct_view;
+    } else {
+        *ct_ptr = ct;
+    }
+    if (gz != NULL) {
+        static const char eh[] = "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n";
+        eh_view->len = (int64_t)(sizeof(eh) - 1);
+        eh_view->data = eh;
+        *body_ptr = gz;
+    } else {
+        eh_view->len = 0;
+        eh_view->data = "";
+        *body_ptr = NULL;
+    }
+}
+
+static int http_fast_cache_serve(HttpWorker *w, HttpConn *c, HttpServer *s,
+                                 const char *method, size_t method_len,
+                                 const char *path, size_t path_len,
+                                 const char *query, size_t query_len,
+                                 const char *raw_headers, size_t raw_headers_len,
+                                 int keep_alive, size_t consumed) {
+    void *body = NULL;
+    void *ct = NULL;
+    void *gz = NULL;
+    if (!http_fast_cache_lookup(s, method, method_len, path, path_len, query, query_len,
+                                raw_headers, raw_headers_len, &body, &ct, &gz)) {
+        return 0;
+    }
+    TashStrView ct_view;
+    TashStrView eh_view;
+    void *ct_ptr = NULL;
+    void *compressed = NULL;
+    http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed);
+    void *send_body = compressed != NULL ? compressed : body;
+    volatile void *keep_body = body;
+    volatile void *keep_ct = ct;
+    volatile void *keep_gz = gz;
+    http_prepare_response(c, 200, ct_ptr, send_body, &eh_view, path);
+    if (consumed < c->rlen) {
+        memmove(c->rbuf, c->rbuf + consumed, c->rlen - consumed);
+        c->rlen -= consumed;
+    } else {
+        c->rlen = 0;
+    }
+    c->keep_alive = keep_alive;
+    int sent = http_try_send(w, c);
+    (void)keep_body;
+    (void)keep_ct;
+    (void)keep_gz;
+    if (sent < 0) return -1;
+    return sent == 1 ? 1 : 2;
+}
+
 struct HttpWorkerShared {
     pthread_mutex_t mu;
     pthread_cond_t cond;
@@ -4527,6 +4812,18 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     int has_body = 0;
     http_scan_headers(c->rbuf, hlen, &keep_alive, &has_body);
     if (s->ctx_handler != NULL) {
+        const char *hdr_start = line_end + 2;
+        size_t hdr_len = end > hdr_start ? (size_t)(end - hdr_start) : 0;
+        size_t raw_copy = hdr_len < 8192 ? hdr_len : 8191;
+        int fast = http_fast_cache_serve(w, c, s, method, mlen, path, path_len,
+                                         query, query_len, hdr_start, raw_copy,
+                                         keep_alive, hlen + req_body_len);
+        if (fast < 0) {
+            conn_close(w, c);
+            return -1;
+        }
+        if (fast == 1) return 2;
+        if (fast == 2) return 4;
         HttpAsyncJob *job = (HttpAsyncJob *)GC_MALLOC(sizeof(HttpAsyncJob));
         if (job == NULL) {
             conn_close(w, c);
@@ -4567,12 +4864,10 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         memcpy(job->peer_ip, c->peer_ip, sizeof(job->peer_ip));
         job->remote_addr_v.len = (int64_t)strlen(job->peer_ip);
         job->remote_addr_v.data = job->peer_ip;
-        const char *hdr_start = line_end + 2;
-        size_t hdr_len = end > hdr_start ? (size_t)(end - hdr_start) : 0;
-        size_t raw_copy = hdr_len < sizeof(job->raw_headers_buf) ? hdr_len : sizeof(job->raw_headers_buf) - 1;
-        if (raw_copy > 0) memcpy(job->raw_headers_buf, hdr_start, raw_copy);
-        job->raw_headers_buf[raw_copy] = '\0';
-        job->raw_headers_v.len = (int64_t)raw_copy;
+        size_t raw_cap = hdr_len < sizeof(job->raw_headers_buf) ? hdr_len : sizeof(job->raw_headers_buf) - 1;
+        if (raw_cap > 0) memcpy(job->raw_headers_buf, hdr_start, raw_cap);
+        job->raw_headers_buf[raw_cap] = '\0';
+        job->raw_headers_v.len = (int64_t)raw_cap;
         job->raw_headers_v.data = job->raw_headers_buf;
         job->body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
         job->req.method = &job->method_v;
@@ -4907,6 +5202,28 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
     HttpConn *c = h2->conn;
     if (req->handled) return 0;
     req->handled = 1;
+    if (s->page_cache_prefix != NULL) {
+        size_t fr_hlen = req->headers_len < 8192 ? req->headers_len : 8191;
+        void *body = NULL;
+        void *ct = NULL;
+        void *gz = NULL;
+        size_t mlen = strlen(req->method);
+        size_t plen = strlen(req->path);
+        size_t qlen = strlen(req->query);
+        if (http_fast_cache_lookup(s, req->method, mlen, req->path, plen,
+                                   req->query, qlen, req->headers, fr_hlen,
+                                   &body, &ct, &gz)) {
+            TashStrView ct_view;
+            TashStrView eh_view;
+            void *ct_ptr = NULL;
+            void *compressed = NULL;
+            http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed);
+            void *send_body = compressed != NULL ? compressed : body;
+            int rc = h2_send_response(h2, req->stream_id, 200, ct_ptr, send_body, &eh_view);
+            if (rc != 0) return rc;
+            return 0;
+        }
+    }
     HttpAsyncJob *job = (HttpAsyncJob *)GC_MALLOC(sizeof(HttpAsyncJob));
     if (job == NULL) return NGHTTP2_ERR_CALLBACK_FAILURE;
     memset(job, 0, sizeof(*job));
@@ -5572,6 +5889,8 @@ void tash_http_close(int64_t server) {
     HttpServer *s = (HttpServer *)(intptr_t)server;
     if (s == NULL || s->magic != HTTP_MAGIC) return;
     if (s->listen_fd >= 0) close(s->listen_fd);
+    free(s->page_cache_prefix);
+    s->page_cache_prefix = NULL;
     GC_remove_roots(&s->empty_str, &s->default_content_type + 1);
     s->magic = 0;
     free(s);
