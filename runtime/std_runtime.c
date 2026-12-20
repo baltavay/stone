@@ -2947,6 +2947,27 @@ typedef struct TashHttpCtxData {
     void *conn;
 } TashHttpCtxData;
 
+typedef struct HttpIsolatedCall {
+    HttpCtxHandlerFn fn;
+    void *ctx;
+} HttpIsolatedCall;
+
+static void http_ctx_isolated_thunk(void *env) {
+    HttpIsolatedCall *call = (HttpIsolatedCall *)env;
+    if (call != NULL && call->fn != NULL) call->fn(call->ctx);
+}
+
+static int http_call_ctx_handler(HttpServer *s, void *ctx) {
+    if (s == NULL || s->ctx_handler == NULL) return 0;
+    HttpIsolatedCall *call = (HttpIsolatedCall *)GC_MALLOC(sizeof(HttpIsolatedCall));
+    if (call == NULL) return 0;
+    call->fn = s->ctx_handler;
+    call->ctx = ctx;
+    void *proc = tash_proc_new((void *)http_ctx_isolated_thunk, call);
+    if (proc == NULL) return 0;
+    return tash_process_run_isolated(proc) ? 1 : 0;
+}
+
 typedef struct HttpStream {
     uint32_t magic;
     int fd;
@@ -3119,6 +3140,16 @@ int8_t tash_http_websocket_start(void *ctx_raw, void *proc) {
     return 1;
 }
 
+typedef struct HttpStreamIsolatedCall {
+    void *proc;
+    int64_t stream;
+} HttpStreamIsolatedCall;
+
+static void http_stream_isolated_thunk(void *env) {
+    HttpStreamIsolatedCall *call = (HttpStreamIsolatedCall *)env;
+    if (call != NULL && call->proc != NULL) tash_proc_call_int(call->proc, call->stream);
+}
+
 typedef struct HttpStreamTask {
     int fd;
     int mode;
@@ -3159,7 +3190,13 @@ static void *http_stream_thread(void *arg) {
             task->headers != NULL ? task->headers : "");
         if (n > 0) http_stream_raw_write(s, head, (size_t)n);
     }
-    tash_proc_call_int(task->proc, (int64_t)(intptr_t)s);
+    HttpStreamIsolatedCall *call = (HttpStreamIsolatedCall *)GC_MALLOC(sizeof(HttpStreamIsolatedCall));
+    if (call != NULL) {
+        call->proc = task->proc;
+        call->stream = (int64_t)(intptr_t)s;
+        void *wrapped = tash_proc_new((void *)http_stream_isolated_thunk, call);
+        if (wrapped != NULL) (void)tash_process_run_isolated(wrapped);
+    }
     if (!s->closed) {
         tash_http_stream_close((int64_t)(intptr_t)s);
     }
@@ -3732,7 +3769,23 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         ctx.request = &req;
         ctx.response = &res;
         ctx.conn = c;
-        s->ctx_handler(&ctx);
+        int handler_ok = http_call_ctx_handler(s, &ctx);
+        if (!handler_ok) {
+            if (c->streaming_mode != 0) {
+                c->streaming_mode = 0;
+                c->stream_proc = NULL;
+                free(c->stream_content_type);
+                free(c->stream_headers);
+                free(c->stream_ws_accept);
+                c->stream_content_type = NULL;
+                c->stream_headers = NULL;
+                c->stream_ws_accept = NULL;
+            }
+            res.status = 500;
+            res.content_type = s->default_content_type;
+            res.body = tash_str_new("Internal Server Error", 21);
+            res.headers = s->empty_str;
+        }
         if (c->streaming_mode != 0) {
             if (!http_spawn_stream(c)) {
                 conn_close(w, c);
@@ -3969,7 +4022,12 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
     tctx.request = &treq;
     tctx.response = &tres;
     tctx.conn = NULL;
-    s->ctx_handler(&tctx);
+    if (!http_call_ctx_handler(s, &tctx)) {
+        tres.status = 500;
+        tres.content_type = s->default_content_type;
+        tres.body = tash_str_new("Internal Server Error", 21);
+        tres.headers = s->empty_str;
+    }
     int status = (int)tres.status;
     if (status <= 0) status = 200;
     const char *ct = tres.content_type != NULL ? str_data(tres.content_type) : "text/plain";

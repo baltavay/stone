@@ -113,6 +113,7 @@ void tash_process_erase_all_raw(void);
 int64_t tash_process_send_after_raw(int64_t ms, int64_t pid, void *message);
 int8_t tash_process_cancel_timer_raw(int64_t id);
 int64_t tash_process_count_raw(void);
+int8_t tash_process_run_isolated(void *proc);
 void tash_process_tick(void);
 void *tash_proc_fn(void *proc);
 void *tash_proc_env(void *proc);

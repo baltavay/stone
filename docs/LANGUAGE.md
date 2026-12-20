@@ -415,8 +415,8 @@ server.listen
  - `server.bind_tcp(port)` binds `127.0.0.1` and returns an address string such as
    `"127.0.0.1:8080"`; `server.listen` blocks serving until terminated; `server.run(max_requests)`
    stops after N completed requests (useful for tests).
-- `context.start_stream(handler, content_type, headers)` hands the connection to a
-  dedicated thread and sends a chunked response; `handler` receives a native stream
+- `context.start_stream(handler, content_type, headers)` sends a chunked response and
+  runs `handler` in an isolated lightweight process; `handler` receives a native stream
   handle used through `Std::Http::Stream#write`/`#close`. `context.start_websocket(handler)`
   performs the RFC 6455 upgrade and exposes `Std::Http::Stream#ws_receive`,
   `#ws_send_text`, `#ws_send_binary`, and `#ws_close`.
@@ -518,7 +518,9 @@ end
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
   `TASH_PROCESS_MAX` caps live processes (default 100000).
 
-Implementation limits: messages are currently copied `String`s (no tagged term/type
+HTTP request handlers and stream/WebSocket callbacks run in isolated lightweight processes:
+a Tash-level `panic` or uncaught exception returns 500 or closes that connection without
+terminating the server. Implementation limits: messages are currently copied `String`s (no tagged term/type
 system yet); Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
 a full OTP supervisor hierarchy (dynamic child specs and shutdown timeouts), per-process
@@ -527,8 +529,9 @@ heaps/copyable terms, and a dirty-scheduler pool for blocking C calls are not ye
 per-child restart policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
 need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for
-parked processes are also future work; the current HTTP server uses its own pthread worker
-pool and dedicated stream threads.
+parked processes are also future work; the HTTP server uses a pthread epoll worker pool
+and the stream/WebSocket adapter still uses a per-connection pthread that waits for the
+isolated handler process.
 
 ### Web framework (`std/web`)
 

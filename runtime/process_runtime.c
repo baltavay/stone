@@ -93,6 +93,8 @@ typedef struct TashProcess {
     int pending_fail;
     int trap_exit;
     int in_run_queue;
+    int cleanup_done;
+    int keep_for_waiter;
     void *start_proc;
     void *exc_state;
     void *exit_reason;
@@ -404,7 +406,7 @@ static void cleanup_dead_process_locked(TashProcess *p) {
         free(p->name);
         p->name = NULL;
     }
-    if (!p->failed) {
+    if (!p->failed && !p->keep_for_waiter) {
         TashProcess **pp = &g_processes;
         while (*pp != NULL) {
             if (*pp == p) {
@@ -415,6 +417,7 @@ static void cleanup_dead_process_locked(TashProcess *p) {
             pp = &(*pp)->next_all;
         }
     }
+    p->cleanup_done = 1;
 }
 
 static void notify_links_locked(TashProcess *dying, const char *reason, int64_t reason_len, int failed) {
@@ -617,7 +620,7 @@ static void ensure_main_locked(void) {
     }
 }
 
-static void ensure_conc_init(void) {
+static void ensure_conc_runtime(void) {
     pthread_mutex_lock(&g_conc_lock);
     ensure_main_locked();
     if (!g_conc_initialized) {
@@ -645,6 +648,12 @@ static void ensure_conc_init(void) {
             }
         }
     }
+    pthread_mutex_unlock(&g_conc_lock);
+}
+
+static void ensure_conc_init(void) {
+    ensure_conc_runtime();
+    pthread_mutex_lock(&g_conc_lock);
     int is_main_thread = g_main_thread_set && pthread_equal(pthread_self(), g_main_thread);
     pthread_mutex_unlock(&g_conc_lock);
     if (tls_process == NULL) {
@@ -1438,6 +1447,43 @@ void tash_process_tick(void) {
     p->has_deadline = 0;
     pthread_mutex_unlock(&g_conc_lock);
     swapcontext(&p->ctx, &tls_scheduler->ctx);
+}
+
+/* Run `proc` on a fresh lightweight process and wait for it to finish.
+ * Used by the HTTP/stream runtime so application handlers and connection
+ * callbacks cannot terminate the server with a Tash-level panic. */
+int8_t tash_process_run_isolated(void *proc) {
+    ensure_conc_runtime();
+    TashProcess *p = create_process(proc, NULL);
+    if (p == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    if (g_max_processes > 0 && g_process_count >= g_max_processes) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
+        return 0;
+    }
+    p->pid = g_next_pid++;
+    p->keep_for_waiter = 1;
+    register_process_locked(p);
+    p->state = PST_RUNNABLE;
+    enqueue_run_locked(p);
+    pthread_cond_broadcast(&g_conc_cond);
+    while (!p->cleanup_done) {
+        pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+    }
+    int failed = p->failed;
+    p->keep_for_waiter = 0;
+    TashProcess **pp = &g_processes;
+    while (*pp != NULL) {
+        if (*pp == p) {
+            *pp = p->next_all;
+            p->next_all = NULL;
+            break;
+        }
+        pp = &(*pp)->next_all;
+    }
+    pthread_mutex_unlock(&g_conc_lock);
+    return failed ? 0 : 1;
 }
 
 void *tash_process_whereis_raw(void *name) {
