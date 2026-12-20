@@ -1,4 +1,6 @@
+#define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_arena.h"
 
 #include <gc.h>
 #include <inttypes.h>
@@ -7,12 +9,9 @@
 #include <string.h>
 #include <unistd.h>
 
-typedef struct TashString {
-    int64_t len;
-    char *data;
-} TashString;
+#define TASH_STR_HASH_MALLOC UINT64_C(0xffffffffffffffff)
 
-static TashString tash_empty_string = { 0, (char *)"" };
+static TashString tash_empty_string = { 0, (char *)"", 0, NULL };
 
 void *tash_str_empty(void) {
     return &tash_empty_string;
@@ -30,54 +29,144 @@ typedef struct TashResultBox {
     int64_t payload;
 } TashResultBox;
 
-void *tash_alloc(int64_t size) {
-    if (size < 0) {
-        size = 0;
+static void *tash_oom(void) {
+    fputs("tash: out of memory\n", stderr);
+    abort();
+    return NULL;
+}
+
+static TASH_FORCE_INLINE void *tash_arena_alloc_fast(size_t size) {
+    TashArenaChunk *c = tash_arena_fast_cur;
+    if (TASH_LIKELY(c != NULL)) {
+        if (size == 0) size = 1;
+        size = (size + 15u) & ~(size_t)15u;
+        if (TASH_LIKELY(size <= c->cap - c->used)) {
+            void *out = c->data + c->used;
+            c->used += size;
+            return out;
+        }
     }
-    void *p = GC_MALLOC((size_t)size);
-    if (p == NULL) {
-        fputs("tash: out of memory\n", stderr);
-        abort();
-    }
-    memset(p, 0, (size_t)size);
+    return NULL;
+}
+
+void *tash_mem_alloc_raw(size_t size) {
+    void *p = tash_arena_alloc_fast(size);
+    if (p != NULL) return p;
+    p = tash_arena_alloc_raw(size);
+    if (p != NULL) return p;
+    p = GC_MALLOC(size);
+    if (p == NULL) tash_oom();
     return p;
 }
 
-void *tash_str_new(const char *data, int64_t len) {
-    if (len < 0) {
-        len = 0;
+void *tash_mem_alloc(size_t size, int zero) {
+    void *p = tash_arena_alloc_fast(size);
+    if (p != NULL) {
+        if (zero) memset(p, 0, size);
+        return p;
     }
+    p = tash_arena_alloc_raw(size);
+    if (p != NULL) {
+        if (zero) memset(p, 0, size);
+        return p;
+    }
+    p = GC_MALLOC(size);
+    if (p == NULL) tash_oom();
+    return p;
+}
+
+void *tash_mem_realloc(void *p, size_t old_size, size_t new_size) {
+    if (new_size == 0) new_size = 1;
+    if (p == NULL) return tash_mem_alloc_raw(new_size);
+    if (tash_arena_owns(p)) {
+        if (tash_arena_try_grow(p, old_size, new_size)) return p;
+        void *np = tash_mem_alloc_raw(new_size);
+        size_t copy = old_size < new_size ? old_size : new_size;
+        if (copy > 0) memcpy(np, p, copy);
+        return np;
+    }
+    void *np = GC_REALLOC(p, new_size);
+    if (np == NULL) tash_oom();
+    return np;
+}
+
+int tash_mem_is_arena(const void *p) {
+    return tash_arena_owns(p);
+}
+
+void *tash_alloc(int64_t size) {
+    if (size < 0) size = 0;
+    return tash_mem_alloc((size_t)size, 1);
+}
+
+void *tash_str_new_gc(const char *data, int64_t len) {
+    if (len < 0) len = 0;
     TashString *s = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)len + 1);
-    if (s == NULL) {
-        fputs("tash: out of memory\n", stderr);
-        abort();
-    }
+    if (s == NULL) tash_oom();
     char *buf = (char *)(s + 1);
-    if (len > 0 && data != NULL) {
-        memcpy(buf, data, (size_t)len);
-    }
+    if (len > 0 && data != NULL) memcpy(buf, data, (size_t)len);
     buf[len] = '\0';
     s->len = len;
     s->data = buf;
+    s->hash = 0;
+    s->json_cache = NULL;
+    return s;
+}
+
+void *tash_str_gc_copy(void *str) {
+    if (str == NULL) return &tash_empty_string;
+    TashString *s = (TashString *)str;
+    return tash_str_new_gc(s->data, s->len);
+}
+
+void *tash_str_gc_wrap_malloc(char *data, int64_t len) {
+    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString));
+    if (s == NULL) tash_oom();
+    s->len = len < 0 ? 0 : len;
+    s->data = data != NULL ? data : (char *)"";
+    s->hash = 0;
+    s->json_cache = NULL;
+    return s;
+}
+
+void *tash_str_wrap_arena(char *data, int64_t len) {
+    TashString *s = (TashString *)tash_alloc((int64_t)sizeof(TashString));
+    s->len = len < 0 ? 0 : len;
+    s->data = data != NULL ? data : (char *)"";
+    s->hash = TASH_STR_HASH_MALLOC;
+    s->json_cache = NULL;
+    return s;
+}
+
+int tash_str_is_malloc_data(void *str) {
+    if (str == NULL) return 0;
+    TashString *s = (TashString *)str;
+    return __atomic_load_n(&s->hash, __ATOMIC_RELAXED) == TASH_STR_HASH_MALLOC;
+}
+
+void *tash_str_new(const char *data, int64_t len) {
+    if (len < 0) len = 0;
+    TashString *s = (TashString *)tash_mem_alloc(sizeof(TashString) + (size_t)len + 1, 0);
+    char *buf = (char *)(s + 1);
+    if (len > 0 && data != NULL) memcpy(buf, data, (size_t)len);
+    buf[len] = '\0';
+    s->len = len;
+    s->data = buf;
+    s->hash = 0;
+    s->json_cache = NULL;
     return s;
 }
 
 void *tash_str_alloc_capacity(int64_t capacity, char **out_data) {
-    if (capacity < 0) {
-        capacity = 0;
-    }
-    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)capacity + 1);
-    if (s == NULL) {
-        fputs("tash: out of memory\n", stderr);
-        abort();
-    }
+    if (capacity < 0) capacity = 0;
+    TashString *s = (TashString *)tash_mem_alloc(sizeof(TashString) + (size_t)capacity + 1, 0);
     char *buf = (char *)(s + 1);
     s->len = 0;
     s->data = buf;
+    s->hash = 0;
+    s->json_cache = NULL;
     buf[capacity] = '\0';
-    if (out_data != NULL) {
-        *out_data = buf;
-    }
+    if (out_data != NULL) *out_data = buf;
     return s;
 }
 
@@ -86,6 +175,8 @@ void tash_str_finish(void *str, int64_t len, int64_t capacity) {
     TashString *s = (TashString *)str;
     if (len < 0) len = 0;
     s->len = len;
+    s->hash = 0;
+    s->json_cache = NULL;
     s->data[len] = '\0';
     if (capacity > len) {
         memset(s->data + len + 1, 0, (size_t)(capacity - len));
@@ -93,13 +184,11 @@ void tash_str_finish(void *str, int64_t len, int64_t capacity) {
 }
 
 void *tash_str_wrap(char *data, int64_t len) {
-    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString));
-    if (s == NULL) {
-        fputs("tash: out of memory\n", stderr);
-        abort();
-    }
+    TashString *s = (TashString *)tash_mem_alloc(sizeof(TashString), 1);
     s->len = len < 0 ? 0 : len;
     s->data = data != NULL ? data : (char *)"";
+    s->hash = 0;
+    s->json_cache = NULL;
     return s;
 }
 
@@ -110,11 +199,7 @@ void *tash_str_concat(void *a, void *b) {
     int64_t lb = sb != NULL ? sb->len : 0;
     if (la == 0) return b;
     if (lb == 0) return a;
-    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)(la + lb) + 1);
-    if (s == NULL) {
-        fputs("tash: out of memory\n", stderr);
-        abort();
-    }
+    TashString *s = (TashString *)tash_mem_alloc(sizeof(TashString) + (size_t)(la + lb) + 1, 0);
     char *buf = (char *)(s + 1);
     if (la > 0) {
         memcpy(buf, sa->data, (size_t)la);
@@ -125,6 +210,8 @@ void *tash_str_concat(void *a, void *b) {
     buf[la + lb] = '\0';
     s->len = la + lb;
     s->data = buf;
+    s->hash = 0;
+    s->json_cache = NULL;
     return s;
 }
 
@@ -135,11 +222,7 @@ static void *tash_str_concat_many(void *a, void *b, void *c, void *d, int count)
         TashString *s = (TashString *)parts[i];
         total += s != NULL ? s->len : 0;
     }
-    TashString *out = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)total + 1);
-    if (out == NULL) {
-        fputs("tash: out of memory\n", stderr);
-        abort();
-    }
+    TashString *out = (TashString *)tash_mem_alloc(sizeof(TashString) + (size_t)total + 1, 0);
     char *buf = (char *)(out + 1);
     int64_t off = 0;
     for (int i = 0; i < count; i++) {
@@ -152,6 +235,8 @@ static void *tash_str_concat_many(void *a, void *b, void *c, void *d, int count)
     buf[total] = '\0';
     out->len = total;
     out->data = buf;
+    out->hash = 0;
+    out->json_cache = NULL;
     return out;
 }
 
@@ -189,16 +274,40 @@ void *tash_sm_substring(void *s, int64_t start, int64_t len) {
     return tash_str_new(str->data + start, len);
 }
 
+static inline int bytes_eq_short(const char *a, const char *b, int64_t n) {
+    if (n == 0) return 1;
+    if (n >= 8) {
+        uint64_t x, y;
+        memcpy(&x, a, 8); memcpy(&y, b, 8);
+        if (x != y) return 0;
+        if (n > 16) return memcmp(a + 8, b + 8, (size_t)n - 8) == 0;
+        memcpy(&x, a + n - 8, 8); memcpy(&y, b + n - 8, 8);
+        return x == y;
+    }
+    if (n >= 4) {
+        uint32_t x, y;
+        memcpy(&x, a, 4); memcpy(&y, b, 4);
+        if (x != y) return 0;
+        memcpy(&x, a + n - 4, 4); memcpy(&y, b + n - 4, 4);
+        return x == y;
+    }
+    if (n >= 2) {
+        uint16_t x, y;
+        memcpy(&x, a, 2); memcpy(&y, b, 2);
+        if (x != y) return 0;
+        return a[n - 1] == b[n - 1];
+    }
+    return a[0] == b[0];
+}
+
 int8_t tash_sm_contains(void *s, void *needle) {
     TashString *str = (TashString *)s;
     TashString *n = (TashString *)needle;
     if (str == NULL || n == NULL) return 0;
     if (n->len == 0) return 1;
     if (n->len > str->len) return 0;
-    for (int64_t i = 0; i + n->len <= str->len; i++) {
-        if (memcmp(str->data + i, n->data, (size_t)n->len) == 0) return 1;
-    }
-    return 0;
+    if (n->len == 1) return memchr(str->data, n->data[0], (size_t)str->len) != NULL ? 1 : 0;
+    return memmem(str->data, (size_t)str->len, n->data, (size_t)n->len) != NULL ? 1 : 0;
 }
 
 int8_t tash_sm_starts_with(void *s, void *needle) {
@@ -206,7 +315,7 @@ int8_t tash_sm_starts_with(void *s, void *needle) {
     TashString *n = (TashString *)needle;
     if (str == NULL || n == NULL) return 0;
     if (n->len > str->len) return 0;
-    return (n->len == 0 || memcmp(str->data, n->data, (size_t)n->len) == 0) ? 1 : 0;
+    return bytes_eq_short(str->data, n->data, n->len) ? 1 : 0;
 }
 
 int8_t tash_sm_ends_with(void *s, void *needle) {
@@ -214,7 +323,41 @@ int8_t tash_sm_ends_with(void *s, void *needle) {
     TashString *n = (TashString *)needle;
     if (str == NULL || n == NULL) return 0;
     if (n->len > str->len) return 0;
-    return (n->len == 0 || memcmp(str->data + str->len - n->len, n->data, (size_t)n->len) == 0) ? 1 : 0;
+    return bytes_eq_short(str->data + str->len - n->len, n->data, n->len) ? 1 : 0;
+}
+
+void *tash_sm_collapse_ws(void *s) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || str->len == 0) return tash_str_empty();
+    char *buf = NULL;
+    TashString *out = (TashString *)tash_str_alloc_capacity(str->len, &buf);
+    int64_t o = 0;
+    int in_ws = 0;
+    for (int64_t i = 0; i < str->len; i++) {
+        unsigned char c = (unsigned char)str->data[i];
+        int ws = c == 32 || c == 9 || c == 10 || c == 11 || c == 12 || c == 13;
+        if (ws) {
+            in_ws = 1;
+            continue;
+        }
+        if (in_ws && o > 0) buf[o++] = ' ';
+        buf[o++] = (char)c;
+        in_ws = 0;
+    }
+    buf[o] = '\0';
+    out->len = o;
+    out->hash = 0;
+    out->json_cache = NULL;
+    return out;
+}
+
+int8_t tash_sm_blank(void *s) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || str->len == 0) return 1;
+    for (int64_t i = 0; i < str->len; i++) {
+        if ((unsigned char)str->data[i] > ' ') return 0;
+    }
+    return 1;
 }
 
 void *tash_sm_strip(void *s) {
@@ -297,20 +440,27 @@ int64_t tash_sm_index_of(void *s, void *needle) {
     if (str == NULL || n == NULL) return -1;
     if (n->len == 0) return 0;
     if (n->len > str->len) return -1;
-    for (int64_t i = 0; i + n->len <= str->len; i++) {
-        if (memcmp(str->data + i, n->data, (size_t)n->len) == 0) return i;
+    if (n->len == 1) {
+        const char *p = (const char *)memchr(str->data, n->data[0], (size_t)str->len);
+        return p != NULL ? (int64_t)(p - str->data) : -1;
     }
-    return -1;
+    const char *p = (const char *)memmem(str->data, (size_t)str->len, n->data, (size_t)n->len);
+    return p != NULL ? (int64_t)(p - str->data) : -1;
 }
 
 int64_t tash_str_hash(void *s) {
     TashString *str = (TashString *)s;
     if (str == NULL || str->data == NULL) return 0;
+    uint64_t cached = __atomic_load_n(&str->hash, __ATOMIC_RELAXED);
+    int malloc_data = cached == TASH_STR_HASH_MALLOC;
+    if (malloc_data) cached = 0;
+    else if (cached != 0) return (int64_t)cached;
     uint64_t h = UINT64_C(14695981039346656037);
     for (int64_t i = 0; i < str->len; i++) {
         h ^= (unsigned char)str->data[i];
         h *= UINT64_C(1099511628211);
     }
+    if (!malloc_data && h != 0) __atomic_store_n(&str->hash, h, __ATOMIC_RELAXED);
     return (int64_t)h;
 }
 
@@ -415,7 +565,7 @@ int64_t tash_trait_type(void *box) {
 }
 
 void *tash_result_new(int32_t tag, int64_t payload) {
-    TashResultBox *box = (TashResultBox *)GC_MALLOC(sizeof(TashResultBox));
+    TashResultBox *box = (TashResultBox *)tash_alloc((int64_t)sizeof(TashResultBox));
     if (box == NULL) {
         fputs("tash: out of memory\n", stderr);
         abort();
@@ -464,6 +614,12 @@ static void *tash_gc_realloc(void *p, size_t size) {
     return out;
 }
 
+static void *tash_array_realloc(TashArray *a, void *old, size_t old_size, size_t new_size) {
+    (void)old_size;
+    if (tash_arena_owns(a)) return tash_mem_alloc_raw(new_size);
+    return tash_gc_realloc(old, new_size);
+}
+
 void *tash_array_new(void) {
     TashArray *a = (TashArray *)tash_alloc((int64_t)sizeof(TashArray));
     return a;
@@ -471,9 +627,11 @@ void *tash_array_new(void) {
 
 /* Shared immutable empty Int array for zero-argument call sites.
  * Callers must not mutate the returned array. */
+static TashArray g_tash_empty_int_array = { 0, 0, NULL };
+void *tash_array_empty_int_ptr = &g_tash_empty_int_array;
+
 void *tash_array_empty_int(void) {
-    static TashArray empty = { 0, 0, NULL };
-    return &empty;
+    return &g_tash_empty_int_array;
 }
 
 static void *tash_array_alloc_filled(int64_t length, int64_t value, int atomic) {
@@ -491,7 +649,11 @@ static void *tash_array_alloc_filled(int64_t length, int64_t value, int atomic) 
         return a;
     }
     size_t bytes = (size_t)length * sizeof(int64_t);
-    a->data = (int64_t *)(atomic ? GC_MALLOC_ATOMIC(bytes) : GC_MALLOC(bytes));
+    if (tash_arena_owns(a)) {
+        a->data = (int64_t *)tash_mem_alloc_raw(bytes);
+    } else {
+        a->data = (int64_t *)(atomic ? GC_MALLOC_ATOMIC(bytes) : GC_MALLOC(bytes));
+    }
     if (a->data == NULL) {
         fputs("tash: out of memory\n", stderr);
         abort();
@@ -517,7 +679,15 @@ void tash_array_push(void *array, int64_t value) {
     if (a == NULL) return;
     if (a->len == a->cap) {
         int64_t ncap = a->cap ? a->cap * 2 : 8;
-        a->data = (int64_t *)tash_gc_realloc(a->data, (size_t)ncap * sizeof(int64_t));
+        size_t old_size = (size_t)a->cap * sizeof(int64_t);
+        size_t new_size = (size_t)ncap * sizeof(int64_t);
+        if (tash_arena_owns(a)) {
+            int64_t *nd = (int64_t *)tash_array_realloc(a, a->data, old_size, new_size);
+            if (a->cap > 0 && a->data != NULL) memcpy(nd, a->data, old_size);
+            a->data = nd;
+        } else {
+            a->data = (int64_t *)tash_gc_realloc(a->data, new_size);
+        }
         a->cap = ncap;
     }
     a->data[a->len++] = value;
@@ -683,8 +853,17 @@ void tash_hash_set(void *hash, int64_t key, int64_t value, int64_t key_kind) {
     if (slot < 0) {
         if (h->slots == h->cap) {
             int64_t ncap = h->cap ? h->cap * 2 : 8;
-            h->entries = (TashHashEntry *)tash_gc_realloc(h->entries, (size_t)ncap * sizeof(TashHashEntry));
-            memset(h->entries + h->cap, 0, (size_t)(ncap - h->cap) * sizeof(TashHashEntry));
+            size_t old_size = (size_t)h->cap * sizeof(TashHashEntry);
+            size_t new_size = (size_t)ncap * sizeof(TashHashEntry);
+            if (tash_arena_owns(h)) {
+                TashHashEntry *ne = (TashHashEntry *)tash_mem_alloc_raw(new_size);
+                if (h->cap > 0 && h->entries != NULL) memcpy(ne, h->entries, old_size);
+                memset(ne + h->cap, 0, new_size - old_size);
+                h->entries = ne;
+            } else {
+                h->entries = (TashHashEntry *)tash_gc_realloc(h->entries, new_size);
+                memset(h->entries + h->cap, 0, new_size - old_size);
+            }
             h->cap = ncap;
         }
         slot = h->slots++;

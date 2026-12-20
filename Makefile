@@ -26,13 +26,13 @@ build/tash-lsp: tools/tash_lsp.c tools/tash_format.c tools/tash_format.h | build
 build/tashfmt: tools/tashfmt.c tools/tash_format.c tools/tash_format.h | build
 	$(CC) $(CFLAGS) tools/tashfmt.c tools/tash_format.c -o $@
 
-build/runtime.o: runtime/runtime.c runtime/runtime.h | build
+build/runtime.o: runtime/runtime.c runtime/runtime.h runtime/runtime_arena.h | build
 	$(CC) $(CFLAGS) -Iruntime -c runtime/runtime.c -o $@
 
-build/std_runtime.o: runtime/std_runtime.c runtime/runtime.h | build
+build/std_runtime.o: runtime/std_runtime.c runtime/runtime.h runtime/runtime_arena.h | build
 	$(CC) $(CFLAGS) -pthread -Iruntime -c runtime/std_runtime.c -o $@
 
-build/process_runtime.o: runtime/process_runtime.c runtime/runtime.h | build
+build/process_runtime.o: runtime/process_runtime.c runtime/runtime.h runtime/runtime_arena.h | build
 	$(CC) $(CFLAGS) -pthread -Iruntime -c runtime/process_runtime.c -o $@
 
 test: all

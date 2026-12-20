@@ -3,6 +3,7 @@
 #define GC_THREADS
 #endif
 #include "runtime.h"
+#include "runtime_arena.h"
 
 #include <arpa/inet.h>
 #include <crypt.h>
@@ -10,6 +11,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <dirent.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include <gc.h>
 #include <inttypes.h>
 #include <math.h>
@@ -70,6 +74,7 @@ static void *res_ok_int(int64_t value) {
 }
 
 static void *res_err_str(void *str) {
+    if (tash_arena_active()) tash_process_hold_gc(str);
     return tash_result_new(1, (int64_t)(intptr_t)str);
 }
 
@@ -78,6 +83,7 @@ static void *res_err_c(const char *msg) {
 }
 
 static void *res_ok_str(void *str) {
+    if (tash_arena_active()) tash_process_hold_gc(str);
     return tash_result_new(0, (int64_t)(intptr_t)str);
 }
 
@@ -88,24 +94,45 @@ static void *res_ok_str(void *str) {
 typedef struct TashBuf {
     TashOwned owned;
     char *data;
+    char *detached;
+    size_t detached_cap;
     size_t len;
     size_t cap;
 } TashBuf;
 
+static void buf_data_free(char *data, size_t cap) {
+    (void)cap;
+    if (data == NULL) return;
+    free(data);
+}
+
 static void tash_buf_free_data(void *ptr) {
     TashBuf *b = (TashBuf *)ptr;
-    if (b != NULL && b->data != NULL) {
-        free(b->data);
-        b->data = NULL;
-        b->len = 0;
-        b->cap = 0;
-    }
+    if (b == NULL) return;
+    buf_data_free(b->data, b->cap);
+    buf_data_free(b->detached, b->detached_cap);
+    b->data = NULL;
+    b->detached = NULL;
+    b->detached_cap = 0;
+    b->len = 0;
+    b->cap = 0;
+}
+
+static int buf_detached_match(void *owned_ptr, void *data) {
+    TashBuf *b = (TashBuf *)owned_ptr;
+    if (b == NULL || b->owned.free_fn != tash_buf_free_data) return 0;
+    if (b->detached != (char *)data) return 0;
+    b->detached = NULL;
+    b->detached_cap = 0;
+    return 1;
 }
 
 int64_t tash_buf_new(void) {
-    TashBuf *b = (TashBuf *)GC_MALLOC(sizeof(TashBuf));
+    TashBuf *b = (TashBuf *)tash_alloc((int64_t)sizeof(TashBuf));
     if (b == NULL) std_panicf("Std::Buf: out of memory");
     b->data = NULL;
+    b->detached = NULL;
+    b->detached_cap = 0;
     b->len = 0;
     b->cap = 0;
     tash_process_own(b, tash_buf_free_data);
@@ -117,38 +144,194 @@ static TashBuf *buf_from_handle(int64_t h) {
     return (TashBuf *)(intptr_t)h;
 }
 
-static void buf_reserve(TashBuf *b, size_t extra) {
+static void buf_grow(TashBuf *b, size_t newcap) {
+    char *p = (char *)realloc(b->data, newcap);
+    if (p == NULL) std_panicf("Std::Buf: out of memory");
+    b->data = p;
+    b->cap = newcap;
+}
+
+static TASH_FORCE_INLINE void buf_reserve(TashBuf *b, size_t extra) {
     if (b->len + extra + 1 <= b->cap) return;
     size_t cap = b->cap ? b->cap : 256;
     while (cap < b->len + extra + 1) cap *= 2;
-    char *p = (char *)realloc(b->data, cap);
-    if (p == NULL) std_panicf("Std::Buf: out of memory");
-    b->data = p;
-    b->cap = cap;
+    buf_grow(b, cap);
 }
 
-static void buf_append_raw(TashBuf *b, const char *data, size_t n) {
+static TASH_FORCE_INLINE void buf_copy_bytes(char *dst, const char *src, size_t n) {
+    if (TASH_LIKELY(n >= 16)) {
+        uint64_t a, b;
+        memcpy(&a, src, 8); memcpy(&b, src + 8, 8);
+        memcpy(dst, &a, 8); memcpy(dst + 8, &b, 8);
+        if (n > 16) {
+            memcpy(&a, src + n - 16, 8); memcpy(&b, src + n - 8, 8);
+            memcpy(dst + n - 16, &a, 8); memcpy(dst + n - 8, &b, 8);
+        }
+    } else if (n >= 8) {
+        uint64_t a, b;
+        memcpy(&a, src, 8); memcpy(&b, src + n - 8, 8);
+        memcpy(dst, &a, 8); memcpy(dst + n - 8, &b, 8);
+    } else if (n >= 4) {
+        uint32_t a, b;
+        memcpy(&a, src, 4); memcpy(&b, src + n - 4, 4);
+        memcpy(dst, &a, 4); memcpy(dst + n - 4, &b, 4);
+    } else if (n >= 2) {
+        uint16_t a, b;
+        memcpy(&a, src, 2); memcpy(&b, src + n - 2, 2);
+        memcpy(dst, &a, 2); memcpy(dst + n - 2, &b, 2);
+    } else if (n == 1) dst[0] = src[0];
+}
+
+static TASH_FORCE_INLINE void buf_append_raw(TashBuf *b, const char *data, size_t n) {
     if (n == 0) return;
     buf_reserve(b, n);
-    memcpy(b->data + b->len, data, n);
+    if (TASH_LIKELY(n <= 32)) buf_copy_bytes(b->data + b->len, data, n);
+    else memcpy(b->data + b->len, data, n);
     b->len += n;
     b->data[b->len] = '\0';
 }
 
+static inline int html_is_special(unsigned char c) {
+    return c == '&' || c == '<' || c == '>' || c == '"' || c == '\'';
+}
+
+static const unsigned char g_html_special[256] = {
+    ['&'] = 1, ['<'] = 1, ['>'] = 1, ['"'] = 1, ['\''] = 1
+};
+
+static inline uint64_t html_swar_eq(uint64_t v, unsigned char c) {
+    const uint64_t ones = UINT64_C(0x0101010101010101);
+    const uint64_t highs = UINT64_C(0x8080808080808080);
+    uint64_t x = v ^ (ones * (uint64_t)c);
+    return (x - ones) & ~x & highs;
+}
+
+static size_t html_scan_plain(const char *in, size_t n) {
+    size_t i = 0;
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
+    __m128i amp = _mm_set1_epi8('&');
+    __m128i lt = _mm_set1_epi8('<');
+    __m128i gt = _mm_set1_epi8('>');
+    __m128i dq = _mm_set1_epi8('"');
+    __m128i sq = _mm_set1_epi8('\'');
+    while (i + 16 <= n) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(in + i));
+        __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, amp), _mm_cmpeq_epi8(v, lt)),
+                                 _mm_or_si128(_mm_cmpeq_epi8(v, gt),
+                                              _mm_or_si128(_mm_cmpeq_epi8(v, dq), _mm_cmpeq_epi8(v, sq))));
+        int mask = _mm_movemask_epi8(m);
+        if (mask != 0) return i + (size_t)__builtin_ctz((unsigned)mask);
+        i += 16;
+    }
+#endif
+#if defined(__SSE2__)
+    const __m128i c_amp  = _mm_set1_epi8('&');
+    const __m128i c_lt   = _mm_set1_epi8('<');
+    const __m128i c_gt   = _mm_set1_epi8('>');
+    const __m128i c_quot = _mm_set1_epi8('"');
+    const __m128i c_apos = _mm_set1_epi8('\'');
+    while (i + 32 <= n) {
+        __m128i v0 = _mm_loadu_si128((const __m128i *)(in + i));
+        __m128i v1 = _mm_loadu_si128((const __m128i *)(in + i + 16));
+        __m128i m0 = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v0, c_amp), _mm_cmpeq_epi8(v0, c_lt)),
+            _mm_or_si128(_mm_cmpeq_epi8(v0, c_gt),
+                _mm_or_si128(_mm_cmpeq_epi8(v0, c_quot), _mm_cmpeq_epi8(v0, c_apos))));
+        int mask0 = _mm_movemask_epi8(m0);
+        if (mask0 != 0) return i + (size_t)__builtin_ctz((unsigned)mask0);
+        __m128i m1 = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v1, c_amp), _mm_cmpeq_epi8(v1, c_lt)),
+            _mm_or_si128(_mm_cmpeq_epi8(v1, c_gt),
+                _mm_or_si128(_mm_cmpeq_epi8(v1, c_quot), _mm_cmpeq_epi8(v1, c_apos))));
+        int mask1 = _mm_movemask_epi8(m1);
+        if (mask1 != 0) return i + 16 + (size_t)__builtin_ctz((unsigned)mask1);
+        i += 32;
+    }
+    if (i + 16 <= n) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(in + i));
+        __m128i m = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v, c_amp), _mm_cmpeq_epi8(v, c_lt)),
+            _mm_or_si128(_mm_cmpeq_epi8(v, c_gt),
+                _mm_or_si128(_mm_cmpeq_epi8(v, c_quot), _mm_cmpeq_epi8(v, c_apos))));
+        int mask = _mm_movemask_epi8(m);
+        if (mask != 0) return i + (size_t)__builtin_ctz((unsigned)mask);
+        i += 16;
+    }
+#endif
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    while (i + 8 <= n) {
+        uint64_t v;
+        memcpy(&v, in + i, 8);
+        uint64_t m = html_swar_eq(v, '&') | html_swar_eq(v, '<') | html_swar_eq(v, '>') |
+                     html_swar_eq(v, '"') | html_swar_eq(v, '\'');
+        if (m != 0) return i + (size_t)(__builtin_ctzll(m) >> 3);
+        i += 8;
+    }
+#endif
+    while (i < n && !g_html_special[(unsigned char)in[i]]) i++;
+    return i;
+}
+
 static size_t html_escape_into(char *out, const char *in, size_t n) {
+    size_t i = 0;
     size_t o = 0;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)in[i];
+    while (i < n) {
+        size_t plain = html_scan_plain(in + i, n - i);
+        size_t start = i;
+        i += plain;
+        if (i > start) {
+            memcpy(out + o, in + start, i - start);
+            o += i - start;
+        }
+        if (i >= n) break;
+        unsigned char c = (unsigned char)in[i++];
         switch (c) {
             case '&': memcpy(out + o, "&amp;", 5); o += 5; break;
             case '<': memcpy(out + o, "&lt;", 4); o += 4; break;
             case '>': memcpy(out + o, "&gt;", 4); o += 4; break;
             case '"': memcpy(out + o, "&quot;", 6); o += 6; break;
-            case '\'': memcpy(out + o, "&#39;", 5); o += 5; break;
-            default: out[o++] = (char)c; break;
+            default: memcpy(out + o, "&#39;", 5); o += 5; break;
         }
     }
     return o;
+}
+
+static size_t html_escaped_len(const char *in, size_t n) {
+    size_t len = n;
+    size_t i = 0;
+    while (i < n) {
+        i += html_scan_plain(in + i, n - i);
+        if (i >= n) break;
+        unsigned char c = (unsigned char)in[i++];
+        if (c == '&') len += 4;
+        else if (c == '"') len += 5;
+        else if (c == '\'') len += 4;
+        else len += 3;
+    }
+    return len;
+}
+
+static void html_append_escaped(TashBuf *b, const char *in, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        size_t plain = html_scan_plain(in + i, n - i);
+        if (plain > 0) {
+            buf_append_raw(b, in + i, plain);
+            i += plain;
+        }
+        if (i >= n) break;
+        unsigned char c = (unsigned char)in[i++];
+        const char *rep;
+        size_t rl;
+        switch (c) {
+            case '&': rep = "&amp;"; rl = 5; break;
+            case '<': rep = "&lt;"; rl = 4; break;
+            case '>': rep = "&gt;"; rl = 4; break;
+            case '"': rep = "&quot;"; rl = 6; break;
+            default: rep = "&#39;"; rl = 5; break;
+        }
+        buf_append_raw(b, rep, rl);
+    }
 }
 
 void tash_buf_reserve(int64_t handle, int64_t capacity) {
@@ -156,10 +339,7 @@ void tash_buf_reserve(int64_t handle, int64_t capacity) {
     if (capacity <= 0) return;
     if ((size_t)capacity <= b->cap) return;
     size_t cap = (size_t)capacity + 1;
-    char *p = (char *)realloc(b->data, cap);
-    if (p == NULL) std_panicf("Std::Buf: out of memory");
-    b->data = p;
-    b->cap = cap;
+    buf_grow(b, cap);
     b->data[b->len] = '\0';
 }
 
@@ -175,27 +355,53 @@ void tash_buf_append_escaped(int64_t handle, void *s) {
     int64_t n = str_len(s);
     if (n <= 0) return;
     const char *in = str_data(s);
-    buf_reserve(b, (size_t)n * 6);
-    b->len += html_escape_into(b->data + b->len, in, (size_t)n);
-    b->data[b->len] = '\0';
+    size_t plain = html_scan_plain(in, (size_t)n);
+    if (plain == (size_t)n) {
+        buf_append_raw(b, in, (size_t)n);
+        return;
+    }
+    buf_append_raw(b, in, plain);
+    html_append_escaped(b, in + plain, (size_t)n - plain);
 }
 
 void tash_buf_append_attr(int64_t handle, void *name, void *value) {
     TashBuf *b = buf_from_handle(handle);
     int64_t nn = str_len(name);
     int64_t vn = str_len(value);
-    buf_reserve(b, (size_t)nn + (size_t)vn * 6 + 4);
-    b->data[b->len++] = ' ';
-    if (nn > 0) {
-        memcpy(b->data + b->len, str_data(name), (size_t)nn);
-        b->len += (size_t)nn;
+    if (vn < 0) vn = 0;
+    const char *v = str_data(value);
+    size_t plain = html_scan_plain(v, (size_t)vn);
+    if (plain == (size_t)vn) {
+        buf_reserve(b, (size_t)nn + (size_t)vn + 4);
+        char *p = b->data + b->len;
+        *p++ = ' ';
+        if (nn > 0) {
+            memcpy(p, str_data(name), (size_t)nn);
+            p += nn;
+        }
+        *p++ = '=';
+        *p++ = '"';
+        if (vn > 0) {
+            memcpy(p, v, (size_t)vn);
+            p += vn;
+        }
+        *p++ = '"';
+        *p = '\0';
+        b->len = (size_t)(p - b->data);
+        return;
     }
-    memcpy(b->data + b->len, "=\"", 2);
-    b->len += 2;
-    if (vn > 0) {
-        b->len += html_escape_into(b->data + b->len, str_data(value), (size_t)vn);
-    }
-    b->data[b->len++] = '"';
+    buf_append_raw(b, " ", 1);
+    if (nn > 0) buf_append_raw(b, str_data(name), (size_t)nn);
+    buf_append_raw(b, "=\"", 2);
+    buf_append_raw(b, v, plain);
+    html_append_escaped(b, v + plain, (size_t)vn - plain);
+    buf_append_raw(b, "\"", 1);
+}
+
+void tash_buf_append_byte(int64_t handle, int64_t value) {
+    TashBuf *b = buf_from_handle(handle);
+    buf_reserve(b, 1);
+    b->data[b->len++] = (char)value;
     b->data[b->len] = '\0';
 }
 
@@ -215,12 +421,28 @@ void *tash_buf_to_string(int64_t handle) {
     return tash_str_new(b->data, (int64_t)b->len);
 }
 
+/* Consumes an arena-backed buffer without copying its bytes. Used by compiled
+ * view captures whose buffer is dead immediately after conversion. */
+void *tash_buf_take_string(int64_t handle) {
+    TashBuf *b = buf_from_handle(handle);
+    if (b->len == 0 || b->data == NULL) return tash_str_empty();
+    if (!tash_mem_is_arena(b)) return tash_buf_to_string(handle);
+    void *s = tash_str_wrap_arena(b->data, (int64_t)b->len);
+    if (b->detached != NULL) buf_data_free(b->detached, b->detached_cap);
+    b->detached = b->data;
+    b->detached_cap = b->cap;
+    b->data = NULL;
+    b->len = 0;
+    b->cap = 0;
+    return s;
+}
+
 void *tash_html_escape(void *s) {
     const char *in = str_data(s);
     int64_t n = str_len(s);
-    size_t cap = (size_t)n * 6 + 1;
     char stack_buf[1024];
-    char *out = cap <= sizeof(stack_buf) ? stack_buf : (char *)malloc(cap);
+    size_t need = html_escaped_len(in, (size_t)n) + 1;
+    char *out = need <= sizeof(stack_buf) ? stack_buf : (char *)malloc(need);
     if (out == NULL) std_panicf("Std::Html.escape: out of memory");
     size_t o = html_escape_into(out, in, (size_t)n);
     void *res = tash_str_new(out, (int64_t)o);
@@ -1292,6 +1514,16 @@ void *tash_crypto_aes_decrypt(void *password, void *nonce, void *data) {
     return res;
 }
 
+void *tash_time_year_str(void) {
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    char buf[16];
+    int n = snprintf(buf, sizeof(buf), "%d", tmv.tm_year + 1900);
+    if (n < 0) n = 0;
+    return tash_str_new(buf, n);
+}
+
 int64_t tash_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
@@ -1466,7 +1698,9 @@ void *tash_cache_get(void *key) {
         }
     }
     pthread_mutex_unlock(&g_cache_lock);
-    return found != NULL ? found : tash_str_empty();
+    if (found == NULL) return tash_str_empty();
+    if (tash_arena_active()) tash_process_hold_gc(found);
+    return found;
 }
 
 /* Looks up a cache entry without allocating a Tash string key. Used by the
@@ -1499,6 +1733,8 @@ static void *tash_cache_get_bytes(const char *data, size_t len) {
 
 void tash_cache_set(void *key, void *value) {
     if (key == NULL || value == NULL) return;
+    if (tash_mem_is_arena(key)) key = tash_str_gc_copy(key);
+    if (tash_mem_is_arena(value)) value = tash_str_gc_copy(value);
     int64_t now = (int64_t)time(NULL);
     size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
@@ -1565,11 +1801,16 @@ int64_t tash_handle_cache_get(void *key) {
         }
     }
     pthread_mutex_unlock(&g_cache_lock);
+    if (found != 0 && tash_arena_active()) {
+        tash_process_hold_gc((void *)(intptr_t)found);
+    }
     return found;
 }
 
 void tash_handle_cache_set(void *key, int64_t value) {
     if (key == NULL || value == 0) return;
+    if (tash_mem_is_arena(key)) key = tash_str_gc_copy(key);
+    value = tash_json_gc_clone(value);
     int64_t now = (int64_t)time(NULL);
     size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
@@ -1662,6 +1903,21 @@ enum {
     JSON_OBJECT = 6,
 };
 
+static TASH_FORCE_INLINE void *std_json_alloc(size_t size) {
+    TashArenaChunk *c = tash_arena_fast_cur;
+    if (TASH_LIKELY(c != NULL)) {
+        if (size == 0) size = 1;
+        size = (size + 15u) & ~(size_t)15u;
+        if (TASH_LIKELY(size <= c->cap - c->used)) {
+            void *out = c->data + c->used;
+            c->used += size;
+            memset(out, 0, size);
+            return out;
+        }
+    }
+    return tash_mem_alloc(size, 1);
+}
+
 typedef struct JsonNode {
     int kind;
     int64_t ival;
@@ -1672,10 +1928,12 @@ typedef struct JsonNode {
     int cap;
     struct JsonNode **items;
     void **keys; /* TashString* for objects */
+    int *index;
+    int index_cap;
 } JsonNode;
 
 static JsonNode *json_node(int kind) {
-    JsonNode *n = (JsonNode *)GC_MALLOC(sizeof(JsonNode));
+    JsonNode *n = (JsonNode *)std_json_alloc(sizeof(JsonNode));
     if (n == NULL) std_panicf("Std::Json: out of memory");
     n->kind = kind;
     return n;
@@ -1684,16 +1942,22 @@ static JsonNode *json_node(int kind) {
 #define JSON_INLINE_CAP 4
 
 static JsonNode *json_object_node_new(int capacity) {
-    JsonNode *n = (JsonNode *)GC_MALLOC(sizeof(JsonNode) +
+    JsonNode *n = (JsonNode *)std_json_alloc(sizeof(JsonNode) +
         (size_t)JSON_INLINE_CAP * (sizeof(JsonNode *) + sizeof(void *)));
     if (n == NULL) std_panicf("Std::Json: out of memory");
     n->kind = JSON_OBJECT;
+    n->bval = 0;
     n->cap = JSON_INLINE_CAP;
     n->keys = (void **)(n + 1);
     n->items = (JsonNode **)(n->keys + JSON_INLINE_CAP);
     if (capacity > JSON_INLINE_CAP && capacity < 1000000) {
-        n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
-        n->keys = (void **)GC_MALLOC(sizeof(void *) * (size_t)capacity);
+        if (tash_mem_is_arena(n)) {
+            n->items = (JsonNode **)tash_mem_alloc_raw(sizeof(JsonNode *) * (size_t)capacity);
+            n->keys = (void **)tash_mem_alloc_raw(sizeof(void *) * (size_t)capacity);
+        } else {
+            n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
+            n->keys = (void **)GC_MALLOC(sizeof(void *) * (size_t)capacity);
+        }
         if (n->items == NULL || n->keys == NULL) std_panicf("Std::Json: out of memory");
         n->cap = capacity;
     }
@@ -1701,14 +1965,18 @@ static JsonNode *json_object_node_new(int capacity) {
 }
 
 static JsonNode *json_array_node_new(int capacity) {
-    JsonNode *n = (JsonNode *)GC_MALLOC(sizeof(JsonNode) +
+    JsonNode *n = (JsonNode *)std_json_alloc(sizeof(JsonNode) +
         (size_t)JSON_INLINE_CAP * sizeof(JsonNode *));
     if (n == NULL) std_panicf("Std::Json: out of memory");
     n->kind = JSON_ARRAY;
     n->cap = JSON_INLINE_CAP;
     n->items = (JsonNode **)(n + 1);
     if (capacity > JSON_INLINE_CAP && capacity < 1000000) {
-        n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
+        if (tash_mem_is_arena(n)) {
+            n->items = (JsonNode **)tash_mem_alloc_raw(sizeof(JsonNode *) * (size_t)capacity);
+        } else {
+            n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
+        }
         if (n->items == NULL) std_panicf("Std::Json: out of memory");
         n->cap = capacity;
     }
@@ -1724,9 +1992,79 @@ static int64_t json_to_handle(JsonNode *n) {
     return (int64_t)(intptr_t)n;
 }
 
+static void json_object_build_index(JsonNode *n, int use_gc);
+static inline int json_key_marker_like(void *key);
+
+static JsonNode *json_gc_clone_node(JsonNode *src) {
+    if (src == NULL) return NULL;
+    size_t extra = 0;
+    if (src->kind == JSON_ARRAY) {
+        extra = (size_t)JSON_INLINE_CAP * sizeof(JsonNode *);
+    } else if (src->kind == JSON_OBJECT) {
+        extra = (size_t)JSON_INLINE_CAP * (sizeof(JsonNode *) + sizeof(void *));
+    }
+    JsonNode *dst = (JsonNode *)GC_MALLOC(sizeof(JsonNode) + extra);
+    if (dst == NULL) std_panicf("Std::Json: out of memory");
+    dst->kind = src->kind;
+    dst->ival = src->ival;
+    dst->fval = src->fval;
+    dst->bval = src->bval;
+    dst->count = 0;
+    dst->cap = 0;
+    dst->items = NULL;
+    dst->keys = NULL;
+    dst->index = NULL;
+    dst->index_cap = 0;
+    if (src->kind == JSON_STRING) {
+        dst->sval = (src->sval != NULL && tash_mem_is_arena(src->sval))
+                        ? tash_str_gc_copy(src->sval) : src->sval;
+        return dst;
+    }
+    if (src->kind == JSON_ARRAY) {
+        dst->cap = JSON_INLINE_CAP;
+        dst->items = (JsonNode **)(dst + 1);
+        if (src->cap > JSON_INLINE_CAP && src->cap < 1000000) {
+            dst->cap = src->cap;
+            dst->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)src->cap);
+            if (dst->items == NULL) std_panicf("Std::Json: out of memory");
+        }
+        dst->count = src->count;
+        for (int i = 0; i < src->count; i++) dst->items[i] = json_gc_clone_node(src->items[i]);
+        return dst;
+    }
+    if (src->kind == JSON_OBJECT) {
+        dst->cap = JSON_INLINE_CAP;
+        dst->keys = (void **)(dst + 1);
+        dst->items = (JsonNode **)(dst->keys + JSON_INLINE_CAP);
+        if (src->cap > JSON_INLINE_CAP && src->cap < 1000000) {
+            dst->cap = src->cap;
+            dst->keys = (void **)GC_MALLOC(sizeof(void *) * (size_t)src->cap);
+            dst->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)src->cap);
+            if (dst->keys == NULL || dst->items == NULL) std_panicf("Std::Json: out of memory");
+        }
+        dst->count = src->count;
+        for (int i = 0; i < src->count; i++) {
+            void *k = src->keys[i];
+            dst->keys[i] = (k != NULL && tash_mem_is_arena(k)) ? tash_str_gc_copy(k) : k;
+            dst->items[i] = json_gc_clone_node(src->items[i]);
+        }
+        if (dst->count >= 8) json_object_build_index(dst, 1);
+        return dst;
+    }
+    return dst;
+}
+
+int64_t tash_json_gc_clone(int64_t handle) {
+    if (handle == 0) return 0;
+    return json_to_handle(json_gc_clone_node((JsonNode *)(intptr_t)handle));
+}
+
 static JsonNode g_json_null_node = { .kind = JSON_NULL };
 static JsonNode g_json_bool_true = { .kind = JSON_BOOL, .bval = 1 };
 static JsonNode g_json_bool_false = { .kind = JSON_BOOL, .bval = 0 };
+void *tash_json_null_ptr = &g_json_null_node;
+void *tash_json_true_ptr = &g_json_bool_true;
+void *tash_json_false_ptr = &g_json_bool_false;
 
 /* Cache immutable JSON string nodes for static string literals. Every request
  * template reuses the same literal TashString pointers, so this removes a
@@ -1738,7 +2076,7 @@ static _Atomic(void *) g_json_str_cache_keys[JSON_STR_CACHE_SIZE];
 static JsonNode g_json_str_cache_nodes[JSON_STR_CACHE_SIZE];
 
 static JsonNode *json_string_cached(void *value) {
-    if (value == NULL || GC_is_heap_ptr(value)) return NULL;
+    if (value == NULL) return NULL;
     uintptr_t p = (uintptr_t)value;
     size_t h = (size_t)((p >> 4) * UINT64_C(11400714819323198485));
     for (size_t i = 0; i < JSON_STR_CACHE_PROBES; i++) {
@@ -1750,6 +2088,7 @@ static JsonNode *json_string_cached(void *value) {
             }
         }
         if (k == NULL) {
+            if (tash_mem_is_arena(value) || GC_is_heap_ptr(value)) return NULL;
             void *expected = NULL;
             if (atomic_compare_exchange_strong_explicit(
                     &g_json_str_cache_keys[idx], &expected, (void *)1,
@@ -1764,6 +2103,8 @@ static JsonNode *json_string_cached(void *value) {
                 n->cap = 0;
                 n->items = NULL;
                 n->keys = NULL;
+                n->index = NULL;
+                n->index_cap = 0;
                 atomic_store_explicit(&g_json_str_cache_keys[idx], value, memory_order_release);
                 return n;
             }
@@ -1821,6 +2162,105 @@ static int hex_digit(char c) {
     if (c >= 'a' && c <= 'f') return c - 'a' + 10;
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
+}
+
+static void *jp_string(JsonParser *p);
+extern void *tash_app_strlits[] __attribute__((weak));
+static _Atomic int g_lit_intern_state = 0;
+static TashString **g_lit_intern_table = NULL;
+static size_t g_lit_intern_mask = 0;
+
+static uint64_t json_fnv_bytes(const char *data, int64_t len) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (int64_t i = 0; i < len; i++) {
+        h ^= (unsigned char)data[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return h;
+}
+
+static void lit_intern_build(void) {
+    int count = 0;
+    void **raw = (void **)tash_app_strlits;
+    if (raw != NULL) {
+        while (raw[count] != NULL) count++;
+    }
+    size_t cap = 16;
+    while (cap < (size_t)count * 2 + 16) cap <<= 1;
+    TashString **tbl = (TashString **)calloc(cap, sizeof(TashString *));
+    if (tbl == NULL) {
+        g_lit_intern_mask = 0;
+    } else {
+        size_t mask = cap - 1;
+        for (int i = 0; i < count; i++) {
+            TashString *lit = (TashString *)raw[i];
+            if (lit == NULL || lit->data == NULL) continue;
+            uint64_t h = lit->hash;
+            if (h == 0 || h == UINT64_C(0xffffffffffffffff)) h = json_fnv_bytes(lit->data, lit->len);
+            size_t idx = (size_t)h & mask;
+            while (tbl[idx] != NULL) idx = (idx + 1) & mask;
+            tbl[idx] = lit;
+        }
+        g_lit_intern_table = tbl;
+        g_lit_intern_mask = mask;
+    }
+    atomic_store_explicit(&g_lit_intern_state, 2, memory_order_release);
+}
+
+static void lit_intern_ensure(void) {
+    int st = atomic_load_explicit(&g_lit_intern_state, memory_order_acquire);
+    if (TASH_LIKELY(st == 2)) return;
+    int expected = 0;
+    if (atomic_compare_exchange_strong_explicit(&g_lit_intern_state, &expected, 1,
+            memory_order_acq_rel, memory_order_acquire)) {
+        lit_intern_build();
+        return;
+    }
+    while (atomic_load_explicit(&g_lit_intern_state, memory_order_acquire) != 2) {
+        sched_yield();
+    }
+}
+
+static void *lit_intern_lookup_raw(const char *data, int64_t len) {
+    if (g_lit_intern_table == NULL || g_lit_intern_mask == 0) return NULL;
+    uint64_t h = json_fnv_bytes(data, len);
+    size_t idx = (size_t)h & g_lit_intern_mask;
+    for (;;) {
+        TashString *lit = g_lit_intern_table[idx];
+        if (lit == NULL) return NULL;
+        if (lit->len == len && (len == 0 || memcmp(lit->data, data, (size_t)len) == 0)) return lit;
+        idx = (idx + 1) & g_lit_intern_mask;
+    }
+}
+
+static void *lit_intern_lookup(void *key) {
+    TashString *k = (TashString *)key;
+    if (k == NULL || k->data == NULL) return key;
+    lit_intern_ensure();
+    void *found = lit_intern_lookup_raw(k->data, k->len);
+    return found != NULL ? found : key;
+}
+
+static void *jp_key(JsonParser *p) {
+    if (p->pos >= p->len || p->data[p->pos] != '"') return jp_string(p);
+    int64_t start = p->pos + 1;
+    int64_t scan = start;
+    while (scan < p->len) {
+        unsigned char c = (unsigned char)p->data[scan];
+        if (c == '"') {
+            int64_t len = scan - start;
+            p->pos = scan + 1;
+            lit_intern_ensure();
+            void *lit = lit_intern_lookup_raw(p->data + start, len);
+            if (lit != NULL) return lit;
+            return tash_str_new(p->data + start, len);
+        }
+        if (c == '\\' || c < 0x20) break;
+        scan++;
+    }
+    void *k = jp_string(p);
+    if (k == NULL) return NULL;
+    return lit_intern_lookup(k);
 }
 
 static void *jp_string(JsonParser *p) {
@@ -1976,16 +2416,33 @@ static JsonNode *jp_number(JsonParser *p) {
     return n;
 }
 
+static void *json_node_alloc_for(JsonNode *n, size_t bytes) {
+    if (n != NULL && tash_mem_is_arena(n)) return tash_mem_alloc_raw(bytes);
+    return GC_MALLOC(bytes);
+}
+
+static void *json_node_realloc_for(JsonNode *n, void *old, size_t old_bytes, size_t new_bytes) {
+    if (n != NULL && tash_mem_is_arena(n)) {
+        void *p = tash_mem_alloc_raw(new_bytes);
+        if (p != NULL && old != NULL && old_bytes > 0) {
+            memcpy(p, old, old_bytes < new_bytes ? old_bytes : new_bytes);
+        }
+        return p;
+    }
+    return GC_REALLOC(old, new_bytes);
+}
+
 static int json_array_grow(JsonNode *n) {
     if (n->count < n->cap) return 1;
     int newcap = n->cap ? n->cap * 2 : 4;
     if (n->items == (JsonNode **)(n + 1)) {
-        JsonNode **items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)newcap);
+        JsonNode **items = (JsonNode **)json_node_alloc_for(n, sizeof(JsonNode *) * (size_t)newcap);
         if (items == NULL) return 0;
         if (n->count > 0) memcpy(items, n->items, sizeof(JsonNode *) * (size_t)n->count);
         n->items = items;
     } else {
-        JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
+        JsonNode **items = (JsonNode **)json_node_realloc_for(
+            n, n->items, sizeof(JsonNode *) * (size_t)n->cap, sizeof(JsonNode *) * (size_t)newcap);
         if (items == NULL) return 0;
         n->items = items;
     }
@@ -1997,8 +2454,8 @@ static int json_object_grow(JsonNode *n) {
     if (n->count < n->cap) return 1;
     int newcap = n->cap ? n->cap * 2 : 4;
     if (n->keys == (void **)(n + 1)) {
-        JsonNode **items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)newcap);
-        void **keys = (void **)GC_MALLOC(sizeof(void *) * (size_t)newcap);
+        JsonNode **items = (JsonNode **)json_node_alloc_for(n, sizeof(JsonNode *) * (size_t)newcap);
+        void **keys = (void **)json_node_alloc_for(n, sizeof(void *) * (size_t)newcap);
         if (items == NULL || keys == NULL) return 0;
         if (n->count > 0) {
             memcpy(items, n->items, sizeof(JsonNode *) * (size_t)n->count);
@@ -2007,9 +2464,11 @@ static int json_object_grow(JsonNode *n) {
         n->items = items;
         n->keys = keys;
     } else {
-        JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
+        JsonNode **items = (JsonNode **)json_node_realloc_for(
+            n, n->items, sizeof(JsonNode *) * (size_t)n->cap, sizeof(JsonNode *) * (size_t)newcap);
         if (items == NULL) return 0;
-        void **keys = GC_REALLOC(n->keys, sizeof(void *) * (size_t)newcap);
+        void **keys = (void **)json_node_realloc_for(
+            n, n->keys, sizeof(void *) * (size_t)n->cap, sizeof(void *) * (size_t)newcap);
         if (keys == NULL) return 0;
         n->items = items;
         n->keys = keys;
@@ -2060,7 +2519,7 @@ static JsonNode *jp_object(JsonParser *p) {
     }
     for (;;) {
         jp_skip_ws(p);
-        void *key = jp_string(p);
+        void *key = jp_key(p);
         if (key == NULL) return NULL;
         jp_skip_ws(p);
         if (p->pos >= p->len || p->data[p->pos] != ':') {
@@ -2078,6 +2537,7 @@ static JsonNode *jp_object(JsonParser *p) {
         n->keys[n->count] = key;
         n->items[n->count] = item;
         n->count++;
+        if (n->bval == 0 && json_key_marker_like(key)) n->bval = -1;
         jp_skip_ws(p);
         if (p->pos >= p->len) {
             jp_error(p, "unterminated object");
@@ -2278,6 +2738,10 @@ int64_t tash_json_kind(int64_t value) {
     return json_from_handle(value)->kind;
 }
 
+void tash_json_bad_handle(void) {
+    std_panicf("Std::Json: null handle");
+}
+
 static int8_t json_is_kind(int64_t value, int kind) {
     JsonNode *n = json_from_handle(value);
     return n->kind == kind ? 1 : 0;
@@ -2351,10 +2815,103 @@ int64_t tash_json_object_value(int64_t value, int64_t index) {
     return json_to_handle(n->items[index]);
 }
 
-static JsonNode *json_find_key(JsonNode *n, void *key) {
-    if (n == NULL || n->kind != JSON_OBJECT) return NULL;
+static inline int json_key_marker_like(void *key) {
+    TashString *ks = (TashString *)key;
+    return ks != NULL && ks->data != NULL && ks->len >= 2 && ks->data[0] == '_' && ks->data[1] == '_';
+}
+
+static inline int64_t json_key_hash(void *key) {
+    TashString *str = (TashString *)key;
+    if (str == NULL || str->data == NULL) return 0;
+    uint64_t h = __atomic_load_n(&str->hash, __ATOMIC_RELAXED);
+    if (TASH_LIKELY(h != 0 && h != UINT64_C(0xffffffffffffffff))) return (int64_t)h;
+    return tash_str_hash(key);
+}
+
+static inline int json_str_eq(void *a, void *b) {
+    TashString *sa = (TashString *)a;
+    TashString *sb = (TashString *)b;
+    if (sa == sb) return 1;
+    if (sa == NULL || sb == NULL || sa->len != sb->len) return 0;
+    int64_t n = sa->len;
+    const char *pa = sa->data;
+    const char *pb = sb->data;
+    if (n == 0) return 1;
+    if (n >= 8) {
+        uint64_t x, y;
+        memcpy(&x, pa, 8);
+        memcpy(&y, pb, 8);
+        if (x != y) return 0;
+        if (n > 16) return memcmp(pa + 8, pb + 8, (size_t)n - 8) == 0;
+        memcpy(&x, pa + n - 8, 8);
+        memcpy(&y, pb + n - 8, 8);
+        return x == y;
+    }
+    if (n >= 4) {
+        uint32_t x, y;
+        memcpy(&x, pa, 4);
+        memcpy(&y, pb, 4);
+        if (x != y) return 0;
+        memcpy(&x, pa + n - 4, 4);
+        memcpy(&y, pb + n - 4, 4);
+        return x == y;
+    }
+    if (n >= 2) {
+        uint16_t x, y;
+        memcpy(&x, pa, 2);
+        memcpy(&y, pb, 2);
+        if (x != y) return 0;
+        return pa[n - 1] == pb[n - 1];
+    }
+    return pa[0] == pb[0];
+}
+
+#define JSON_INDEX_MIN 8
+
+static void json_object_build_index(JsonNode *n, int use_gc) {
+    if (n == NULL || n->index != NULL || n->index_cap != 0) return;
+    int cap = 16;
+    while (cap < n->count * 2) cap <<= 1;
+    int *idx = use_gc ? (int *)GC_MALLOC(sizeof(int) * (size_t)cap)
+                      : (int *)tash_mem_alloc_raw(sizeof(int) * (size_t)cap);
+    if (idx == NULL) return;
+    memset(idx, 0, sizeof(int) * (size_t)cap);
+    int mask = cap - 1;
     for (int i = 0; i < n->count; i++) {
-        if (tash_str_eq(n->keys[i], key)) return n->items[i];
+        int64_t h = json_key_hash(n->keys[i]);
+        int slot = (int)((uint64_t)h & (uint64_t)mask);
+        while (idx[slot] != 0) slot = (slot + 1) & mask;
+        idx[slot] = i + 1;
+    }
+    n->index = idx;
+    n->index_cap = cap;
+}
+
+static JsonNode *json_find_key(JsonNode *n, void *key) {
+    if (n == NULL || n->kind != JSON_OBJECT || n->count <= 0) return NULL;
+    if (n->count >= JSON_INDEX_MIN && n->index == NULL && tash_mem_is_arena(n)) {
+        json_object_build_index(n, 0);
+    }
+    if (n->index != NULL) {
+        int64_t h = json_key_hash(key);
+        int mask = n->index_cap - 1;
+        int slot = (int)((uint64_t)h & (uint64_t)mask);
+        for (;;) {
+            int v = n->index[slot];
+            if (v == 0) return NULL;
+            int i = v - 1;
+            void *k = n->keys[i];
+            if (k == key || (json_key_hash(k) == h && json_str_eq(k, key))) return n->items[i];
+            slot = (slot + 1) & mask;
+        }
+    }
+    for (int i = 0; i < n->count; i++) {
+        if (n->keys[i] == key) return n->items[i];
+    }
+    int64_t h = json_key_hash(key);
+    for (int i = 0; i < n->count; i++) {
+        void *k = n->keys[i];
+        if (k != key && json_key_hash(k) == h && json_str_eq(k, key)) return n->items[i];
     }
     return NULL;
 }
@@ -2374,14 +2931,19 @@ int64_t tash_json_lookup(int64_t value, void *key) {
     return found != NULL ? json_to_handle(found) : 0;
 }
 
-int64_t tash_json_marker(int64_t value) {
-    JsonNode *n = (JsonNode *)(intptr_t)value;
-    if (n == NULL || n->kind != JSON_OBJECT) return 0;
+int64_t tash_json_field(int64_t value, void *key) {
+    int64_t v = tash_json_lookup(value, key);
+    if (v != 0) return v;
+    return tash_json_null();
+}
+
+static int json_marker_compute(JsonNode *n) {
     for (int i = 0; i < n->count; i++) {
-        void *key = n->keys[i];
-        int64_t len = tash_str_len(key);
-        const char *k = tash_str_data(key);
-        if (len < 6 || k == NULL || k[0] != '_' || k[1] != '_') continue;
+        TashString *ks = (TashString *)n->keys[i];
+        if (ks == NULL || ks->data == NULL) continue;
+        int64_t len = ks->len;
+        const char *k = ks->data;
+        if (len < 6 || k[0] != '_' || k[1] != '_') continue;
         if (len == 6) {
             if (memcmp(k, "__safe", 6) == 0) return 1;
             if (memcmp(k, "__to_s", 6) == 0) return 2;
@@ -2407,7 +2969,407 @@ int64_t tash_json_marker(int64_t value) {
     return 0;
 }
 
-static JsonNode g_json_empty_object = { .kind = JSON_OBJECT };
+int64_t tash_json_marker(int64_t value) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    if (n == NULL || n->kind != JSON_OBJECT) return 0;
+    if (n->bval >= 0) return n->bval;
+    int m = json_marker_compute(n);
+    n->bval = m;
+    return m;
+}
+
+int8_t tash_json_truthy(int64_t value) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    if (n == NULL) return 0;
+    if (n->kind == JSON_NULL) return 0;
+    if (n->kind == JSON_BOOL) return n->bval != 0 ? 1 : 0;
+    return 1;
+}
+
+
+static TASH_FORCE_INLINE void buf_append_escaped_ts(TashBuf *b, TashString *ts) {
+    if (ts == NULL || ts->len <= 0 || ts->data == NULL) return;
+    const char *in = ts->data;
+    size_t n = (size_t)ts->len;
+    size_t plain = html_scan_plain(in, n);
+    if (TASH_LIKELY(plain == n)) {
+        if (TASH_LIKELY(b->data != NULL && n < b->cap - b->len)) {
+            if (TASH_LIKELY(n <= 32)) buf_copy_bytes(b->data + b->len, in, n);
+            else memcpy(b->data + b->len, in, n);
+            b->len += n;
+            b->data[b->len] = '\0';
+            return;
+        }
+        buf_append_raw(b, in, n);
+        return;
+    }
+    buf_append_raw(b, in, plain);
+    html_append_escaped(b, in + plain, n - plain);
+}
+
+static TashString *json_obj_literal_str(JsonNode *v, const char *lit, int64_t len) {
+    if (v == NULL || v->kind != JSON_OBJECT) return NULL;
+    for (int i = 0; i < v->count; i++) {
+        TashString *k = (TashString *)v->keys[i];
+        int eq = k != NULL && k->len == len && k->data != NULL;
+        if (eq) {
+            for (int64_t q = 0; q < len; q++) {
+                if (k->data[q] != lit[q]) { eq = 0; break; }
+            }
+        }
+        if (eq) {
+            JsonNode *val = v->items[i];
+            if (val != NULL && val->kind == JSON_STRING) return (TashString *)val->sval;
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static void buf_append_json_to_s(TashBuf *b, JsonNode *v, int escape);
+
+static void *json_rb_to_s_node(JsonNode *v) {
+    if (v == NULL || v->kind == JSON_NULL) return tash_str_empty();
+    if (v->kind == JSON_STRING) return v->sval != NULL ? (void *)v->sval : tash_str_empty();
+    if (v->kind == JSON_BOOL) return tash_str_new(v->bval ? "true" : "false", v->bval ? 4 : 5);
+    if (v->kind == JSON_INT) {
+        char tmp[32];
+        int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v->ival);
+        if (n < 0) n = 0;
+        return tash_str_new(tmp, n);
+    }
+    if (v->kind == JSON_FLOAT) {
+        TashString *fs = (TashString *)tash_float_to_str(v->fval);
+        if (fs == NULL || fs->data == NULL) return tash_str_empty();
+        int has_dot = 0;
+        for (int64_t i = 0; i < fs->len; i++) {
+            char c = fs->data[i];
+            if (c == '.' || c == 'e' || c == 'E') { has_dot = 1; break; }
+        }
+        if (!has_dot) return tash_str_concat(fs, tash_str_new(".0", 2));
+        return fs;
+    }
+    if (v->kind == JSON_OBJECT) {
+        int m = v->bval;
+        if (m < 0) m = (int)tash_json_marker(json_to_handle(v));
+        if (m == 1) {
+            TashString *f = json_obj_literal_str(v, "__safe", 6);
+            return f != NULL ? (void *)f : tash_str_empty();
+        }
+        if (m == 3) {
+            TashString *f = json_obj_literal_str(v, "html", 4);
+            return f != NULL ? (void *)f : tash_str_empty();
+        }
+        if (m == 2) {
+            TashString *f = json_obj_literal_str(v, "__to_s", 6);
+            return f != NULL ? (void *)f : tash_str_empty();
+        }
+    }
+    void *str = tash_json_stringify(json_to_handle(v));
+    return str != NULL ? str : tash_str_empty();
+}
+
+void *tash_json_rb_jstr(int64_t value, void *key, void *fallback) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    JsonNode *found = json_find_key(n, key);
+    if (found == NULL) return fallback;
+    return json_rb_to_s_node(found);
+}
+
+void *tash_json_rb_to_s(int64_t value) {
+    JsonNode *v = (JsonNode *)(intptr_t)value;
+    return json_rb_to_s_node(v);
+}
+
+static TASH_FORCE_INLINE void buf_append_json_to_s_escaped(TashBuf *b, JsonNode *v) {
+    if (TASH_LIKELY(v != NULL && v->kind == JSON_STRING)) {
+        TashString *ts = (TashString *)v->sval;
+        if (ts != NULL && ts->len > 0 && ts->data != NULL) buf_append_escaped_ts(b, ts);
+        return;
+    }
+    buf_append_json_to_s(b, v, 1);
+}
+
+static void buf_append_json_to_s(TashBuf *b, JsonNode *v, int escape) {
+    if (v == NULL || v->kind == JSON_NULL) return;
+    if (v->kind == JSON_STRING) {
+        TashString *ts = (TashString *)v->sval;
+        if (ts == NULL || ts->len <= 0 || ts->data == NULL) return;
+        if (escape) buf_append_escaped_ts(b, ts);
+        else buf_append_raw(b, ts->data, (size_t)ts->len);
+        return;
+    }
+    if (v->kind == JSON_INT) {
+        char tmp[32];
+        int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v->ival);
+        if (n > 0) buf_append_raw(b, tmp, (size_t)n);
+        return;
+    }
+    if (v->kind == JSON_BOOL) {
+        if (v->bval) buf_append_raw(b, "true", 4);
+        else buf_append_raw(b, "false", 5);
+        return;
+    }
+    if (v->kind == JSON_FLOAT) {
+        TashString *fs = (TashString *)tash_float_to_str(v->fval);
+        if (fs != NULL && fs->data != NULL) {
+            int has_dot = 0;
+            for (int64_t i = 0; i < fs->len; i++) {
+                char c = fs->data[i];
+                if (c == '.' || c == 'e' || c == 'E') { has_dot = 1; break; }
+            }
+            if (escape) buf_append_escaped_ts(b, fs);
+            else buf_append_raw(b, fs->data, (size_t)fs->len);
+            if (!has_dot) buf_append_raw(b, ".0", 2);
+        }
+        return;
+    }
+    if (v->kind == JSON_OBJECT) {
+        int m = v->bval;
+        if (m < 0) m = (int)tash_json_marker(json_to_handle(v));
+        if (m == 1 || m == 3 || m == 2) {
+            const char *lit = m == 1 ? "__safe" : (m == 3 ? "html" : "__to_s");
+            int64_t ll = m == 1 ? 6 : (m == 3 ? 4 : 6);
+            TashString *found = json_obj_literal_str(v, lit, ll);
+            if (found != NULL) {
+                if (escape) buf_append_escaped_ts(b, found);
+                else if (found->len > 0 && found->data != NULL) buf_append_raw(b, found->data, (size_t)found->len);
+            }
+            return;
+        }
+        void *str = tash_json_stringify(json_to_handle(v));
+        if (str != NULL) {
+            if (escape) buf_append_escaped_ts(b, (TashString *)str);
+            else {
+                TashString *ts = (TashString *)str;
+                if (ts->len > 0) buf_append_raw(b, ts->data, (size_t)ts->len);
+            }
+        }
+        return;
+    }
+    void *str = tash_json_stringify(json_to_handle(v));
+    if (str != NULL) {
+        TashString *ts = (TashString *)str;
+        if (escape) buf_append_escaped_ts(b, ts);
+        else if (ts->len > 0) buf_append_raw(b, ts->data, (size_t)ts->len);
+    }
+}
+
+static int json_bool_attr_key(TashString *k) {
+    if (k == NULL || k->data == NULL) return 0;
+    uint64_t h = (uint64_t)json_key_hash(k);
+    switch (h) {
+        case UINT64_C(17371440559097631735): return k->len == 15 && memcmp(k->data, "allowfullscreen", 15) == 0;
+        case UINT64_C(8244113706180130863): return k->len == 5 && memcmp(k->data, "async", 5) == 0;
+        case UINT64_C(13295878867807385434): return k->len == 9 && memcmp(k->data, "autofocus", 9) == 0;
+        case UINT64_C(3132881932252203336): return k->len == 8 && memcmp(k->data, "autoplay", 8) == 0;
+        case UINT64_C(11537471423366477414): return k->len == 7 && memcmp(k->data, "checked", 7) == 0;
+        case UINT64_C(6270155962352560262): return k->len == 7 && memcmp(k->data, "compact", 7) == 0;
+        case UINT64_C(15321269636683178455): return k->len == 8 && memcmp(k->data, "controls", 8) == 0;
+        case UINT64_C(5872319017975890277): return k->len == 7 && memcmp(k->data, "declare", 7) == 0;
+        case UINT64_C(16982411286042166782): return k->len == 7 && memcmp(k->data, "default", 7) == 0;
+        case UINT64_C(15388595069153590447): return k->len == 14 && memcmp(k->data, "defaultchecked", 14) == 0;
+        case UINT64_C(3404849431112222849): return k->len == 12 && memcmp(k->data, "defaultmuted", 12) == 0;
+        case UINT64_C(6127959737237819847): return k->len == 15 && memcmp(k->data, "defaultselected", 15) == 0;
+        case UINT64_C(18093980567233218619): return k->len == 5 && memcmp(k->data, "defer", 5) == 0;
+        case UINT64_C(1126807131552367653): return k->len == 8 && memcmp(k->data, "disabled", 8) == 0;
+        case UINT64_C(8131395913820547230): return k->len == 7 && memcmp(k->data, "enabled", 7) == 0;
+        case UINT64_C(9864818412069420778): return k->len == 14 && memcmp(k->data, "formnovalidate", 14) == 0;
+        case UINT64_C(11529431508713810105): return k->len == 6 && memcmp(k->data, "hidden", 6) == 0;
+        case UINT64_C(1181762182826318040): return k->len == 13 && memcmp(k->data, "indeterminate", 13) == 0;
+        case UINT64_C(10264762997190170727): return k->len == 5 && memcmp(k->data, "inert", 5) == 0;
+        case UINT64_C(13226746628050902145): return k->len == 5 && memcmp(k->data, "ismap", 5) == 0;
+        case UINT64_C(6673961055171169762): return k->len == 9 && memcmp(k->data, "itemscope", 9) == 0;
+        case UINT64_C(14838486305852456427): return k->len == 4 && memcmp(k->data, "loop", 4) == 0;
+        case UINT64_C(5360854783551888097): return k->len == 8 && memcmp(k->data, "multiple", 8) == 0;
+        case UINT64_C(15424629985205250928): return k->len == 5 && memcmp(k->data, "muted", 5) == 0;
+        case UINT64_C(2162075684808052983): return k->len == 6 && memcmp(k->data, "nohref", 6) == 0;
+        case UINT64_C(12994276978864817150): return k->len == 8 && memcmp(k->data, "noresize", 8) == 0;
+        case UINT64_C(6634619227211395987): return k->len == 7 && memcmp(k->data, "noshade", 7) == 0;
+        case UINT64_C(1865807981824940468): return k->len == 10 && memcmp(k->data, "novalidate", 10) == 0;
+        case UINT64_C(49427684717134366): return k->len == 6 && memcmp(k->data, "nowrap", 6) == 0;
+        case UINT64_C(17892686645580689641): return k->len == 4 && memcmp(k->data, "open", 4) == 0;
+        case UINT64_C(1828595695455021896): return k->len == 11 && memcmp(k->data, "pauseonexit", 11) == 0;
+        case UINT64_C(11389206710689427095): return k->len == 8 && memcmp(k->data, "readonly", 8) == 0;
+        case UINT64_C(4160101248123522816): return k->len == 8 && memcmp(k->data, "required", 8) == 0;
+        case UINT64_C(9922039119802503859): return k->len == 8 && memcmp(k->data, "reversed", 8) == 0;
+        case UINT64_C(17244590884182342621): return k->len == 6 && memcmp(k->data, "scoped", 6) == 0;
+        case UINT64_C(11305414455751680614): return k->len == 8 && memcmp(k->data, "seamless", 8) == 0;
+        case UINT64_C(271429125968069076): return k->len == 8 && memcmp(k->data, "selected", 8) == 0;
+        case UINT64_C(7759135550754861553): return k->len == 8 && memcmp(k->data, "sortable", 8) == 0;
+        case UINT64_C(4344570164592415680): return k->len == 9 && memcmp(k->data, "truespeed", 9) == 0;
+        case UINT64_C(14099250715444918689): return k->len == 13 && memcmp(k->data, "typemustmatch", 13) == 0;
+        case UINT64_C(17257192937063639073): return k->len == 7 && memcmp(k->data, "visible", 7) == 0;
+        default: return 0;
+    }
+}
+
+void tash_buf_append_opts_attrs(int64_t handle, int64_t opts) {
+    TashBuf *b = buf_from_handle(handle);
+    JsonNode *n = (JsonNode *)(intptr_t)opts;
+    if (n == NULL || n->kind != JSON_OBJECT) return;
+    if (n->bval == 1 || n->bval == 3) return;
+    if (n->bval < 0) {
+        int om = (int)tash_json_marker(opts);
+        if (om == 1 || om == 3) return;
+    }
+    for (int i = 0; i < n->count; i++) {
+        void *key = n->keys[i];
+        JsonNode *val = n->items[i];
+        if (val == NULL || val->kind == JSON_NULL) continue;
+        TashString *ks = (TashString *)key;
+        int k_len4 = ks != NULL && ks->len == 4 && ks->data != NULL;
+        if (k_len4 && ks->data[0] == 'd' && memcmp(ks->data, "data", 4) == 0 && val->kind == JSON_OBJECT) {
+            int vm = val->bval;
+            if (vm < 0) vm = (int)tash_json_marker(json_to_handle(val));
+            if (vm == 1 || vm == 3) goto normal_attr;
+            for (int j = 0; j < val->count; j++) {
+                JsonNode *dv = val->items[j];
+                if (dv == NULL || dv->kind == JSON_NULL) continue;
+                TashString *dk = (TashString *)val->keys[j];
+                buf_append_raw(b, " data-", 6);
+                if (dk != NULL && dk->data != NULL) {
+                    buf_reserve(b, (size_t)dk->len);
+                    char *p = b->data + b->len;
+                    for (int64_t q = 0; q < dk->len; q++) {
+                        char c = dk->data[q];
+                        p[q] = c == '_' ? '-' : c;
+                    }
+                    b->len += (size_t)dk->len;
+                    b->data[b->len] = '\0';
+                }
+                buf_append_raw(b, "=\"", 2);
+                buf_append_json_to_s_escaped(b, dv);
+                buf_append_raw(b, "\"", 1);
+            }
+            continue;
+        }
+        if (k_len4 && ks->data[0] == 'a' && memcmp(ks->data, "aria", 4) == 0 && val->kind == JSON_OBJECT) {
+            int vm = val->bval;
+            if (vm < 0) vm = (int)tash_json_marker(json_to_handle(val));
+            if (vm == 1 || vm == 3) goto normal_attr;
+            for (int j = 0; j < val->count; j++) {
+                JsonNode *av = val->items[j];
+                if (av == NULL || av->kind == JSON_NULL) continue;
+                TashString *ak = (TashString *)val->keys[j];
+                buf_append_raw(b, " aria-", 6);
+                if (ak != NULL && ak->data != NULL) {
+                    buf_reserve(b, (size_t)ak->len);
+                    char *p = b->data + b->len;
+                    for (int64_t q = 0; q < ak->len; q++) {
+                        char c = ak->data[q];
+                        p[q] = c == '_' ? '-' : c;
+                    }
+                    b->len += (size_t)ak->len;
+                    b->data[b->len] = '\0';
+                }
+                buf_append_raw(b, "=\"", 2);
+                buf_append_json_to_s_escaped(b, av);
+                buf_append_raw(b, "\"", 1);
+            }
+            continue;
+        }
+normal_attr: ;
+        if (ks != NULL && ks->data != NULL && json_bool_attr_key(ks)) {
+            int truthy = 1;
+            if (val->kind == JSON_BOOL && !val->bval) truthy = 0;
+            if (!truthy) continue;
+            size_t klen = (size_t)ks->len;
+            size_t add = 1 + klen + 2 + klen + 1;
+            buf_reserve(b, add);
+            char *p = b->data + b->len;
+            *p++ = ' ';
+            if (klen > 0) { memcpy(p, ks->data, klen); p += klen; }
+            *p++ = '='; *p++ = '"';
+            if (klen > 0) { memcpy(p, ks->data, klen); p += klen; }
+            *p++ = '"';
+            b->len += add;
+            *p = '\0';
+            continue;
+        }
+        if (ks != NULL && ks->data != NULL && val->kind == JSON_STRING) {
+            TashString *vs = (TashString *)val->sval;
+            if (vs == NULL || vs->data == NULL || vs->len <= 0 ||
+                html_scan_plain(vs->data, (size_t)vs->len) == (size_t)vs->len) {
+                size_t klen = (size_t)ks->len;
+                size_t vlen = (vs != NULL && vs->len > 0) ? (size_t)vs->len : 0;
+                size_t add = 1 + klen + 2 + vlen + 1;
+                buf_reserve(b, add);
+                char *p = b->data + b->len;
+                *p++ = ' ';
+                if (klen > 0) { memcpy(p, ks->data, klen); p += klen; }
+                *p++ = '='; *p++ = '"';
+                if (vlen > 0) { memcpy(p, vs->data, vlen); p += vlen; }
+                *p++ = '"';
+                b->len += add;
+                *p = '\0';
+                continue;
+            }
+        }
+        buf_append_raw(b, " ", 1);
+        if (ks != NULL && ks->data != NULL) buf_append_raw(b, ks->data, (size_t)ks->len);
+        buf_append_raw(b, "=\"", 2);
+        if (val->kind == JSON_ARRAY) {
+            for (int j = 0; j < val->count; j++) {
+                if (j > 0) buf_append_raw(b, " ", 1);
+                buf_append_json_to_s_escaped(b, val->items[j]);
+            }
+        } else {
+            buf_append_json_to_s_escaped(b, val);
+        }
+        buf_append_raw(b, "\"", 1);
+    }
+}
+
+void tash_buf_append_expr(int64_t handle, int64_t value) {
+    TashBuf *b = buf_from_handle(handle);
+    JsonNode *v = (JsonNode *)(intptr_t)value;
+    if (v == NULL) return;
+    if (v->kind == JSON_STRING) {
+        buf_append_escaped_ts(b, (TashString *)v->sval);
+        return;
+    }
+    if (v->kind == JSON_NULL) return;
+    if (v->kind == JSON_INT) {
+        char tmp[32];
+        int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v->ival);
+        if (n > 0) buf_append_raw(b, tmp, (size_t)n);
+        return;
+    }
+    if (v->kind == JSON_BOOL) {
+        if (v->bval) buf_append_raw(b, "true", 4);
+        else buf_append_raw(b, "false", 5);
+        return;
+    }
+    if (v->kind == JSON_OBJECT) {
+        int m = v->bval;
+        if (m < 0) m = (int)tash_json_marker(value);
+        if (m == 1 || m == 3) {
+            const char *lit = m == 1 ? "__safe" : "html";
+            int64_t ll = m == 1 ? 6 : 4;
+            TashString *found = json_obj_literal_str(v, lit, ll);
+            if (found != NULL && found->len > 0 && found->data != NULL) {
+                buf_append_raw(b, found->data, (size_t)found->len);
+            }
+            return;
+        }
+    }
+    buf_append_json_to_s(b, v, 1);
+}
+
+void tash_buf_append_raw_expr(int64_t handle, int64_t value) {
+    TashBuf *b = buf_from_handle(handle);
+    JsonNode *v = (JsonNode *)(intptr_t)value;
+    if (v == NULL || v->kind == JSON_NULL) return;
+    if (TASH_LIKELY(v->kind == JSON_STRING)) {
+        TashString *ts = (TashString *)v->sval;
+        if (ts != NULL && ts->len > 0 && ts->data != NULL) buf_append_raw(b, ts->data, (size_t)ts->len);
+        return;
+    }
+    buf_append_json_to_s(b, v, 0);
+}
+
+static JsonNode g_json_empty_object = { .kind = JSON_OBJECT, .bval = -1 };
 static JsonNode g_json_empty_array = { .kind = JSON_ARRAY };
 
 void *tash_json_get_str(int64_t value, void *key) {
@@ -2476,8 +3438,18 @@ int64_t tash_json_from_float(double value) {
 }
 
 int64_t tash_json_from_string(void *value) {
+    if (value != NULL) {
+        TashString *ts = (TashString *)value;
+        void *cached = __atomic_load_n(&ts->json_cache, __ATOMIC_ACQUIRE);
+        if (cached != NULL) return (int64_t)(intptr_t)cached;
+    }
     JsonNode *cached = json_string_cached(value);
-    if (cached != NULL) return json_to_handle(cached);
+    if (cached != NULL) {
+        if (value != NULL) {
+            __atomic_store_n(&((TashString *)value)->json_cache, cached, __ATOMIC_RELEASE);
+        }
+        return json_to_handle(cached);
+    }
     JsonNode *n = json_node(JSON_STRING);
     n->sval = value;
     return json_to_handle(n);
@@ -2500,20 +3472,44 @@ int64_t tash_json_object_new_capacity(int64_t capacity) {
     return json_to_handle(json_object_node_new((int)capacity));
 }
 
+void tash_json_object_append(int64_t object, void *key, int64_t item) {
+    JsonNode *n = json_from_handle(object);
+    if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_append: value is not an object");
+    JsonNode *v = json_from_handle(item);
+    if (n->count >= n->cap && !json_object_grow(n)) std_panicf("Std::Json.object_append: out of memory");
+    n->keys[n->count] = key;
+    n->items[n->count] = v;
+    n->count++;
+    if (n->bval == 0 && json_key_marker_like(key)) n->bval = -1;
+    n->index = NULL;
+    n->index_cap = 0;
+}
+
 void tash_json_object_set(int64_t object, void *key, int64_t item) {
     JsonNode *n = json_from_handle(object);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_set: value is not an object");
     JsonNode *v = json_from_handle(item);
+    int64_t h = 0;
+    int have_h = 0;
     for (int i = 0; i < n->count; i++) {
-        if (tash_str_eq(n->keys[i], key)) {
+        void *k = n->keys[i];
+        if (k == key) {
+            n->items[i] = v;
+            return;
+        }
+        if (!have_h) { h = json_key_hash(key); have_h = 1; }
+        if (json_key_hash(k) == h && json_str_eq(k, key)) {
             n->items[i] = v;
             return;
         }
     }
-    if (!json_object_grow(n)) std_panicf("Std::Json.object_set: out of memory");
+    if (n->count >= n->cap && !json_object_grow(n)) std_panicf("Std::Json.object_set: out of memory");
     n->keys[n->count] = key;
     n->items[n->count] = v;
     n->count++;
+    if (n->bval == 0 && json_key_marker_like(key)) n->bval = -1;
+    n->index = NULL;
+    n->index_cap = 0;
 }
 
 static int json_blank(JsonNode *n) {
@@ -2527,6 +3523,7 @@ static int json_blank(JsonNode *n) {
 static JsonNode *json_merge_nodes(JsonNode *base, JsonNode *over) {
     if (base != NULL && over != NULL && base->kind == JSON_OBJECT && over->kind == JSON_OBJECT) {
         JsonNode *out = json_object_node_new(0);
+        out->bval = -1;
         for (int i = 0; i < base->count; i++) {
             if (!json_object_grow(out)) break;
             out->keys[out->count] = base->keys[i];
@@ -2537,7 +3534,7 @@ static JsonNode *json_merge_nodes(JsonNode *base, JsonNode *over) {
             if (json_blank(over->items[i])) continue;
             int found = -1;
             for (int j = 0; j < out->count; j++) {
-                if (tash_str_eq(out->keys[j], over->keys[i])) { found = j; break; }
+                if (json_str_eq(out->keys[j], over->keys[i])) { found = j; break; }
             }
             if (found >= 0) out->items[found] = json_merge_nodes(out->items[found], over->items[i]);
             else {
@@ -2624,7 +3621,7 @@ static int64_t term_make_str(int kind, void *value) {
     TashTerm *t = term_node(kind);
     const char *data = str_data(value);
     int64_t len = str_len(value);
-    t->str = tash_str_new(data, len);
+    t->str = tash_str_new_gc(data, len);
     return (int64_t)(intptr_t)t;
 }
 
@@ -2692,7 +3689,7 @@ static int term_equal_node(TashTerm *a, TashTerm *b, int depth) {
         case TERM_KIND_ATOM:
         case TERM_KIND_STRING:
         case TERM_KIND_BINARY:
-            return tash_str_eq(a->str, b->str);
+            return json_str_eq(a->str, b->str);
         case TERM_KIND_INT:
         case TERM_KIND_PID:
             return a->i == b->i;
@@ -3262,8 +4259,11 @@ static int sqlite_cell_index(SqliteResult *r, int64_t row, int64_t col) {
 void *tash_sqlite_get(int64_t result, int64_t row, int64_t col) {
     SqliteResult *r = sqlite_result(result);
     int idx = sqlite_cell_index(r, row, col);
+    if (tash_arena_active()) tash_process_hold_gc(r);
     if (r->nulls[idx]) return tash_str_new("", 0);
-    return r->cells[idx];
+    void *cell = r->cells[idx];
+    if (cell != NULL && tash_arena_active()) tash_process_hold_gc(cell);
+    return cell;
 }
 
 int64_t tash_sqlite_get_int(int64_t result, int64_t row, int64_t col) {
@@ -3680,6 +4680,8 @@ typedef struct HttpConn {
     int keep_alive;
     int want_write;
     char *owned_resp;
+    char *owned_body;
+    size_t owned_body_len;
     const char *resp_body;
     size_t resp_body_len;
     size_t resp_body_off;
@@ -3816,6 +4818,11 @@ static void http_prepare_response(HttpConn *c, int status, void *content_type, v
         free(c->owned_resp);
         c->owned_resp = NULL;
     }
+    if (c->owned_body != NULL) {
+        free(c->owned_body);
+        c->owned_body = NULL;
+        c->owned_body_len = 0;
+    }
     c->resp_body = NULL;
     c->resp_body_len = 0;
     c->resp_body_off = 0;
@@ -3856,6 +4863,11 @@ static void http_copy_pending_body(HttpConn *c) {
         c->resp = buf;
         c->resp_len = rem_h + rem_b;
         c->resp_off = 0;
+    }
+    if (c->owned_body != NULL) {
+        free(c->owned_body);
+        c->owned_body = NULL;
+        c->owned_body_len = 0;
     }
     c->resp_body = NULL;
     c->resp_body_len = 0;
@@ -4169,6 +5181,8 @@ typedef struct HttpStreamIsolatedCall {
     void *proc;
     int64_t stream;
     HttpStream *stream_obj;
+    void *detached_arena;
+    void *detached_owned;
 } HttpStreamIsolatedCall;
 
 static void http_stream_isolated_thunk(void *env) {
@@ -4187,11 +5201,23 @@ static void http_stream_cleanup(void *arg, int failed) {
         free(call->stream_obj);
         call->stream_obj = NULL;
     }
+    if (call->detached_owned != NULL) {
+        tash_owned_free_list(call->detached_owned);
+        call->detached_owned = NULL;
+    }
+    if (call->detached_arena != NULL) {
+        tash_arena_free_detached(call->detached_arena);
+        call->detached_arena = NULL;
+    }
 }
 
-static int http_spawn_stream(HttpConn *c) {
+static int http_spawn_stream(HttpConn *c, void *detached_arena, void *detached_owned) {
     HttpStream *s = (HttpStream *)calloc(1, sizeof(HttpStream));
-    if (s == NULL) return 0;
+    if (s == NULL) {
+        tash_owned_free_list(detached_owned);
+        tash_arena_free_detached(detached_arena);
+        return 0;
+    }
     s->magic = HTTP_STREAM_MAGIC;
     s->fd = c->fd;
     s->chunked = c->streaming_mode == 1 ? 1 : 0;
@@ -4215,11 +5241,15 @@ static int http_spawn_stream(HttpConn *c) {
     if (call == NULL) {
         tash_http_stream_close((int64_t)(intptr_t)s);
         free(s);
+        tash_owned_free_list(detached_owned);
+        tash_arena_free_detached(detached_arena);
         return 0;
     }
     call->proc = c->stream_proc;
     call->stream = (int64_t)(intptr_t)s;
     call->stream_obj = s;
+    call->detached_arena = detached_arena;
+    call->detached_owned = detached_owned;
     c->stream_proc = NULL;
     void *wrapped = tash_proc_new((void *)http_stream_isolated_thunk, call);
     if (wrapped == NULL) {
@@ -4433,6 +5463,7 @@ static void conn_close_final(HttpWorker *w, HttpConn *c) {
     conn_remove(w, c);
     http_h2_cleanup(c);
     if (c->owned_resp != NULL) free(c->owned_resp);
+    if (c->owned_body != NULL) free(c->owned_body);
     if (c->rbuf != NULL) free(c->rbuf);
     if (c->stream_content_type != NULL) free(c->stream_content_type);
     if (c->stream_headers != NULL) free(c->stream_headers);
@@ -4459,6 +5490,7 @@ static void conn_detach(HttpWorker *w, HttpConn *c) {
     conn_remove(w, c);
     http_h2_cleanup(c);
     if (c->owned_resp != NULL) free(c->owned_resp);
+    if (c->owned_body != NULL) free(c->owned_body);
     if (c->rbuf != NULL) free(c->rbuf);
     free(c);
 }
@@ -4873,6 +5905,10 @@ struct HttpAsyncJob {
     int failed;
     int stream_mode;
     void *stream_proc;
+    void *detached_arena;
+    void *detached_owned;
+    char *owned_body;
+    size_t owned_body_len;
     int protocol;
     int32_t stream_id;
     void *h2_conn;
@@ -4895,6 +5931,32 @@ static void http_async_cleanup(void *arg, int failed) {
             job->stream_mode = c->streaming_mode;
             job->stream_proc = c->stream_proc;
         }
+    }
+    if (job->res.body != NULL) {
+        if (job->protocol == 0 && !job->stream_mode && !job->failed &&
+            tash_str_is_malloc_data(job->res.body)) {
+            char *data = (char *)tash_str_data(job->res.body);
+            int64_t len = tash_str_len(job->res.body);
+            if (len > 0 && data != NULL && tash_process_steal_owned(data, buf_detached_match)) {
+                job->res.body = tash_str_gc_wrap_malloc(data, len);
+                job->owned_body = data;
+                job->owned_body_len = (size_t)len;
+            } else if (tash_mem_is_arena(job->res.body)) {
+                job->res.body = tash_str_gc_copy(job->res.body);
+            }
+        } else if (tash_mem_is_arena(job->res.body)) {
+            job->res.body = tash_str_gc_copy(job->res.body);
+        }
+    }
+    if (job->res.content_type != NULL && tash_mem_is_arena(job->res.content_type)) {
+        job->res.content_type = tash_str_gc_copy(job->res.content_type);
+    }
+    if (job->res.headers != NULL && tash_mem_is_arena(job->res.headers)) {
+        job->res.headers = tash_str_gc_copy(job->res.headers);
+    }
+    if (job->stream_mode != 0 && !job->failed) {
+        job->detached_owned = tash_process_detach_owned();
+        job->detached_arena = tash_process_detach_arena();
     }
     HttpWorkerShared *sh = job->shared;
     if (sh == NULL) return;
@@ -5161,7 +6223,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
             conn_close(w, c);
             return -1;
         }
-        job->pid = tash_process_spawn_cleanup_raw(proc, http_async_cleanup, job);
+        job->pid = tash_process_spawn_arena_cleanup_raw(proc, http_async_cleanup, job);
         return 4;
     }
     conn_close(w, c);
@@ -5566,7 +6628,7 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
         http_async_cleanup(job, 1);
         return 0;
     }
-    job->pid = tash_process_spawn_cleanup_raw(proc, http_async_cleanup, job);
+    job->pid = tash_process_spawn_arena_cleanup_raw(proc, http_async_cleanup, job);
     return 0;
 }
 
@@ -5737,6 +6799,11 @@ static int http_finish_response(HttpWorker *w, HttpConn *c, _Atomic int64_t *com
         free(c->owned_resp);
         c->owned_resp = NULL;
     }
+    if (c->owned_body != NULL) {
+        free(c->owned_body);
+        c->owned_body = NULL;
+        c->owned_body_len = 0;
+    }
     c->resp = NULL;
     c->resp_len = 0;
     c->resp_off = 0;
@@ -5827,10 +6894,28 @@ static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_
                                 int64_t max_requests, atomic_int *stop) {
     if (job->protocol == 1) {
         h2_async_complete(w, job);
+        if (job->owned_body != NULL) {
+            free(job->owned_body);
+            job->owned_body = NULL;
+        }
+        tash_owned_free_list(job->detached_owned);
+        job->detached_owned = NULL;
+        tash_arena_free_detached(job->detached_arena);
+        job->detached_arena = NULL;
         return;
     }
     HttpConn *c = job->conn;
-    if (c == NULL || c->async_job != job || !c->async_pending) return;
+    if (c == NULL || c->async_job != job || !c->async_pending) {
+        if (job->owned_body != NULL) {
+            free(job->owned_body);
+            job->owned_body = NULL;
+        }
+        tash_owned_free_list(job->detached_owned);
+        job->detached_owned = NULL;
+        tash_arena_free_detached(job->detached_arena);
+        job->detached_arena = NULL;
+        return;
+    }
     HttpServer *s = w->server;
     if (job->failed) {
         http_clear_stream_state(c);
@@ -5840,7 +6925,11 @@ static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_
         job->res.headers = s->empty_str;
     }
     if (c->streaming_mode != 0) {
-        if (!http_spawn_stream(c)) {
+        void *detached = job->detached_arena;
+        void *detached_owned = job->detached_owned;
+        job->detached_arena = NULL;
+        job->detached_owned = NULL;
+        if (!http_spawn_stream(c, detached, detached_owned)) {
             conn_clear_async(c);
             conn_close(w, c);
             return;
@@ -5855,7 +6944,21 @@ static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_
     void *bd = job->res.body != NULL ? job->res.body : s->empty_str;
     void *eh = job->res.headers != NULL ? job->res.headers : s->empty_str;
     http_prepare_response(c, status, ct, bd, eh, job->path);
+    if (job->owned_body != NULL) {
+        if (c->resp_body == job->owned_body) {
+            c->owned_body = job->owned_body;
+            c->owned_body_len = job->owned_body_len;
+        } else {
+            free(job->owned_body);
+        }
+        job->owned_body = NULL;
+        job->owned_body_len = 0;
+    }
     int sent = http_try_send(w, c);
+    tash_owned_free_list(job->detached_owned);
+    job->detached_owned = NULL;
+    tash_arena_free_detached(job->detached_arena);
+    job->detached_arena = NULL;
     if (sent < 0) {
         conn_clear_async(c);
         conn_close(w, c);

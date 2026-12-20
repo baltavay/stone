@@ -65,14 +65,23 @@ module Std::Http::Headers
 
   # Removes control characters from a header value.
   def self.sanitize_value(value : String) : String
-    out = ""
     i = 0
-    while i < value.length
+    n = value.length
+    while i < n
       c = value.byte_at(i)
-      out = out + value.substring(i, 1) if c != 13 && c != 10
+      if c == 13 || c == 10
+        out = ""
+        j = 0
+        while j < n
+          d = value.byte_at(j)
+          out = out + value.substring(j, 1) if d != 13 && d != 10
+          j = j + 1
+        end
+        return out.strip
+      end
       i = i + 1
     end
-    out.strip
+    value.strip
   end
 
   # Returns true when a header named `name` is present.

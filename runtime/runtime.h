@@ -15,6 +15,12 @@
 #define TASH_LIKELY(x) (x)
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define TASH_FORCE_INLINE __attribute__((always_inline)) inline
+#else
+#define TASH_FORCE_INLINE inline
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -40,6 +46,8 @@ int8_t tash_sm_starts_with(void *s, void *needle);
 int8_t tash_sm_ends_with(void *s, void *needle);
 int64_t tash_sm_index_of(void *s, void *needle);
 void *tash_sm_strip(void *s);
+int8_t tash_sm_blank(void *s);
+void *tash_sm_collapse_ws(void *s);
 void *tash_sm_downcase(void *s);
 int64_t tash_sm_to_i(void *s);
 void *tash_int_to_str(int64_t value);
@@ -50,6 +58,13 @@ void tash_puts_str(void *s);
 void tash_puts_i64(int64_t value);
 void tash_puts_f64(double value);
 void tash_puts_bool(int8_t value);
+
+typedef struct TashString {
+    int64_t len;
+    char *data;
+    uint64_t hash;
+    void *json_cache;
+} TashString;
 
 typedef struct TashArray {
     int64_t len;
@@ -183,6 +198,10 @@ typedef struct TashOwned {
 } TashOwned;
 
 void tash_process_own(void *ptr, void (*free_fn)(void *));
+void tash_process_hold_gc(void *ptr);
+void *tash_process_detach_owned(void);
+void tash_owned_free_list(void *list);
+int tash_process_steal_owned(void *ctx, int (*match)(void *, void *));
 void *tash_process_erase_raw(void *key);
 void tash_process_erase_all_raw(void);
 int64_t tash_process_send_after_raw(int64_t ms, int64_t pid, void *message);
@@ -190,9 +209,50 @@ int8_t tash_process_cancel_timer_raw(int64_t id);
 int64_t tash_process_count_raw(void);
 int8_t tash_process_run_isolated(void *proc);
 int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg);
+int64_t tash_process_spawn_arena_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg);
+void *tash_process_detach_arena(void);
+void tash_arena_free_detached(void *arena);
+void *tash_arena_alloc_raw(size_t size);
+int tash_arena_try_grow(void *ptr, size_t old_size, size_t new_size);
+int tash_arena_owns(const void *ptr);
+int tash_arena_active(void);
+void *tash_mem_alloc(size_t size, int zero);
+void *tash_mem_alloc_raw(size_t size);
+void *tash_mem_realloc(void *p, size_t old_size, size_t new_size);
+int tash_mem_is_arena(const void *p);
+void *tash_str_gc_copy(void *s);
+void *tash_str_gc_wrap_malloc(char *data, int64_t len);
+int tash_str_is_malloc_data(void *s);
+void *tash_str_new_gc(const char *data, int64_t len);
+void *tash_str_wrap_arena(char *data, int64_t len);
+void *tash_buf_take_string(int64_t buffer);
+int64_t tash_json_gc_clone(int64_t handle);
 void tash_process_kill_pid(int64_t pid);
 int tash_process_await_fd(int fd, int events, int timeout_ms);
+extern _Thread_local int *tash_tick_reductions;
+extern _Thread_local uintptr_t tash_tick_stack_guard;
+extern _Thread_local uintptr_t *tash_tick_peak;
+extern _Thread_local int *tash_tick_pending_fail;
 void tash_process_tick(void);
+void tash_process_tick_slow(void);
+
+static TASH_FORCE_INLINE void tash_process_tick_fast(void) {
+    int *red = tash_tick_reductions;
+    if (TASH_LIKELY(red == NULL)) return;
+    int marker = 0;
+    uintptr_t cur = (uintptr_t)&marker;
+    if (__builtin_expect(cur < tash_tick_stack_guard, 0)) {
+        tash_process_tick_slow();
+        return;
+    }
+    if (__builtin_expect(*red <= 0 || *tash_tick_pending_fail != 0, 0)) {
+        tash_process_tick_slow();
+        return;
+    }
+    (*red)--;
+    uintptr_t peak = *tash_tick_peak;
+    if (cur < peak) *tash_tick_peak = cur;
+}
 
 /* ETS-style in-memory term tables. */
 int64_t tash_ets_create(void *name, void *kind);
@@ -238,6 +298,7 @@ TASH_NORETURN void tash_panic(void *message);
 void *tash_json_parse(void *s);
 void *tash_json_stringify(int64_t value);
 int64_t tash_json_kind(int64_t value);
+void tash_json_bad_handle(void);
 int8_t tash_json_is_null(int64_t value);
 int8_t tash_json_is_bool(int64_t value);
 int8_t tash_json_is_int(int64_t value);
@@ -245,6 +306,35 @@ int8_t tash_json_is_float(int64_t value);
 int8_t tash_json_is_string(int64_t value);
 int8_t tash_json_is_array(int64_t value);
 int8_t tash_json_is_object(int64_t value);
+
+static TASH_FORCE_INLINE int8_t tash_json_is_null_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
+    return ((const int *)(intptr_t)value)[0] == 0;
+}
+static TASH_FORCE_INLINE int8_t tash_json_is_bool_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
+    return ((const int *)(intptr_t)value)[0] == 1;
+}
+static TASH_FORCE_INLINE int8_t tash_json_is_int_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
+    return ((const int *)(intptr_t)value)[0] == 2;
+}
+static TASH_FORCE_INLINE int8_t tash_json_is_float_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
+    return ((const int *)(intptr_t)value)[0] == 3;
+}
+static TASH_FORCE_INLINE int8_t tash_json_is_string_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
+    return ((const int *)(intptr_t)value)[0] == 4;
+}
+static TASH_FORCE_INLINE int8_t tash_json_is_array_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
+    return ((const int *)(intptr_t)value)[0] == 5;
+}
+static TASH_FORCE_INLINE int8_t tash_json_is_object_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
+    return ((const int *)(intptr_t)value)[0] == 6;
+}
 int8_t tash_json_as_bool(int64_t value);
 int64_t tash_json_as_int(int64_t value);
 double tash_json_as_float(int64_t value);
@@ -256,7 +346,11 @@ void *tash_json_object_key(int64_t value, int64_t index);
 int64_t tash_json_object_value(int64_t value, int64_t index);
 void *tash_json_get(int64_t value, void *key);
 int64_t tash_json_lookup(int64_t value, void *key);
+void *tash_json_rb_jstr(int64_t value, void *key, void *fallback);
+void *tash_json_rb_to_s(int64_t value);
+int64_t tash_json_field(int64_t value, void *key);
 int64_t tash_json_marker(int64_t value);
+int8_t tash_json_truthy(int64_t value);
 void *tash_json_get_str(int64_t value, void *key);
 int64_t tash_json_get_int(int64_t value, void *key, int64_t fallback);
 int8_t tash_json_get_bool(int64_t value, void *key, int8_t fallback);
@@ -273,6 +367,7 @@ void tash_json_array_push(int64_t array, int64_t item);
 int64_t tash_json_object_new(void);
 int64_t tash_json_object_new_capacity(int64_t capacity);
 void tash_json_object_set(int64_t object, void *key, int64_t item);
+void tash_json_object_append(int64_t object, void *key, int64_t item);
 void *tash_json_escape(void *s);
 int64_t tash_json_merge(int64_t base, int64_t overlay);
 
@@ -281,8 +376,12 @@ int64_t tash_buf_new(void);
 void tash_buf_reserve(int64_t buffer, int64_t capacity);
 void tash_buf_append(int64_t buffer, void *s);
 void tash_buf_append_int(int64_t buffer, int64_t value);
+void tash_buf_append_byte(int64_t buffer, int64_t byte);
 void tash_buf_append_escaped(int64_t buffer, void *s);
 void tash_buf_append_attr(int64_t buffer, void *name, void *value);
+void tash_buf_append_expr(int64_t buffer, int64_t value);
+void tash_buf_append_raw_expr(int64_t buffer, int64_t value);
+void tash_buf_append_opts_attrs(int64_t buffer, int64_t opts);
 void *tash_buf_to_string(int64_t buffer);
 void *tash_html_escape(void *s);
 void *tash_url_decode(void *s);
@@ -301,6 +400,7 @@ void *tash_base64_encode(void *data);
 void *tash_base64_decode(void *data);
 void *tash_gzip_compress(void *data);
 int64_t tash_now_ms(void);
+void *tash_time_year_str(void);
 void tash_sleep_ms(int64_t ms);
 /* Spec test framework runtime state and runner. */
 void tash_spec_begin_group(void *name);

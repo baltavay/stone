@@ -3,6 +3,7 @@
 #define GC_THREADS
 #endif
 #include "runtime.h"
+#include "runtime_arena.h"
 
 #include <gc.h>
 #include <gc/gc_mark.h>
@@ -100,7 +101,7 @@ typedef struct TashContext {
 #define PROCESS_STACK_RESERVED_DEFAULT_KB 64
 #define PROCESS_STACK_RESERVED_MAX_KB 16384
 #define PROCESS_STACK_HEADROOM 8192
-#define PROCESS_REDUCTIONS_DEFAULT 4000
+#define PROCESS_REDUCTIONS_DEFAULT 16000
 #define PROCESS_MAX_DEFAULT 100000
 
 #define MSG_KIND_STRING 0
@@ -165,6 +166,15 @@ typedef struct TashStackArena {
     struct TashStackArena *next;
 } TashStackArena;
 
+typedef struct TashArena {
+    TashArenaChunk **list;
+    size_t count;
+    size_t cap;
+    TashArenaChunk *cur;
+} TashArena;
+
+#define TASH_ARENA_CHUNK_MIN (1024u * 1024u)
+
 typedef struct TashProcess {
     int64_t pid;
     int is_main;
@@ -199,11 +209,16 @@ typedef struct TashProcess {
     size_t stack_slot_index;
     size_t stack_size;
     size_t stack_limit;
+    uintptr_t stack_guard;
     void *stack_save;
     size_t stack_save_len;
     char *name;
     TashDictEntry *dict;
     TashOwned *owned_blocks;
+    TashArena *arena;
+    void **gc_hold;
+    int gc_hold_count;
+    int gc_hold_cap;
     TashContext ctx;
     TashMessage *mail_head;
     TashMessage *mail_tail;
@@ -256,6 +271,11 @@ typedef struct TashProcMap {
 
 static pthread_mutex_t g_conc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_sched_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_dirty_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_block_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_timer_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_io_cond = PTHREAD_COND_INITIALIZER;
 
 static int g_conc_initialized = 0;
 static int g_next_pid = 2;
@@ -292,10 +312,23 @@ static TashStackArena *g_stack_arenas = NULL;
 static pthread_mutex_t g_stack_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static _Thread_local TashProcess *tls_process = NULL;
+_Thread_local TashArenaChunk *tash_arena_fast_cur = NULL;
+_Thread_local int *tash_tick_reductions = NULL;
+_Thread_local uintptr_t tash_tick_stack_guard = 0;
+_Thread_local uintptr_t *tash_tick_peak = NULL;
+_Thread_local int *tash_tick_pending_fail = NULL;
 static TashOwned *g_orphan_owned = NULL;
 static _Thread_local TashScheduler *tls_scheduler = NULL;
+static TashArenaChunk *g_arena_pool = NULL;
+static int g_arena_pool_count = 0;
+static pthread_mutex_t g_arena_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static inline void arena_fast_sync(TashProcess *p) {
+    tash_arena_fast_cur = (p != NULL && p->arena != NULL) ? p->arena->cur : NULL;
+}
 
 static void *worker_loop(void *arg);
+static void tash_arena_free_all(TashArena *a);
 static void ets_cleanup_owner(int64_t pid);
 static void *timer_loop(void *arg);
 static void *io_poller_loop(void *arg);
@@ -329,7 +362,7 @@ static int64_t str_len_safe(void *s) {
 static void *copy_string_value(void *s) {
     const char *data = str_data_safe(s);
     int64_t len = str_len_safe(s);
-    return tash_str_new(data, len);
+    return tash_str_new_gc(data, len);
 }
 
 static int reason_is_normal(const char *reason, int64_t len) {
@@ -451,6 +484,7 @@ static void enqueue_run_locked(TashProcess *p) {
         g_run_tail[q]->next_run = p;
         g_run_tail[q] = p;
     }
+    pthread_cond_signal(q ? &g_dirty_cond : &g_sched_cond);
 }
 
 static TashProcess *dequeue_run_locked(int q) {
@@ -528,7 +562,7 @@ static void *make_prefixed_message(const char *prefix, const char *reason, int64
     memcpy(buf, prefix, (size_t)plen);
     if (reason_len > 0) memcpy(buf + plen, reason, (size_t)reason_len);
     buf[total] = '\0';
-    void *message = tash_str_new(buf, total);
+    void *message = tash_str_new_gc(buf, total);
     free(buf);
     return message;
 }
@@ -573,7 +607,7 @@ static void enqueue_prefixed_message_locked(TashProcess *target, const char *pre
 }
 
 static int64_t term_atom_cstr(const char *text) {
-    return tash_term_atom(tash_str_new(text, (int64_t)strlen(text)));
+    return tash_term_atom(tash_str_new_gc(text, (int64_t)strlen(text)));
 }
 
 static int64_t term_down_map(int64_t ref, int64_t pid, const char *reason, int64_t reason_len) {
@@ -583,7 +617,7 @@ static int64_t term_down_map(int64_t ref, int64_t pid, const char *reason, int64
     (void)tash_term_map_put(term, term_atom_cstr("ref"), tash_term_int(ref));
     (void)tash_term_map_put(term, term_atom_cstr("pid"), tash_term_pid(pid));
     (void)tash_term_map_put(term, term_atom_cstr("reason"),
-                            tash_term_string(tash_str_new(reason, reason_len)));
+                            tash_term_string(tash_str_new_gc(reason, reason_len)));
     return term;
 }
 
@@ -657,7 +691,7 @@ static int links_remove_locked(int64_t a, int64_t b) {
 static void set_pending_fail_locked(TashProcess *p, const char *reason, int64_t reason_len) {
     if (p == NULL || p->state == PST_DEAD) return;
     p->pending_fail = 1;
-    p->pending_fail_reason = tash_str_new(reason, reason_len);
+    p->pending_fail_reason = tash_str_new_gc(reason, reason_len);
 }
 
 static void remove_io_waiters_for_pid_locked(int64_t pid) {
@@ -688,20 +722,60 @@ static void remove_timers_for_pid_locked(int64_t pid) {
     }
 }
 
+void tash_owned_free_list(void *list) {
+    TashOwned *owned = (TashOwned *)list;
+    while (owned != NULL) {
+        TashOwned *next = owned->next;
+        if (owned->free_fn != NULL) owned->free_fn(owned);
+        owned->free_fn = NULL;
+        owned->next = NULL;
+        owned = next;
+    }
+}
+
+void *tash_process_detach_owned(void) {
+    TashProcess *p = tls_process;
+    if (p == NULL) return NULL;
+    void *list = p->owned_blocks;
+    p->owned_blocks = NULL;
+    return list;
+}
+
+int tash_process_steal_owned(void *ctx, int (*match)(void *, void *)) {
+    TashProcess *p = tls_process;
+    if (p == NULL || match == NULL) return 0;
+    TashOwned **pp = &p->owned_blocks;
+    while (*pp != NULL) {
+        TashOwned *node = *pp;
+        if (match(node, ctx)) {
+            *pp = node->next;
+            node->next = NULL;
+            return 1;
+        }
+        pp = &node->next;
+    }
+    return 0;
+}
+
 static void cleanup_dead_process_locked(TashProcess *p) {
     if (p == NULL) return;
+    if (p->cleanup_fn != NULL) {
+        void (*fn)(void *, int) = p->cleanup_fn;
+        void *arg = p->cleanup_arg;
+        p->cleanup_fn = NULL;
+        p->cleanup_arg = NULL;
+        TashProcess *prev_proc = tls_process;
+        TashArenaChunk *prev_fast = tash_arena_fast_cur;
+        tls_process = p;
+        arena_fast_sync(p);
+        fn(arg, p->failed);
+        tls_process = prev_proc;
+        tash_arena_fast_cur = prev_fast;
+    }
     if (p->owned_blocks != NULL) {
         TashOwned *owned = p->owned_blocks;
         p->owned_blocks = NULL;
-        while (owned != NULL) {
-            TashOwned *next = owned->next;
-            if (owned->free_fn != NULL) {
-                owned->free_fn(owned);
-            }
-            owned->free_fn = NULL;
-            owned->next = NULL;
-            owned = next;
-        }
+        tash_owned_free_list(owned);
     }
     if (p->stack_low != NULL) {
         stack_arena_release(p);
@@ -712,6 +786,9 @@ static void cleanup_dead_process_locked(TashProcess *p) {
     p->start_proc = NULL;
     p->exc_state = NULL;
     p->dict = NULL;
+    p->gc_hold = NULL;
+    p->gc_hold_count = 0;
+    p->gc_hold_cap = 0;
     p->mail_head = NULL;
     p->mail_tail = NULL;
     if (p->name != NULL) {
@@ -730,12 +807,11 @@ static void cleanup_dead_process_locked(TashProcess *p) {
         }
         proc_map_remove_locked(p->pid);
     }
-    if (p->cleanup_fn != NULL) {
-        void (*fn)(void *, int) = p->cleanup_fn;
-        void *arg = p->cleanup_arg;
-        p->cleanup_fn = NULL;
-        p->cleanup_arg = NULL;
-        fn(arg, p->failed);
+    if (p->arena != NULL) {
+        TashArena *a = p->arena;
+        p->arena = NULL;
+        if (tash_arena_fast_cur != NULL && tls_process == p) tash_arena_fast_cur = NULL;
+        tash_arena_free_all(a);
     }
     p->cleanup_done = 1;
 }
@@ -813,7 +889,7 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
     }
     p->state = PST_DEAD;
     p->failed = failed ? 1 : 0;
-    p->exit_reason = failed ? tash_str_new(reason, reason_len) : NULL;
+    p->exit_reason = failed ? tash_str_new_gc(reason, reason_len) : NULL;
     p->has_deadline = 0;
     p->wake_pending = 0;
     p->wait_kind = WAIT_NONE;
@@ -898,6 +974,10 @@ static int stack_arena_acquire(TashProcess *p, size_t limit) {
     p->stack_size = arena->slot_size;
     p->stack_limit = limit;
     p->stack_peak_low = (uintptr_t)p->stack_low + p->stack_size;
+    size_t headroom = limit / 16;
+    if (headroom < 256) headroom = 256;
+    if (headroom > 4096) headroom = 4096;
+    p->stack_guard = (uintptr_t)p->stack_low + p->stack_size - limit + headroom;
     pthread_mutex_unlock(&g_stack_lock);
     return 1;
 }
@@ -930,26 +1010,6 @@ static void stack_arena_release(TashProcess *p) {
         }
     }
     (void)p;
-}
-
-static void process_check_stack(TashProcess *p, void *stack_ptr) {
-    if (p == NULL || p->stack_low == NULL || p->is_main) return;
-    uintptr_t high = (uintptr_t)p->stack_low + p->stack_size;
-    uintptr_t limit_low = high - p->stack_limit;
-    uintptr_t current = (uintptr_t)stack_ptr;
-    size_t headroom = p->stack_limit / 16;
-    if (headroom < 256) headroom = 256;
-    if (headroom > 4096) headroom = 4096;
-    if (current < limit_low + headroom) {
-        p->stack_overflow = 1;
-        if (tls_scheduler != NULL) {
-            process_suspend_to_scheduler(p);
-        }
-        _exit(1);
-    }
-    if (p->stack_peak_low == 0 || current < p->stack_peak_low) {
-        p->stack_peak_low = current;
-    }
 }
 
 static void process_park_stack(TashProcess *p) {
@@ -1046,7 +1106,24 @@ static void destroy_unregistered_process(TashProcess *p) {
         void *arg = p->cleanup_arg;
         p->cleanup_fn = NULL;
         p->cleanup_arg = NULL;
+        TashProcess *prev_proc = tls_process;
+        TashArenaChunk *prev_fast = tash_arena_fast_cur;
+        tls_process = p;
+        arena_fast_sync(p);
         fn(arg, 1);
+        tls_process = prev_proc;
+        tash_arena_fast_cur = prev_fast;
+    }
+    if (p->owned_blocks != NULL) {
+        TashOwned *owned = p->owned_blocks;
+        p->owned_blocks = NULL;
+        tash_owned_free_list(owned);
+    }
+    if (p->arena != NULL) {
+        TashArena *a = p->arena;
+        p->arena = NULL;
+        if (tash_arena_fast_cur != NULL && tls_process == p) tash_arena_fast_cur = NULL;
+        tash_arena_free_all(a);
     }
     p->active = 0;
     p->state = PST_DEAD;
@@ -1170,6 +1247,7 @@ static void ensure_conc_init(void) {
     if (tls_process == NULL) {
         if (is_main_thread) {
             tls_process = &g_main_process;
+            arena_fast_sync(tls_process);
         } else {
             TashProcess *root = (TashProcess *)GC_MALLOC(sizeof(TashProcess));
             if (root == NULL) abort();
@@ -1183,6 +1261,7 @@ static void ensure_conc_init(void) {
             register_process_locked(root);
             pthread_mutex_unlock(&g_conc_lock);
             tls_process = root;
+            arena_fast_sync(tls_process);
         }
     }
 }
@@ -1269,7 +1348,7 @@ static void *block_worker_loop(void *arg) {
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
         while (g_block_head == NULL) {
-            pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+            pthread_cond_wait(&g_block_cond, &g_conc_lock);
         }
         TashBlockJob *job = g_block_head;
         g_block_head = job->next;
@@ -1333,7 +1412,7 @@ int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg) {
     p->wait_kind = WAIT_BLOCK;
     p->has_deadline = 0;
     p->state = PST_PARKING;
-    pthread_cond_broadcast(&g_conc_cond);
+    pthread_cond_signal(&g_block_cond);
     pthread_mutex_unlock(&g_conc_lock);
 
     process_suspend_to_scheduler(p);
@@ -1357,7 +1436,7 @@ static void *worker_loop(void *arg) {
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
         while (g_run_head[q] == NULL) {
-            pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+            pthread_cond_wait(q ? &g_dirty_cond : &g_sched_cond, &g_conc_lock);
         }
         TashProcess *p = dequeue_run_locked(q);
         if (p == NULL) {
@@ -1375,6 +1454,11 @@ static void *worker_loop(void *arg) {
         pthread_mutex_unlock(&g_conc_lock);
 
         tls_process = p;
+        arena_fast_sync(p);
+        tash_tick_reductions = &p->reductions;
+        tash_tick_stack_guard = p->stack_guard;
+        tash_tick_peak = &p->stack_peak_low;
+        tash_tick_pending_fail = &p->pending_fail;
         tash_exc_state_set(p->exc_state);
         void *stack_top = (char *)p->stack_low + p->stack_size;
         GC_alloc_lock();
@@ -1382,7 +1466,12 @@ static void *worker_loop(void *arg) {
         process_ctx_switch(&sched.ctx, &p->ctx);
         GC_alloc_unlock();
         tash_exc_state_set(NULL);
+        tash_tick_reductions = NULL;
+        tash_tick_stack_guard = 0;
+        tash_tick_peak = NULL;
+        tash_tick_pending_fail = NULL;
         tls_process = NULL;
+        tash_arena_fast_cur = NULL;
 
         pthread_mutex_lock(&g_conc_lock);
         if (p->state == PST_PARKING) {
@@ -1449,7 +1538,7 @@ static void *io_poller_loop(void *arg) {
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
         while (g_io_waiters == NULL) {
-            pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+            pthread_cond_wait(&g_io_cond, &g_conc_lock);
         }
         size_t n = 0;
         for (TashIoWaiter *w = g_io_waiters; w != NULL; w = w->next) n++;
@@ -1591,9 +1680,9 @@ static void *timer_loop(void *arg) {
                 ts.tv_sec += 1;
                 ts.tv_nsec -= 1000000000L;
             }
-            pthread_cond_timedwait(&g_conc_cond, &g_conc_lock, &ts);
+            pthread_cond_timedwait(&g_timer_cond, &g_conc_lock, &ts);
         } else {
-            pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+            pthread_cond_wait(&g_timer_cond, &g_conc_lock);
         }
         pthread_mutex_unlock(&g_conc_lock);
     }
@@ -1631,7 +1720,6 @@ int64_t tash_process_spawn_dirty_raw(void *proc) {
     register_process_locked(p);
     p->state = PST_RUNNABLE;
     enqueue_run_locked(p);
-    pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return p->pid;
 }
@@ -1659,7 +1747,6 @@ int64_t tash_process_spawn_dirty_named_raw(void *name, void *proc) {
     register_process_locked(p);
     p->state = PST_RUNNABLE;
     enqueue_run_locked(p);
-    pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return p->pid;
 }
@@ -1756,7 +1843,6 @@ int64_t tash_process_spawn_raw(void *proc) {
     register_process_locked(p);
     p->state = PST_RUNNABLE;
     enqueue_run_locked(p);
-    pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return p->pid;
 }
@@ -1782,7 +1868,6 @@ int64_t tash_process_spawn_named_raw(void *name, void *proc) {
     register_process_locked(p);
     p->state = PST_RUNNABLE;
     enqueue_run_locked(p);
-    pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return p->pid;
 }
@@ -1803,7 +1888,6 @@ int64_t tash_process_spawn_link_raw(void *proc) {
     if (self != NULL) (void)links_add_locked(self->pid, p->pid);
     p->state = PST_RUNNABLE;
     enqueue_run_locked(p);
-    pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return p->pid;
 }
@@ -1967,7 +2051,7 @@ void *tash_process_receive_timeout_raw(int64_t ms) {
         p->wait_kind = WAIT_RECEIVE_TIMEOUT;
         p->deadline_ms = deadline;
         p->has_deadline = 1;
-        pthread_cond_broadcast(&g_conc_cond);
+        pthread_cond_signal(&g_timer_cond);
         pthread_mutex_unlock(&g_conc_lock);
         process_suspend_to_scheduler(p);
         check_pending_fail(p);
@@ -2041,7 +2125,7 @@ void *tash_process_receive_term_timeout_raw(int64_t ms) {
         p->wait_kind = WAIT_RECEIVE_TIMEOUT;
         p->deadline_ms = deadline;
         p->has_deadline = 1;
-        pthread_cond_broadcast(&g_conc_cond);
+        pthread_cond_signal(&g_timer_cond);
         pthread_mutex_unlock(&g_conc_lock);
         process_suspend_to_scheduler(p);
         check_pending_fail(p);
@@ -2090,7 +2174,7 @@ int tash_process_await_fd(int fd, int events, int timeout_ms) {
     char byte = 1;
     ssize_t wr = write(g_io_wake[1], &byte, 1);
     (void)wr;
-    pthread_cond_broadcast(&g_conc_cond);
+    pthread_cond_signal(&g_io_cond);
     p->io_result = -1;
     p->wait_kind = WAIT_IO;
     p->wake_pending = 0;
@@ -2129,7 +2213,7 @@ void tash_process_sleep_raw(int64_t ms) {
         p->wait_kind = WAIT_SLEEP;
         p->deadline_ms = deadline;
         p->has_deadline = 1;
-        pthread_cond_broadcast(&g_conc_cond);
+        pthread_cond_signal(&g_timer_cond);
         pthread_mutex_unlock(&g_conc_lock);
         process_suspend_to_scheduler(p);
         check_pending_fail(p);
@@ -2568,7 +2652,7 @@ int64_t tash_process_send_after_raw(int64_t ms, int64_t pid, void *message) {
     t->next = g_timers;
     g_timers = t;
     int64_t id = t->id;
-    pthread_cond_broadcast(&g_conc_cond);
+    pthread_cond_signal(&g_timer_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return id;
 }
@@ -2600,6 +2684,143 @@ int64_t tash_process_count_raw(void) {
     return count;
 }
 
+void *tash_arena_alloc_raw(size_t size) {
+    TashProcess *p = tls_process;
+    TashArena *a = p != NULL ? p->arena : NULL;
+    if (a == NULL) return NULL;
+    if (size == 0) size = 1;
+    size = (size + 15u) & ~(size_t)15u;
+    TashArenaChunk *c = a->cur;
+    if (c == NULL || c->cap - c->used < size) {
+        size_t cap = TASH_ARENA_CHUNK_MIN;
+        if (size > cap) cap = size;
+        TashArenaChunk *nc = NULL;
+        if (cap == TASH_ARENA_CHUNK_MIN) {
+            pthread_mutex_lock(&g_arena_pool_lock);
+            if (g_arena_pool != NULL) {
+                nc = g_arena_pool;
+                g_arena_pool = nc->next;
+                g_arena_pool_count--;
+            }
+            pthread_mutex_unlock(&g_arena_pool_lock);
+        }
+        if (nc == NULL) {
+            nc = (TashArenaChunk *)malloc(sizeof(TashArenaChunk) + cap);
+            if (nc == NULL) return NULL;
+        }
+        nc->next = NULL;
+        nc->cap = cap;
+        nc->used = 0;
+        if (a->count == a->cap) {
+            size_t ncap = a->cap ? a->cap * 2 : 8;
+            TashArenaChunk **list = (TashArenaChunk **)malloc(ncap * sizeof(*list));
+            if (list == NULL) return NULL;
+            if (a->count > 0 && a->list != NULL) {
+                memcpy(list, a->list, a->count * sizeof(*list));
+            }
+            free(a->list);
+            a->list = list;
+            a->cap = ncap;
+        }
+        a->list[a->count++] = nc;
+        a->cur = nc;
+        c = nc;
+    }
+    void *out = c->data + c->used;
+    c->used += size;
+    tash_arena_fast_cur = c;
+    return out;
+}
+
+int tash_arena_try_grow(void *ptr, size_t old_size, size_t new_size) {
+    TashProcess *p = tls_process;
+    TashArena *a = p != NULL ? p->arena : NULL;
+    if (a == NULL || a->cur == NULL || ptr == NULL) return 0;
+    TashArenaChunk *c = a->cur;
+    size_t old_actual = (old_size + 15u) & ~(size_t)15u;
+    size_t new_actual = (new_size + 15u) & ~(size_t)15u;
+    unsigned char *end = c->data + c->used;
+    if ((unsigned char *)ptr + old_actual != end) return 0;
+    if (c->used - old_actual + new_actual > c->cap) return 0;
+    c->used = c->used - old_actual + new_actual;
+    return 1;
+}
+
+int tash_arena_active(void) {
+    TashProcess *p = tls_process;
+    return p != NULL && p->arena != NULL;
+}
+
+int tash_arena_owns(const void *ptr) {
+    if (ptr == NULL) return 0;
+    TashProcess *p = tls_process;
+    TashArena *a = p != NULL ? p->arena : NULL;
+    if (a == NULL) return 0;
+    const unsigned char *q = (const unsigned char *)ptr;
+    TashArenaChunk *cur = a->cur;
+    if (cur != NULL && q >= cur->data && q < cur->data + cur->used) return 1;
+    for (size_t i = 0; i < a->count; i++) {
+        TashArenaChunk *c = a->list[i];
+        if (c == cur) continue;
+        if (q >= c->data && q < c->data + c->used) return 1;
+    }
+    return 0;
+}
+
+static void tash_arena_free_all(TashArena *a) {
+    if (a == NULL) return;
+    for (size_t i = 0; i < a->count; i++) {
+        TashArenaChunk *c = a->list[i];
+        if (c == NULL) continue;
+        if (c->cap == TASH_ARENA_CHUNK_MIN) {
+            int pooled = 0;
+            pthread_mutex_lock(&g_arena_pool_lock);
+            if (g_arena_pool_count < 16) {
+                c->next = g_arena_pool;
+                g_arena_pool = c;
+                g_arena_pool_count++;
+                pooled = 1;
+            }
+            pthread_mutex_unlock(&g_arena_pool_lock);
+            if (!pooled) free(c);
+        } else {
+            free(c);
+        }
+    }
+    free(a->list);
+    free(a);
+}
+
+void tash_arena_free_detached(void *arena) {
+    tash_arena_free_all((TashArena *)arena);
+}
+
+void *tash_process_detach_arena(void) {
+    TashProcess *p = tls_process;
+    if (p == NULL) return NULL;
+    TashArena *a = p->arena;
+    p->arena = NULL;
+    arena_fast_sync(p);
+    return a;
+}
+
+void tash_process_hold_gc(void *ptr) {
+    if (ptr == NULL) return;
+    TashProcess *p = tls_process;
+    if (p == NULL || p->arena == NULL) return;
+    if (p->gc_hold_count == p->gc_hold_cap) {
+        int ncap = p->gc_hold_cap ? p->gc_hold_cap * 2 : 16;
+        void **na = (void **)GC_MALLOC((size_t)ncap * sizeof(void *));
+        if (na == NULL) return;
+        if (p->gc_hold_count > 0 && p->gc_hold != NULL) {
+            memcpy(na, p->gc_hold, (size_t)p->gc_hold_count * sizeof(void *));
+        }
+        p->gc_hold = na;
+        p->gc_hold_cap = ncap;
+    }
+    p->gc_hold[p->gc_hold_count++] = ptr;
+}
+
 void tash_process_own(void *ptr, void (*free_fn)(void *)) {
     if (ptr == NULL || free_fn == NULL) return;
     TashOwned *node = (TashOwned *)ptr;
@@ -2627,13 +2848,24 @@ void tash_process_fail_current(void *reason) {
 }
 
 void tash_process_tick(void) {
+    tash_process_tick_slow();
+}
+
+void tash_process_tick_slow(void) {
     TashProcess *p = tls_process;
-    if (p == NULL) return;
-    int stack_marker = 0;
-    process_check_stack(p, (void *)&stack_marker);
-    check_pending_fail(p);
-    if (p->is_main || tls_scheduler == NULL) return;
-    if (p->state != PST_RUNNING) return;
+    if (p == NULL || p->is_main) return;
+    if (p->pending_fail) check_pending_fail(p);
+    if (p->stack_guard != 0) {
+        int stack_marker = 0;
+        uintptr_t current = (uintptr_t)&stack_marker;
+        if (current < p->stack_guard) {
+            p->stack_overflow = 1;
+            if (tls_scheduler != NULL) process_suspend_to_scheduler(p);
+            _exit(1);
+        }
+        if (current < p->stack_peak_low) p->stack_peak_low = current;
+    }
+    if (tls_scheduler == NULL || p->state != PST_RUNNING) return;
     p->reductions--;
     if (p->reductions > 0) return;
     p->reductions = PROCESS_REDUCTIONS_DEFAULT;
@@ -2645,7 +2877,7 @@ void tash_process_tick(void) {
     process_suspend_to_scheduler(p);
 }
 
-int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
+static int64_t spawn_cleanup_impl(void *proc, void (*cleanup)(void *, int), void *cleanup_arg, int use_arena) {
     ensure_conc_init();
     TashProcess *p = create_process(proc, NULL);
     if (p == NULL) {
@@ -2654,6 +2886,13 @@ int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int),
     }
     p->cleanup_fn = cleanup;
     p->cleanup_arg = cleanup_arg;
+    if (use_arena) {
+        p->arena = (TashArena *)calloc(1, sizeof(TashArena));
+        if (p->arena == NULL) {
+            destroy_unregistered_process(p);
+            return 0;
+        }
+    }
     pthread_mutex_lock(&g_conc_lock);
     if (g_max_processes > 0 && g_process_count >= g_max_processes) {
         pthread_mutex_unlock(&g_conc_lock);
@@ -2664,9 +2903,16 @@ int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int),
     register_process_locked(p);
     p->state = PST_RUNNABLE;
     enqueue_run_locked(p);
-    pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     return p->pid;
+}
+
+int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
+    return spawn_cleanup_impl(proc, cleanup, cleanup_arg, 0);
+}
+
+int64_t tash_process_spawn_arena_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
+    return spawn_cleanup_impl(proc, cleanup, cleanup_arg, 1);
 }
 
 /* Run `proc` on a fresh lightweight process and wait for it to finish.
@@ -2802,7 +3048,7 @@ static void *receive_match_impl(void *predicate, int64_t timeout_ms, int kind, i
             p->wait_kind = WAIT_RECEIVE_TIMEOUT;
             p->deadline_ms = deadline;
             p->has_deadline = 1;
-            pthread_cond_broadcast(&g_conc_cond);
+            pthread_cond_signal(&g_timer_cond);
         } else {
             p->wait_kind = WAIT_RECEIVE;
             p->has_deadline = 0;

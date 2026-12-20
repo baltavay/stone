@@ -294,6 +294,13 @@ typedef struct RuntimeFn {
     tyg_sig *sig;
 } RuntimeFn;
 
+typedef struct StrLitEntry {
+    char *text;
+    size_t len;
+    uint64_t hash;
+    tyg_sym lit;
+} StrLitEntry;
+
 typedef struct Compiler {
     Program *prog;
     const char *scope; /* current module namespace for relative name lookup */
@@ -307,7 +314,25 @@ typedef struct Compiler {
     int runtime_count;
     int runtime_cap;
     int anon_counter;
+    StrLitEntry *strlits;
+    size_t strlit_count;
+    size_t strlit_cap;
 } Compiler;
+
+static void strlit_grow(Compiler *c) {
+    size_t ncap = c->strlit_cap ? c->strlit_cap * 2 : 4096;
+    StrLitEntry *nt = (StrLitEntry *)xcalloc(ncap, sizeof(StrLitEntry));
+    for (size_t i = 0; i < c->strlit_cap; i++) {
+        StrLitEntry *e = &c->strlits[i];
+        if (e->text == NULL) continue;
+        size_t idx = (size_t)(e->hash & (ncap - 1));
+        while (nt[idx].text != NULL) idx = (idx + 1) & (ncap - 1);
+        nt[idx] = *e;
+    }
+    free(c->strlits);
+    c->strlits = nt;
+    c->strlit_cap = ncap;
+}
 
 static int scalar_for_type(Type t) {
     switch (t.kind) {
@@ -1307,6 +1332,8 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_sm_ends_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
     { "tash_sm_index_of", TYG_I64, 2, { TYG_PTR, TYG_PTR } },
     { "tash_sm_strip", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_sm_blank", TYG_I8, 1, { TYG_PTR } },
+    { "tash_sm_collapse_ws", TYG_PTR, 1, { TYG_PTR } },
     { "tash_sm_downcase", TYG_PTR, 1, { TYG_PTR } },
     { "tash_sm_to_i", TYG_I64, 1, { TYG_PTR } },
     { "tash_json_parse", TYG_PTR, 1, { TYG_PTR } },
@@ -1330,14 +1357,18 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_json_object_value", TYG_I64, 2, { TYG_I64, TYG_I64 } },
     { "tash_json_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
     { "tash_json_lookup", TYG_I64, 2, { TYG_I64, TYG_PTR } },
+    { "tash_json_field", TYG_I64, 2, { TYG_I64, TYG_PTR } },
     { "tash_json_marker", TYG_I64, 1, { TYG_I64 } },
     { "tash_json_get_str", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_json_rb_jstr", TYG_PTR, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
+    { "tash_json_rb_to_s", TYG_PTR, 1, { TYG_I64 } },
     { "tash_json_get_int", TYG_I64, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
     { "tash_json_get_bool", TYG_I8, 3, { TYG_I64, TYG_PTR, TYG_I8 } },
     { "tash_json_get_obj", TYG_I64, 2, { TYG_I64, TYG_PTR } },
     { "tash_json_get_arr", TYG_I64, 2, { TYG_I64, TYG_PTR } },
     { "tash_json_has", TYG_I8, 2, { TYG_I64, TYG_PTR } },
     { "tash_json_null", TYG_I64, 0, { 0 } },
+    { "tash_json_truthy", TYG_I8, 1, { TYG_I64 } },
     { "tash_json_from_bool", TYG_I64, 1, { TYG_I8 } },
     { "tash_json_from_int", TYG_I64, 1, { TYG_I64 } },
     { "tash_json_from_float", TYG_I64, 1, { TYG_F64 } },
@@ -1347,6 +1378,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_json_object_new", TYG_I64, 0, { 0 } },
     { "tash_json_object_new_capacity", TYG_I64, 1, { TYG_I64 } },
     { "tash_json_object_set", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
+    { "tash_json_object_append", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
     { "tash_json_escape", TYG_PTR, 1, { TYG_PTR } },
     { "tash_json_merge", TYG_I64, 2, { TYG_I64, TYG_I64 } },
     { "tash_term_atom", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
@@ -1389,9 +1421,14 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_buf_reserve", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
     { "tash_buf_append", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
     { "tash_buf_append_int", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "tash_buf_append_byte", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
     { "tash_buf_append_escaped", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
     { "tash_buf_append_attr", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
+    { "tash_buf_append_opts_attrs", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "tash_buf_append_expr", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "tash_buf_append_raw_expr", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
     { "tash_buf_to_string", TYG_PTR, 1, { TYG_I64 } },
+    { "tash_buf_take_string", TYG_PTR, 1, { TYG_I64 } },
     { "tash_html_escape", TYG_PTR, 1, { TYG_PTR } },
     { "tash_url_decode", TYG_PTR, 1, { TYG_PTR } },
     { "tash_url_encode", TYG_PTR, 1, { TYG_PTR } },
@@ -1477,6 +1514,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_http_enable_page_cache", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
     { "tash_http_fast_cache_key", TYG_PTR, 1, { TYG_PTR } },
     { "tash_now_ms", TYG_I64, 0, { 0 } },
+    { "tash_time_year_str", TYG_PTR, 0, { 0 } },
     { "tash_sleep_ms", TYG_VOID, 1, { TYG_I64 } },
     { "tash_crypto_sha1_hex", TYG_PTR, 1, { TYG_PTR } },
     { "tash_crypto_random_hex", TYG_PTR, 1, { TYG_I64 } },
@@ -1514,15 +1552,20 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Json.object_value", "tash_json_object_value", "Int", 2, { "Int", "Int" } },
     { "Std::Json.get", "tash_json_get", "Option(Int)", 2, { "Int", "String" } },
     { "Std::Json.lookup", "tash_json_lookup", "Int", 2, { "Int", "String" } },
+    { "Std::Json.lookup", "tash_json_lookup", "Int", 2, { "Int", "String" } },
+    { "Std::Json.field", "tash_json_field", "Int", 2, { "Int", "String" } },
     { "Std::Array.empty_int", "tash_array_empty_int", "Array(Int)", 0, { 0 } },
     { "Std::Json.marker", "tash_json_marker", "Int", 1, { "Int" } },
     { "Std::Json.get_str", "tash_json_get_str", "String", 2, { "Int", "String" } },
+    { "Std::Json.rb_jstr", "tash_json_rb_jstr", "String", 3, { "Int", "String", "String" } },
+    { "Std::Json.rb_to_s", "tash_json_rb_to_s", "String", 1, { "Int" } },
     { "Std::Json.get_int", "tash_json_get_int", "Int", 3, { "Int", "String", "Int" } },
     { "Std::Json.get_bool", "tash_json_get_bool", "Bool", 3, { "Int", "String", "Bool" } },
     { "Std::Json.get_obj", "tash_json_get_obj", "Int", 2, { "Int", "String" } },
     { "Std::Json.get_arr", "tash_json_get_arr", "Int", 2, { "Int", "String" } },
     { "Std::Json.has", "tash_json_has", "Bool", 2, { "Int", "String" } },
     { "Std::Json.null", "tash_json_null", "Int", 0, { 0 } },
+    { "Std::Json.truthy", "tash_json_truthy", "Bool", 1, { "Int" } },
     { "Std::Json.from_bool", "tash_json_from_bool", "Int", 1, { "Bool" } },
     { "Std::Json.from_int", "tash_json_from_int", "Int", 1, { "Int" } },
     { "Std::Json.from_float", "tash_json_from_float", "Int", 1, { "Float" } },
@@ -1532,6 +1575,7 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Json.object_new", "tash_json_object_new", "Int", 0, { 0 } },
     { "Std::Json.object_new_capacity", "tash_json_object_new_capacity", "Int", 1, { "Int" } },
     { "Std::Json.object_set", "tash_json_object_set", "Void", 3, { "Int", "String", "Int" } },
+    { "Std::Json.object_append", "tash_json_object_append", "Void", 3, { "Int", "String", "Int" } },
     { "Std::Json.escape", "tash_json_escape", "String", 1, { "String" } },
     { "Std::Json.merge", "tash_json_merge", "Int", 2, { "Int", "Int" } },
     { "Std::Sqlite.open", "tash_sqlite_open", "Result(Int,String)", 1, { "String" } },
@@ -1672,6 +1716,7 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Node.stop_raw", "tash_node_stop", "Bool", 0, { 0 } },
     { "Std::Node.local_name_raw", "tash_node_local_name", "String", 0, { 0 } },
     { "Std::Time.now_ms", "tash_now_ms", "Int", 0, { 0 } },
+    { "Std::Time.year", "tash_time_year_str", "String", 0, { 0 } },
     { "Std::Time.sleep_ms", "tash_sleep_ms", "Void", 1, { "Int" } },
     { "Std::Crypto.sha1_hex", "tash_crypto_sha1_hex", "String", 1, { "String" } },
     { "Std::Crypto.random_hex", "tash_crypto_random_hex", "String", 1, { "Int" } },
@@ -1691,9 +1736,14 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Buf.reserve", "tash_buf_reserve", "Void", 2, { "Int", "Int" } },
     { "Std::Buf.append", "tash_buf_append", "Void", 2, { "Int", "String" } },
     { "Std::Buf.append_int", "tash_buf_append_int", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append_byte", "tash_buf_append_byte", "Void", 2, { "Int", "Int" } },
     { "Std::Buf.append_escaped", "tash_buf_append_escaped", "Void", 2, { "Int", "String" } },
     { "Std::Buf.append_attr", "tash_buf_append_attr", "Void", 3, { "Int", "String", "String" } },
+    { "Std::Buf.append_opts_attrs", "tash_buf_append_opts_attrs", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append_expr", "tash_buf_append_expr", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append_raw_expr", "tash_buf_append_raw_expr", "Void", 2, { "Int", "Int" } },
     { "Std::Buf.to_string", "tash_buf_to_string", "String", 1, { "Int" } },
+    { "Std::Buf.take", "tash_buf_take_string", "String", 1, { "Int" } },
     { "Std::Html.escape", "tash_html_escape", "String", 1, { "String" } },
     { "Std::Url.decode", "tash_url_decode", "String", 1, { "String" } },
     { "Std::Url.encode", "tash_url_encode", "String", 1, { "String" } },
@@ -2236,28 +2286,54 @@ static CVal compile_try(Ctx *ctx, Expr *e, Type *expected) {
 /* ------------------------------------------------------------------ */
 
 static tyg_val emit_string_constant(Ctx *ctx, const char *text, size_t len) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (size_t i = 0; i < len; i++) {
+        h ^= (unsigned char)text[i];
+        h *= UINT64_C(1099511628211);
+    }
+    Compiler *c = ctx->c;
+    if (c->strlit_cap == 0 || (c->strlit_count + 1) * 10 >= c->strlit_cap * 7) {
+        strlit_grow(c);
+    }
+    size_t idx = (size_t)(h & (c->strlit_cap - 1));
+    while (c->strlits[idx].text != NULL) {
+        StrLitEntry *e = &c->strlits[idx];
+        if (e->hash == h && e->len == len &&
+            (len == 0 || memcmp(e->text, text, len) == 0)) {
+            return tyg_addr_of(ctx->p, tyg_at_sym(e->lit, 0));
+        }
+        idx = (idx + 1) & (c->strlit_cap - 1);
+    }
     tyg_sym data_sym = TYG_NO_SYM;
     if (len > 0) {
-        data_sym = tyg_symbol_local(ctx->c->m, "tash_str_data", 0);
-        if (data_sym == TYG_NO_SYM) tinygen_die(ctx->c, "string data symbol");
+        data_sym = tyg_symbol_local(c->m, "tash_str_data", 0);
+        if (data_sym == TYG_NO_SYM) tinygen_die(c, "string data symbol");
         char *data = xcalloc(len + 1, 1);
         memcpy(data, text, len);
-        int rc = tyg_data(ctx->c->m, data_sym, TYG_SECTION_RODATA, data, (int64_t)len + 1, 1);
+        int rc = tyg_data(c->m, data_sym, TYG_SECTION_RODATA, data, (int64_t)len + 1, 1);
         free(data);
-        if (rc != 0) tinygen_die(ctx->c, "string data");
+        if (rc != 0) tinygen_die(c, "string data");
     }
-    tyg_sym lit = tyg_symbol_local(ctx->c->m, "tash_str_lit", 0);
-    if (lit == TYG_NO_SYM) tinygen_die(ctx->c, "string literal symbol");
-    if (tyg_data_begin(ctx->c->m, lit, TYG_SECTION_DATA, 8) != 0) {
-        tinygen_die(ctx->c, "string literal data begin");
+    tyg_sym lit = tyg_symbol_local(c->m, "tash_str_lit", 0);
+    if (lit == TYG_NO_SYM) tinygen_die(c, "string literal symbol");
+    if (tyg_data_begin(c->m, lit, TYG_SECTION_DATA, 8) != 0) {
+        tinygen_die(c, "string literal data begin");
     }
     int64_t slen = (int64_t)len;
-    tyg_data_bytes(ctx->c->m, &slen, 8);
-    if (len > 0) tyg_data_ptr(ctx->c->m, data_sym, 0);
-    else tyg_data_zero(ctx->c->m, 8);
-    if (tyg_data_end(ctx->c->m) != 0) {
-        tinygen_die(ctx->c, "string literal data");
+    tyg_data_bytes(c->m, &slen, 8);
+    if (len > 0) tyg_data_ptr(c->m, data_sym, 0);
+    else tyg_data_zero(c->m, 8);
+    tyg_data_bytes(c->m, &h, 8);
+    tyg_data_zero(c->m, 8);
+    if (tyg_data_end(c->m) != 0) {
+        tinygen_die(c, "string literal data");
     }
+    c->strlits[idx].text = xcalloc(len + 1, 1);
+    if (len > 0) memcpy(c->strlits[idx].text, text, len);
+    c->strlits[idx].len = len;
+    c->strlits[idx].hash = h;
+    c->strlits[idx].lit = lit;
+    c->strlit_count++;
     return tyg_addr_of(ctx->p, tyg_at_sym(lit, 0));
 }
 
@@ -3320,6 +3396,16 @@ static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **
         if (argc != 0) fatal_line(line, "String#strip takes no arguments");
         tyg_val a[1] = { base.val };
         return cval(runtime_call(ctx, "tash_sm_strip", a, 1), ty_string());
+    }
+    if (strcmp(name, "blank?") == 0) {
+        if (argc != 0) fatal_line(line, "String#blank? takes no arguments");
+        tyg_val a[1] = { base.val };
+        return cval(runtime_call(ctx, "tash_sm_blank", a, 1), ty_bool());
+    }
+    if (strcmp(name, "collapse_ws") == 0) {
+        if (argc != 0) fatal_line(line, "String#collapse_ws takes no arguments");
+        tyg_val a[1] = { base.val };
+        return cval(runtime_call(ctx, "tash_sm_collapse_ws", a, 1), ty_string());
     }
     if (strcmp(name, "downcase") == 0) {
         if (argc != 0) fatal_line(line, "String#downcase takes no arguments");
@@ -7346,6 +7432,17 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
 
     for (int i = 0; i < c.spec_count; i++) {
         if (c.specs[i]->state == 1) emit_function(&c, c.specs[i]);
+    }
+
+    if (c.strlit_count > 0) {
+        tyg_sym tbl = tyg_symbol(c.m, "tash_app_strlits", TYG_SYM_GLOBAL);
+        if (tbl != TYG_NO_SYM && tyg_data_begin(c.m, tbl, TYG_SECTION_DATA, 8) == 0) {
+            for (size_t si = 0; si < c.strlit_cap; si++) {
+                if (c.strlits[si].text != NULL) tyg_data_ptr(c.m, c.strlits[si].lit, 0);
+            }
+            tyg_data_zero(c.m, 8);
+            (void)tyg_data_end(c.m);
+        }
     }
 
     if (tyg_module_write(c.m, out_path) != 0) tinygen_die(&c, "module write");
