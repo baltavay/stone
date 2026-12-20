@@ -1557,6 +1557,7 @@ typedef struct Ctx {
     tyg_val block_env;
     bool has_env;
     bool is_block_body;
+    bool void_as_empty_string;
     Var *vars;
     int var_count;
     int var_cap;
@@ -1869,6 +1870,10 @@ static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected) {
         }
     }
     CVal v = compile_expr_raw(ctx, e);
+    if (expected != NULL && v.type.kind == TY_VOID &&
+        ctx->void_as_empty_string && expected->kind == TY_STRING) {
+        return cval(runtime_call(ctx, "tash_str_empty", NULL, 0), ty_string());
+    }
     if (expected != NULL && !(v.type.kind == TY_VOID && tyg_block_terminated(ctx->p))) {
         return coerce_value(ctx, v, *expected, e->line);
     }
@@ -4404,7 +4409,13 @@ static bool block_always_returns(const StmtList *l) {
 
 static CVal case_branch_result(Ctx *ctx, CVal v, Type *result, bool *have,
                                Type *expected, int line) {
-    if (v.type.kind == TY_VOID) fatal_line(line, "expression branch has type Void");
+    if (v.type.kind == TY_VOID) {
+        if (ctx->void_as_empty_string) {
+            v = cval(runtime_call(ctx, "tash_str_empty", NULL, 0), ty_string());
+        } else {
+            fatal_line(line, "expression branch has type Void");
+        }
+    }
     if (!*have) {
         if (expected != NULL) {
             *result = *expected;
@@ -6830,6 +6841,7 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
     ctx.has_self = (spec->kind == FK_METHOD || spec->kind == FK_INIT);
     ctx.is_script = (spec->kind == FK_SCRIPT);
     ctx.return_type = spec->ret_type;
+    ctx.void_as_empty_string = spec->kind == FK_PROC && spec->ret_type.kind == TY_STRING;
     ctx.subst = subst_copy(&spec->subst);
 
     int pidx = 0;
@@ -6928,7 +6940,17 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
             tyg_ret(p, iconst(&ctx, TYG_I64, 0));
         }
     } else if (last_value) {
-        CVal v = compile_block_value(&ctx, &d->body, &spec->ret_type, d->line);
+        CVal v;
+        if (spec->kind == FK_PROC && spec->ret_type.kind == TY_STRING) {
+            v = compile_block_value(&ctx, &d->body, NULL, d->line);
+            if (v.type.kind == TY_VOID) {
+                v = cval(runtime_call(&ctx, "tash_str_empty", NULL, 0), ty_string());
+            } else {
+                v = coerce_value(&ctx, v, spec->ret_type, d->line);
+            }
+        } else {
+            v = compile_block_value(&ctx, &d->body, &spec->ret_type, d->line);
+        }
         if (!tyg_block_terminated(p)) {
             persist_closure_captures(&ctx);
             tyg_ret(p, v.val);
@@ -6939,6 +6961,9 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
             if (spec->ret_type.kind == TY_VOID) {
                 persist_closure_captures(&ctx);
                 tyg_ret_void(p);
+            } else if (spec->kind == FK_PROC && spec->ret_type.kind == TY_STRING) {
+                persist_closure_captures(&ctx);
+                tyg_ret(p, runtime_call(&ctx, "tash_str_empty", NULL, 0));
             } else {
                 fatal_line(d->line, "function '%s' may finish without returning %s", d->name, type_str(spec->ret_type));
             }

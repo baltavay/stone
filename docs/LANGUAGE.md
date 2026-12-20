@@ -768,6 +768,9 @@ x : Outer::Thing = t
 - Block-taking calls (`foo(...) do ... end`) accept optional, positional, and named
   arguments, matching ordinary calls: `div class: "card" do ... end`. Parentheses-free
   member calls also accept comma-separated positional and named arguments.
+- A `Proc(..., String)` argument accepts a block whose body is `Void`; the block evaluates
+  to `""`. This lets route handlers write a response and implicitly return nothing while
+  still using the same `Proc(Context, String)` route API as handlers that return a body.
 - First-class closures: `proc do |x| ... end` produces a `Proc(Arg..., Ret)` value. Proc
   literals need an expected `Proc(...)` type (typed local, parameter, return, or collection
   callback context). Procs capture locals, `self`, and `@fields`; mutations to captured

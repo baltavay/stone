@@ -105,6 +105,13 @@ describe "compiler" do
     end
   end
 
+  it "treats Void proc bodies as empty strings when String is expected" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "1\n[]\n[yes]"
+      SpecHelper.check_both(tmp, "proc_void_string", SpecHelper.fixture("tests/cases/proc_void_string.tash"), expected)
+    end
+  end
+
   it "runs collections" do
     SpecHelper.with_tmp do |tmp|
       expected = "5\n33\n5\n4\n2\n20\n99\neven=4\n0\n3\n11\ntrue\nfalse\ntrue\nfalse\na=11\nc=3\nfalse"
