@@ -293,7 +293,7 @@ directory. It is organized by nested module domain:
   compatibility wrappers via `std/math.tash`, etc.)
 - `std/data/` — `Std::Json`, `Std::Sqlite`, `Std::Redis`
 - `std/system/` — `Std::App`, `Std::Auth`, `Std::Buf`, `Std::Cache`, `Std::Crypto`,
-  `Std::Env`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Process`, `Std::Session`,
+  `Std::Env`, `Std::Ets`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Process`, `Std::Session`,
   `Std::Supervisor`, `Std::Time`, `Std::Url`
 - `std/http/` — `Std::Http::Headers`, `Std::Http::Cookie`, `Std::Http::CookieOptions`,
   `Std::Http::CookieJar`, `Std::Http::Status`, `Std::Http::Mime`,
@@ -512,6 +512,16 @@ end
 - `put(key, value) : Option(String)`, `get(key) : Option(String)`,
   `erase(key) : Option(String)`, and `erase_all` manage a process-private string
   dictionary. Values are copied on write and isolated between processes.
+- `Std::Ets` provides BEAM-style in-memory term tables: `Std::Ets.create(:name, :set | :bag | :duplicate_bag)`
+  and `Std::Ets::Table.new(:name, kind)` return a named table (reusing an existing
+  table of that name); `Std::Ets.table(:name) : Option(Table)` looks it up;
+  `Std::Ets.delete(:name)` removes it. Tables store deep-cloned `Std::Term::Base`
+  tuples whose first element is the key: `insert`, `get`, `lookup`, `member?`,
+  `count`, `empty?`, `delete_key`, `delete`, `delete_all`, `clear`, `all`, `name`,
+  `kind`, `id`, `destroy`. `:set` replaces a tuple per key, `:bag` keeps distinct
+  tuples per key, `:duplicate_bag` allows duplicates. Tables are mutex-protected,
+  usable across processes, and owned by their creating process (deleted when that
+  process terminates).
 - `send_after(ms, pid, message) : Int` schedules a timer message and returns a timer id
   (0 if the target is dead); `cancel_timer(id) : Bool` cancels a pending timer. Timers
   are serviced by the runtime timer thread and do not block a scheduler worker.

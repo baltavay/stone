@@ -1,0 +1,28 @@
+# Namespace helpers and table registry API for `Std::Ets`.
+module Std::Ets
+
+  # Creates a named table or returns the existing named table.
+  def self.create(name : Symbol, kind : Symbol = :set) : Table
+    Std::Ets::Table.new(name, kind)
+  end
+
+  # Looks up a named table.
+  def self.table(name : Symbol) : Option(Table)
+    raw = Std::Ets::Table.find_raw(name.to_s)
+    if raw == 0
+      None
+    else
+      Some(Std::Ets::Table.new(name))
+    end
+  end
+
+  # Deletes a named table.
+  def self.delete(name : Symbol) : Bool
+    raw = Std::Ets::Table.find_raw(name.to_s)
+    if raw == 0
+      false
+    else
+      Std::Ets::Table.delete_raw(raw)
+    end
+  end
+end

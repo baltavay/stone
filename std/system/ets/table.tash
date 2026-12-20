@@ -1,0 +1,110 @@
+# ETS-style in-memory term table.
+# Each table stores cloned `Std::Term::Base` tuples. The first tuple element is
+# the key. Kinds: `:set`, `:bag`, `:duplicate_bag`.
+module Std::Ets::Table
+
+  name_sym : Symbol
+  kind_sym : Symbol
+  id : Int
+  table_name : String
+  table_kind : String
+
+  def initialize(name : Symbol, kind : Symbol = :set)
+    @name_sym = name
+    @kind_sym = kind
+    @id = Std::Ets::Table.create_raw(@name_sym.to_s, @kind_sym.to_s)
+    @table_name = Std::Ets::Table.name_raw(@id)
+    @table_kind = Std::Ets::Table.kind_raw(@id)
+  end
+
+  def id : Int
+    @id
+  end
+
+  def name : String
+    @table_name
+  end
+
+  def kind : Symbol
+    case @table_kind
+    when "bag"
+      :bag
+    when "duplicate_bag"
+      :duplicate_bag
+    else
+      :set
+    end
+  end
+
+  # Inserts a tuple term; the first element is its key.
+  def insert(term : Std::Term::Base) : Bool
+    Std::Ets::Table.insert_raw(@id, term.handle)
+  end
+
+  # Returns the first stored tuple for `key`, if present.
+  def get(key : Std::Term::Base) : Option(Std::Term::Base)
+    raw = Std::Ets::Table.get_raw(@id, key.handle)
+    if raw == 0
+      None
+    else
+      Some(Std::Term.wrap(raw))
+    end
+  end
+
+  # Returns all stored tuples for `key` in insertion order.
+  def lookup(key : Std::Term::Base) : Array(Std::Term::Base)
+    out = Array(Std::Term::Base).new(0, Std::Term::Atom.new(""))
+    n = Std::Ets::Table.lookup_count_raw(@id, key.handle)
+    i = 0
+    while i < n
+      raw = Std::Ets::Table.lookup_at_raw(@id, key.handle, i)
+      out.push(Std::Term.wrap(raw)) if raw != 0
+      i = i + 1
+    end
+    out
+  end
+
+  def member?(key : Std::Term::Base) : Bool
+    Std::Ets::Table.member_raw(@id, key.handle)
+  end
+
+  def count : Int
+    Std::Ets::Table.count_raw(@id)
+  end
+
+  def empty? : Bool
+    count == 0
+  end
+
+  def delete_key(key : Std::Term::Base) : Int
+    Std::Ets::Table.delete_key_raw(@id, key.handle)
+  end
+
+  def delete(term : Std::Term::Base) : Bool
+    Std::Ets::Table.delete_term_raw(@id, term.handle)
+  end
+
+  def delete_all : Int
+    Std::Ets::Table.delete_all_raw(@id)
+  end
+
+  def clear : Void
+    Std::Ets::Table.delete_all_raw(@id)
+  end
+
+  def all : Array(Std::Term::Base)
+    out = Array(Std::Term::Base).new(0, Std::Term::Atom.new(""))
+    n = Std::Ets::Table.all_count_raw(@id)
+    i = 0
+    while i < n
+      raw = Std::Ets::Table.all_at_raw(@id, i)
+      out.push(Std::Term.wrap(raw)) if raw != 0
+      i = i + 1
+    end
+    out
+  end
+
+  def destroy : Bool
+    Std::Ets::Table.delete_raw(@id)
+  end
+end

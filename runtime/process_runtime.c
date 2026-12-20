@@ -205,6 +205,7 @@ static _Thread_local TashProcess *tls_process = NULL;
 static _Thread_local TashScheduler *tls_scheduler = NULL;
 
 static void *worker_loop(void *arg);
+static void ets_cleanup_owner(int64_t pid);
 static void *timer_loop(void *arg);
 static void *io_poller_loop(void *arg);
 static void *block_worker_loop(void *arg);
@@ -629,6 +630,7 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
     p->wake_pending = 0;
     p->wait_kind = WAIT_NONE;
     p->dict = NULL;
+    ets_cleanup_owner(p->pid);
     remove_timers_for_pid_locked(p->pid);
     remove_io_waiters_for_pid_locked(p->pid);
     notify_monitors_locked(p, reason, reason_len);
@@ -2420,4 +2422,375 @@ void *tash_process_receive_term_if_timeout_raw(void *predicate, int64_t timeout_
     void *found = receive_match_impl(predicate, timeout_ms, MSG_KIND_TERM, 1);
     if (found != NULL) return tash_result_new(0, (int64_t)(intptr_t)found);
     return tash_result_new(1, 0);
+}
+
+
+/* ================================================================== */
+/* ETS-style in-memory term tables                                    */
+/* ================================================================== */
+
+#define ETS_KIND_SET 0
+#define ETS_KIND_BAG 1
+#define ETS_KIND_DUPLICATE_BAG 2
+
+typedef struct EtsEntry {
+    int64_t key;
+    int64_t value;
+    struct EtsEntry *next;
+} EtsEntry;
+
+typedef struct EtsTable {
+    int64_t id;
+    int active;
+    int kind;
+    int64_t owner_pid;
+    char *name;
+    EtsEntry *head;
+    EtsEntry *tail;
+    int64_t count;
+    struct EtsTable *next;
+} EtsTable;
+
+static pthread_mutex_t g_ets_lock = PTHREAD_MUTEX_INITIALIZER;
+static EtsTable *g_ets_tables = NULL;
+static int64_t g_next_ets_id = 1;
+
+static EtsTable *ets_find_locked(int64_t id) {
+    if (id <= 0) return NULL;
+    EtsTable *t = g_ets_tables;
+    while (t != NULL) {
+        if (t->id == id && t->active) return t;
+        t = t->next;
+    }
+    return NULL;
+}
+
+static EtsTable *ets_find_name_locked(const char *name, int64_t len) {
+    if (name == NULL || len <= 0) return NULL;
+    EtsTable *t = g_ets_tables;
+    while (t != NULL) {
+        if (t->active && (int64_t)strlen(t->name) == len && memcmp(t->name, name, (size_t)len) == 0) return t;
+        t = t->next;
+    }
+    return NULL;
+}
+
+static int ets_kind_from_string(const char *kind, int64_t len) {
+    if (len == 3 && memcmp(kind, "bag", 3) == 0) return ETS_KIND_BAG;
+    if (len == 13 && memcmp(kind, "duplicate_bag", 13) == 0) return ETS_KIND_DUPLICATE_BAG;
+    return ETS_KIND_SET;
+}
+
+static const char *ets_kind_name(int kind) {
+    if (kind == ETS_KIND_BAG) return "bag";
+    if (kind == ETS_KIND_DUPLICATE_BAG) return "duplicate_bag";
+    return "set";
+}
+
+static int64_t ets_uint_key(int64_t term) {
+    if (term == 0) return 0;
+    if (!tash_term_is_tuple(term)) return 0;
+    if (tash_term_tuple_len(term) < 1) return 0;
+    return tash_term_tuple_get(term, 0);
+}
+
+static void ets_clear_entries_locked(EtsTable *t) {
+    t->head = NULL;
+    t->tail = NULL;
+    t->count = 0;
+}
+
+static void ets_append_locked(EtsTable *t, int64_t value) {
+    EtsEntry *e = (EtsEntry *)GC_MALLOC(sizeof(EtsEntry));
+    if (e == NULL) return;
+    e->value = value;
+    e->key = tash_term_tuple_get(value, 0);
+    e->next = NULL;
+    if (t->tail != NULL) t->tail->next = e;
+    else t->head = e;
+    t->tail = e;
+    t->count++;
+}
+
+int64_t tash_ets_create(void *name, void *kind) {
+    const char *n = str_data_safe(name);
+    int64_t nlen = str_len_safe(name);
+    const char *k = str_data_safe(kind);
+    int64_t klen = str_len_safe(kind);
+    pthread_mutex_lock(&g_ets_lock);
+    if (nlen > 0) {
+        EtsTable *existing = ets_find_name_locked(n, nlen);
+        if (existing != NULL) {
+            int64_t id = existing->id;
+            pthread_mutex_unlock(&g_ets_lock);
+            return id;
+        }
+    }
+    EtsTable *t = (EtsTable *)GC_MALLOC(sizeof(EtsTable));
+    if (t == NULL) {
+        pthread_mutex_unlock(&g_ets_lock);
+        return 0;
+    }
+    memset(t, 0, sizeof(*t));
+    t->id = g_next_ets_id++;
+    t->active = 1;
+    t->kind = ets_kind_from_string(k, klen);
+    t->owner_pid = tls_process != NULL ? tls_process->pid : 1;
+    t->name = (char *)GC_MALLOC((size_t)nlen + 1);
+    if (t->name == NULL) {
+        pthread_mutex_unlock(&g_ets_lock);
+        return 0;
+    }
+    if (nlen > 0) memcpy(t->name, n, (size_t)nlen);
+    t->name[nlen] = '\0';
+    t->next = g_ets_tables;
+    g_ets_tables = t;
+    int64_t id = t->id;
+    pthread_mutex_unlock(&g_ets_lock);
+    return id;
+}
+
+int64_t tash_ets_find(void *name) {
+    const char *n = str_data_safe(name);
+    int64_t nlen = str_len_safe(name);
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_name_locked(n, nlen);
+    int64_t id = t != NULL ? t->id : 0;
+    pthread_mutex_unlock(&g_ets_lock);
+    return id;
+}
+
+int8_t tash_ets_delete(int64_t id) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable **pp = &g_ets_tables;
+    while (*pp != NULL) {
+        EtsTable *t = *pp;
+        if (t->id == id && t->active) {
+            *pp = t->next;
+            t->active = 0;
+            t->next = NULL;
+            ets_clear_entries_locked(t);
+            pthread_mutex_unlock(&g_ets_lock);
+            return 1;
+        }
+        pp = &t->next;
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return 0;
+}
+
+void *tash_ets_name(int64_t id) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    void *out = tash_str_new(t != NULL ? t->name : "", t != NULL ? (int64_t)strlen(t->name) : 0);
+    pthread_mutex_unlock(&g_ets_lock);
+    return out;
+}
+
+void *tash_ets_kind(int64_t id) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    const char *k = t != NULL ? ets_kind_name(t->kind) : "deleted";
+    void *out = tash_str_new(k, (int64_t)strlen(k));
+    pthread_mutex_unlock(&g_ets_lock);
+    return out;
+}
+
+int8_t tash_ets_insert(int64_t id, int64_t term) {
+    int64_t key = ets_uint_key(term);
+    if (key == 0) return 0;
+    int64_t cloned = (int64_t)(intptr_t)tash_term_clone((void *)(intptr_t)term);
+    if (cloned == 0) return 0;
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    if (t == NULL) {
+        pthread_mutex_unlock(&g_ets_lock);
+        return 0;
+    }
+    if (t->kind == ETS_KIND_SET) {
+        EtsEntry **pp = &t->head;
+        EtsEntry *prev = NULL;
+        while (*pp != NULL) {
+            EtsEntry *e = *pp;
+            if (tash_term_equal(key, e->key)) {
+                *pp = e->next;
+                t->count--;
+                if (t->tail == e) t->tail = prev;
+            } else {
+                prev = e;
+                pp = &e->next;
+            }
+        }
+        ets_append_locked(t, cloned);
+    } else if (t->kind == ETS_KIND_BAG) {
+        EtsEntry *e = t->head;
+        while (e != NULL) {
+            if (tash_term_equal(key, e->key) && tash_term_equal(cloned, e->value)) {
+                pthread_mutex_unlock(&g_ets_lock);
+                return 1;
+            }
+            e = e->next;
+        }
+        ets_append_locked(t, cloned);
+    } else {
+        ets_append_locked(t, cloned);
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return 1;
+}
+
+int64_t tash_ets_lookup_count(int64_t id, int64_t key) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    int64_t n = 0;
+    if (t != NULL && key != 0) {
+        EtsEntry *e = t->head;
+        while (e != NULL) {
+            if (tash_term_equal(key, e->key)) n++;
+            e = e->next;
+        }
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return n;
+}
+
+int64_t tash_ets_lookup_at(int64_t id, int64_t key, int64_t index) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    int64_t out = 0;
+    if (t != NULL && key != 0 && index >= 0) {
+        EtsEntry *e = t->head;
+        int64_t i = 0;
+        while (e != NULL) {
+            if (tash_term_equal(key, e->key)) {
+                if (i == index) {
+                    out = (int64_t)(intptr_t)tash_term_clone((void *)(intptr_t)e->value);
+                    break;
+                }
+                i++;
+            }
+            e = e->next;
+        }
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return out;
+}
+
+int64_t tash_ets_get(int64_t id, int64_t key) {
+    return tash_ets_lookup_at(id, key, 0);
+}
+
+int8_t tash_ets_member(int64_t id, int64_t key) {
+    return tash_ets_lookup_count(id, key) > 0 ? 1 : 0;
+}
+
+int64_t tash_ets_count(int64_t id) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    int64_t n = t != NULL ? t->count : 0;
+    pthread_mutex_unlock(&g_ets_lock);
+    return n;
+}
+
+int64_t tash_ets_delete_key(int64_t id, int64_t key) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    int64_t removed = 0;
+    if (t != NULL && key != 0) {
+        EtsEntry **pp = &t->head;
+        EtsEntry *prev = NULL;
+        while (*pp != NULL) {
+            EtsEntry *e = *pp;
+            if (tash_term_equal(key, e->key)) {
+                *pp = e->next;
+                removed++;
+                t->count--;
+                if (t->tail == e) t->tail = prev;
+            } else {
+                prev = e;
+                pp = &e->next;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return removed;
+}
+
+int8_t tash_ets_delete_term(int64_t id, int64_t term) {
+    if (term == 0) return 0;
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    int removed = 0;
+    if (t != NULL) {
+        EtsEntry **pp = &t->head;
+        EtsEntry *prev = NULL;
+        while (*pp != NULL) {
+            EtsEntry *e = *pp;
+            if (tash_term_equal(term, e->value)) {
+                *pp = e->next;
+                removed++;
+                t->count--;
+                if (t->tail == e) t->tail = prev;
+            } else {
+                prev = e;
+                pp = &e->next;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return removed > 0 ? 1 : 0;
+}
+
+int64_t tash_ets_delete_all(int64_t id) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    int64_t removed = 0;
+    if (t != NULL) {
+        removed = t->count;
+        ets_clear_entries_locked(t);
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return removed;
+}
+
+int64_t tash_ets_all_count(int64_t id) {
+    return tash_ets_count(id);
+}
+
+int64_t tash_ets_all_at(int64_t id, int64_t index) {
+    pthread_mutex_lock(&g_ets_lock);
+    EtsTable *t = ets_find_locked(id);
+    int64_t out = 0;
+    if (t != NULL && index >= 0 && index < t->count) {
+        EtsEntry *e = t->head;
+        int64_t i = 0;
+        while (e != NULL && i < index) {
+            e = e->next;
+            i++;
+        }
+        if (e != NULL) out = (int64_t)(intptr_t)tash_term_clone((void *)(intptr_t)e->value);
+    }
+    pthread_mutex_unlock(&g_ets_lock);
+    return out;
+}
+
+static void ets_cleanup_owner_locked(int64_t pid) {
+    EtsTable **pp = &g_ets_tables;
+    while (*pp != NULL) {
+        EtsTable *t = *pp;
+        if (t->owner_pid == pid) {
+            *pp = t->next;
+            t->active = 0;
+            t->next = NULL;
+            ets_clear_entries_locked(t);
+        } else {
+            pp = &t->next;
+        }
+    }
+}
+
+static void ets_cleanup_owner(int64_t pid) {
+    pthread_mutex_lock(&g_ets_lock);
+    ets_cleanup_owner_locked(pid);
+    pthread_mutex_unlock(&g_ets_lock);
 }

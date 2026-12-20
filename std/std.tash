@@ -11,6 +11,7 @@ require "./redis"
 
 # Concurrency
 require "./term"
+require "./ets"
 require "./process"
 require "./supervisor"
 

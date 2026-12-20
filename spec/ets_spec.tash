@@ -1,0 +1,142 @@
+require "std/ets"
+require "std/process"
+require "./support/spec_helper"
+
+module EtsSpecSupport
+
+  def self.pair(k : String, v : String) : Std::Term::Tuple
+    t = Std::Term::Tuple.new
+    t.add(Std::Term::Atom.new(k))
+    t.add(Std::Term::String.new(v))
+    t
+  end
+
+  def self.int_pair(k : Int, v : Int) : Std::Term::Tuple
+    t = Std::Term::Tuple.new
+    t.add(Std::Term::Integer.new(k))
+    t.add(Std::Term::Integer.new(v))
+    t
+  end
+
+  def self.value_of(term : Std::Term::Base) : String
+    out = ""
+    case term
+    when Std::Term::Tuple
+      item = term.get(1)
+      case item
+      when Std::Term::String
+        out = item.value
+      when Std::Term::Integer
+        out = "#{item.value}"
+      end
+    end
+    out
+  end
+end
+
+describe "ets" do
+  it "stores, replaces, looks up, deletes and isolates cloned set tuples" do
+    t = Std::Ets.create(:ets_spec_set)
+    expect(t.name).to eq("ets_spec_set")
+    expect(t.kind == :set).to be_true
+    original = EtsSpecSupport.pair("a", "one")
+    expect(t.insert(original)).to be_true
+    key = Std::Term::Atom.new("a")
+    expect(t.member?(key)).to be_true
+    expect(t.count).to eq(1)
+    original.add(Std::Term::String.new("extra"))
+    found = t.get(key)
+    expect(found.some?).to be_true
+    stored = found.value
+    length = 0
+    case stored
+    when Std::Term::Tuple
+      length = stored.length
+    end
+    expect(length).to eq(2)
+    expect(EtsSpecSupport.value_of(stored)).to eq("one")
+
+    expect(t.insert(EtsSpecSupport.pair("a", "two"))).to be_true
+    expect(t.count).to eq(1)
+    replaced = t.get(key)
+    expect(replaced.some?).to be_true
+    expect(EtsSpecSupport.value_of(replaced.value)).to eq("two")
+
+    expect(t.lookup(key).length).to eq(1)
+    expect(t.delete_key(key)).to eq(1)
+    expect(t.count).to eq(0)
+    expect(t.get(key).none?).to be_true
+    expect(Std::Ets.delete(:ets_spec_set)).to be_true
+    expect(Std::Ets.table(:ets_spec_set).none?).to be_true
+  end
+
+  it "supports bag and duplicate_bag semantics" do
+    bag = Std::Ets::Table.new(:ets_spec_bag, :bag)
+    expect(bag.kind == :bag).to be_true
+    first = bag.insert(EtsSpecSupport.pair("k", "v1"))
+    expect(first).to be_true
+    again = bag.insert(EtsSpecSupport.pair("k", "v1"))
+    expect(again).to be_true
+    expect(bag.count).to eq(1)
+    expect(bag.insert(EtsSpecSupport.pair("k", "v2"))).to be_true
+    key = Std::Term::Atom.new("k")
+    expect(bag.lookup(key).length).to eq(2)
+    expect(bag.delete(EtsSpecSupport.pair("k", "v1"))).to be_true
+    expect(bag.lookup(key).length).to eq(1)
+    expect(EtsSpecSupport.value_of(bag.get(key).value)).to eq("v2")
+
+    dbag = Std::Ets::Table.new(:ets_spec_dbag, :duplicate_bag)
+    expect(dbag.kind == :duplicate_bag).to be_true
+    dfirst = dbag.insert(EtsSpecSupport.pair("k", "v1"))
+    expect(dfirst).to be_true
+    dagain = dbag.insert(EtsSpecSupport.pair("k", "v1"))
+    expect(dagain).to be_true
+    expect(dbag.count).to eq(2)
+    expect(dbag.delete_all).to eq(2)
+    expect(dbag.empty?).to be_true
+    bag.destroy
+    dbag.destroy
+  end
+
+  it "deletes tables owned by a terminating process" do
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      t = Std::Ets.create(:ets_spec_owned)
+      t.insert(EtsSpecSupport.int_pair(1, 2))
+      Std::Process.send(main, "created")
+    end
+    Std::Process.monitor(pid)
+    msg = Std::Process.receive_timeout(2000)
+    expect(msg.some?).to be_true
+    expect(msg.value).to eq("created")
+    down = Std::Process.receive_if_timeout(proc do |m| m.starts_with("DOWN:#{pid}:") end, 2000)
+    expect(down.some?).to be_true
+    expect(Std::Ets.table(:ets_spec_owned).none?).to be_true
+  end
+
+  it "handles concurrent inserts from multiple processes" do
+    main = Std::Process.current
+    table = Std::Ets::Table.new(:ets_spec_concurrent, :set)
+    i = 0
+    while i < 8
+      n = i
+      Std::Process.spawn do
+        table.insert(EtsSpecSupport.int_pair(n, n * 10))
+        Std::Process.send(main, "done:#{n}")
+      end
+      i = i + 1
+    end
+    j = 0
+    while j < 8
+      got = Std::Process.receive_timeout(2000)
+      expect(got.some?).to be_true
+      j = j + 1
+    end
+    expect(table.count).to eq(8)
+    key = Std::Term::Integer.new(3)
+    item = table.get(key)
+    expect(item.some?).to be_true
+    expect(EtsSpecSupport.value_of(item.value)).to eq("30")
+    table.destroy
+  end
+end

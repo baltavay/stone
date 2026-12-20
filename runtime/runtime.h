@@ -173,6 +173,24 @@ int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int),
 void tash_process_kill_pid(int64_t pid);
 int tash_process_await_fd(int fd, int events, int timeout_ms);
 void tash_process_tick(void);
+
+/* ETS-style in-memory term tables. */
+int64_t tash_ets_create(void *name, void *kind);
+int64_t tash_ets_find(void *name);
+int8_t tash_ets_delete(int64_t id);
+void *tash_ets_name(int64_t id);
+void *tash_ets_kind(int64_t id);
+int8_t tash_ets_insert(int64_t id, int64_t term);
+int64_t tash_ets_lookup_count(int64_t id, int64_t key);
+int64_t tash_ets_lookup_at(int64_t id, int64_t key, int64_t index);
+int64_t tash_ets_get(int64_t id, int64_t key);
+int8_t tash_ets_member(int64_t id, int64_t key);
+int64_t tash_ets_count(int64_t id);
+int64_t tash_ets_delete_key(int64_t id, int64_t key);
+int8_t tash_ets_delete_term(int64_t id, int64_t term);
+int64_t tash_ets_delete_all(int64_t id);
+int64_t tash_ets_all_count(int64_t id);
+int64_t tash_ets_all_at(int64_t id, int64_t index);
 void *tash_proc_fn(void *proc);
 void *tash_proc_env(void *proc);
 
