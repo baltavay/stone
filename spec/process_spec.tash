@@ -14,6 +14,13 @@ module ProcessSpecSupport
       i = i + 1
     end
   end
+
+  def self.stop_and_wait(sup : Int) : Bool
+    Std::Process.monitor(sup)
+    ok = Std::Supervisor.stop(sup)
+    got = Std::Process.receive_if_timeout(proc do |m| m.starts_with("DOWN:#{sup}:") end, 2000)
+    got.some? && ok
+  end
 end
 
 describe "processes" do
@@ -360,8 +367,7 @@ describe "processes" do
     clean = Std::Supervisor.start_link(proc do
       Std::Process.receive
     end, 2)
-    expect(Std::Supervisor.stop(clean)).to be_true
-    Std::Process.sleep(30)
+    expect(ProcessSpecSupport.stop_and_wait(clean)).to be_true
     expect(Std::Process.alive?(clean)).to be_false
   end
 
@@ -455,8 +461,7 @@ describe "processes" do
     second = Std::Process.receive_timeout(2000)
     expect(first.some?).to be_true
     expect(second.some?).to be_true
-    expect(Std::Supervisor.stop(sup)).to be_true
-    Std::Process.sleep(30)
+    expect(ProcessSpecSupport.stop_and_wait(sup)).to be_true
     expect(Std::Process.alive?(sup)).to be_false
   end
 
@@ -497,8 +502,7 @@ describe "processes" do
     expect(Std::Process.receive_timeout(500).value).to eq("transient_started")
     Std::Process.sleep(80)
     expect(Std::Process.try_receive.none?).to be_true
-    expect(Std::Supervisor.stop(tsup)).to be_true
-    Std::Process.sleep(20)
+    expect(ProcessSpecSupport.stop_and_wait(tsup)).to be_true
 
     p_factory : Proc(Void) = proc do
       Std::Process.send(main, "permanent_started")
@@ -537,8 +541,7 @@ describe "processes" do
     expect(Std::Process.receive_timeout(500).value).to eq("temporary_started")
     Std::Process.sleep(80)
     expect(Std::Process.try_receive.none?).to be_true
-    expect(Std::Supervisor.stop(xsup)).to be_true
-    Std::Process.sleep(20)
+    expect(ProcessSpecSupport.stop_and_wait(xsup)).to be_true
   end
 
   it "passes copied structured terms between processes" do
@@ -641,6 +644,198 @@ describe "processes" do
       rest_value = rest.value
     end
     expect(rest_value).to eq("skip")
+  end
+
+  it "shuts down nested supervisors and enforces shutdown timeouts" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    inner_factory : Proc(Void) = proc do
+      Std::Process.send_term(main, Std::Term::Pid.new(Std::Process.current))
+      Std::Process.receive
+    end
+    inner_spec = Std::Supervisor::Child.new(inner_factory, "permanent", 100)
+    inner_specs = Array(Std::Supervisor::Child).new(0, inner_spec)
+    inner_specs.push(inner_spec)
+    nested_factory : Proc(Void) = proc do
+      Std::Supervisor.run_specs(inner_specs, "one_for_one", 5, 60)
+    end
+    nested_spec = Std::Supervisor::Child.new(nested_factory, "permanent", 300)
+    nested_specs = Array(Std::Supervisor::Child).new(0, nested_spec)
+    nested_specs.push(nested_spec)
+    parent = Std::Supervisor.start_specs(nested_specs, "one_for_one", 5, 60)
+    expect(parent > 0).to be_true
+    inner_pid_term = Std::Process.receive_term_timeout(2000)
+    expect(inner_pid_term.some?).to be_true
+    inner_pid = -1
+    inner_value = inner_pid_term.value
+    case inner_value
+    when Std::Term::Pid
+      inner_pid = inner_value.value
+    end
+    expect(inner_pid > 0).to be_true
+    expect(Std::Process.monitor(inner_pid)).to be_true
+    expect(ProcessSpecSupport.stop_and_wait(parent)).to be_true
+    inner_down = Std::Process.receive_timeout(2000)
+    expect(inner_down.some?).to be_true
+    expect(inner_down.value.starts_with("DOWN:#{inner_pid}:")).to be_true
+
+    stuck_factory : Proc(Void) = proc do
+      Std::Process.trap_exit(true)
+      Std::Process.send_term(main, Std::Term::Pid.new(Std::Process.current))
+      loop do
+        Std::Process.sleep(1000)
+      end
+    end
+    stuck_spec = Std::Supervisor::Child.new(stuck_factory, "permanent", 40)
+    stuck_specs = Array(Std::Supervisor::Child).new(0, stuck_spec)
+    stuck_specs.push(stuck_spec)
+    stuck_sup = Std::Supervisor.start_specs(stuck_specs, "one_for_one", 5, 60)
+    expect(stuck_sup > 0).to be_true
+    stuck_term = Std::Process.receive_term_timeout(2000)
+    expect(stuck_term.some?).to be_true
+    stuck_pid = -1
+    stuck_value = stuck_term.value
+    case stuck_value
+    when Std::Term::Pid
+      stuck_pid = stuck_value.value
+    end
+    expect(stuck_pid > 0).to be_true
+    expect(Std::Process.monitor(stuck_pid)).to be_true
+    expect(ProcessSpecSupport.stop_and_wait(stuck_sup)).to be_true
+    stuck_down = Std::Process.receive_timeout(2000)
+    expect(stuck_down.some?).to be_true
+    expect(stuck_down.value).to eq("DOWN:#{stuck_pid}:killed")
+  end
+
+  it "supports structured monitor refs and process info" do
+    ProcessSpecSupport.drain_mailbox
+    worker = Std::Process.spawn_named("info_worker", proc do
+      Std::Process.receive
+    end)
+    expect(worker > 0).to be_true
+    info = Std::Process.info(worker)
+    name_value = ""
+    state_value = ""
+    mailbox_value = -1
+    case info
+    when Std::Term::Map
+      n = info.get(Std::Term::Atom.new("name"))
+      if n.some?
+        nv = n.value
+        case nv
+        when Std::Term::String
+          name_value = nv.value
+        end
+      end
+      s = info.get(Std::Term::Atom.new("state"))
+      if s.some?
+        sv = s.value
+        case sv
+        when Std::Term::String
+          state_value = sv.value
+        end
+      end
+      m = info.get(Std::Term::Atom.new("mailbox"))
+      if m.some?
+        mv = m.value
+        case mv
+        when Std::Term::Integer
+          mailbox_value = mv.value
+        end
+      end
+    end
+    expect(name_value).to eq("info_worker")
+    expect(state_value == "dead").to be_false
+    expect(mailbox_value).to eq(0)
+
+    ref = Std::Process.monitor_ref(worker)
+    expect(ref > 0).to be_true
+    expect(Std::Process.send(worker, "bye")).to be_true
+    down = Std::Process.receive_term_timeout(2000)
+    expect(down.some?).to be_true
+    event_value = ""
+    reason_value = ""
+    got_ref = -1
+    got_pid = -1
+    down_term = down.value
+    case down_term
+    when Std::Term::Map
+      d = down_term
+      ev = d.get(Std::Term::Atom.new("event"))
+      if ev.some?
+        evv = ev.value
+        case evv
+        when Std::Term::Atom
+          event_value = evv.value
+        end
+      end
+      rv = d.get(Std::Term::Atom.new("ref"))
+      if rv.some?
+        rvv = rv.value
+        case rvv
+        when Std::Term::Integer
+          got_ref = rvv.value
+        end
+      end
+      pv = d.get(Std::Term::Atom.new("pid"))
+      if pv.some?
+        pvv = pv.value
+        case pvv
+        when Std::Term::Pid
+          got_pid = pvv.value
+        end
+      end
+      reason = d.get(Std::Term::Atom.new("reason"))
+      if reason.some?
+        reasonv = reason.value
+        case reasonv
+        when Std::Term::String
+          reason_value = reasonv.value
+        end
+      end
+    end
+    expect(event_value).to eq("DOWN")
+    expect(got_ref).to eq(ref)
+    expect(got_pid).to eq(worker)
+    expect(reason_value).to eq("normal")
+    expect(Std::Process.demonitor_ref(ref)).to be_false
+
+    dead_ref = Std::Process.monitor_ref(worker)
+    dead_down = Std::Process.receive_term_timeout(1000)
+    expect(dead_down.some?).to be_true
+    expect(dead_ref > ref).to be_true
+    dead_reason = ""
+    dead_down_term = dead_down.value
+    case dead_down_term
+    when Std::Term::Map
+      dd = dead_down_term
+      dv = dd.get(Std::Term::Atom.new("reason"))
+      if dv.some?
+        dvv = dv.value
+        case dvv
+        when Std::Term::String
+          dead_reason = dvv.value
+        end
+      end
+    end
+    expect(dead_reason).to eq("noproc")
+    dead_info = Std::Process.info(worker)
+    alive_value = ""
+    case dead_info
+    when Std::Term::Map
+      av = dead_info.get(Std::Term::Atom.new("alive"))
+      if av.some?
+        avv = av.value
+        case avv
+        when Std::Term::Atom
+          alive_value = avv.value
+        end
+      end
+    end
+    expect(alive_value).to eq("false")
+
+    cancelled_ref = Std::Process.monitor_ref(Std::Process.current)
+    expect(Std::Process.demonitor_ref(cancelled_ref)).to be_true
   end
 
   it "reports live process count" do

@@ -106,6 +106,23 @@ module Std::Process
     Std::Process.demonitor_raw(pid)
   end
 
+  # Monitors `pid` and returns a monitor reference. The caller receives a
+  # structured `DOWN` map term with `event`, `ref`, `pid`, and `reason`.
+  def self.monitor_ref(pid : Int) : Int
+    Std::Process.monitor_ref_raw(pid)
+  end
+
+  # Removes a structured monitor by reference.
+  def self.demonitor_ref(ref : Int) : Bool
+    Std::Process.demonitor_ref_raw(ref)
+  end
+
+  # Returns a map term describing process state, mailbox length, reductions,
+  # flags, and registered name.
+  def self.info(pid : Int) : Std::Term::Base
+    Std::Term.wrap(Std::Process.info_raw(pid))
+  end
+
   # Links the current process to `pid` (bidirectional failure signal).
   def self.link(pid : Int) : Bool
     Std::Process.link_raw(pid)

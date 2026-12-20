@@ -140,6 +140,8 @@ typedef struct TashScheduler {
 typedef struct TashMonitor {
     int64_t watcher_pid;
     int64_t target_pid;
+    int64_t ref;
+    int structured;
     struct TashMonitor *next;
 } TashMonitor;
 
@@ -163,6 +165,7 @@ static int g_io_started = 0;
 static int g_io_wake[2] = { -1, -1 };
 static pthread_t g_io_thread;
 static TashMonitor *g_monitors = NULL;
+static int64_t g_next_monitor_ref = 1;
 static TashLink *g_links = NULL;
 static TashTimer *g_timers = NULL;
 static int64_t g_next_timer_id = 1;
@@ -369,6 +372,21 @@ static void enqueue_prefixed_message_locked(TashProcess *target, const char *pre
     (void)enqueue_message_locked(target, message);
 }
 
+static int64_t term_atom_cstr(const char *text) {
+    return tash_term_atom(tash_str_new(text, (int64_t)strlen(text)));
+}
+
+static int64_t term_down_map(int64_t ref, int64_t pid, const char *reason, int64_t reason_len) {
+    int64_t term = tash_term_map_new();
+    if (term <= 0) return 0;
+    (void)tash_term_map_put(term, term_atom_cstr("event"), term_atom_cstr("DOWN"));
+    (void)tash_term_map_put(term, term_atom_cstr("ref"), tash_term_int(ref));
+    (void)tash_term_map_put(term, term_atom_cstr("pid"), tash_term_pid(pid));
+    (void)tash_term_map_put(term, term_atom_cstr("reason"),
+                            tash_term_string(tash_str_new(reason, reason_len)));
+    return term;
+}
+
 static void notify_monitors_locked(TashProcess *target, const char *reason, int64_t reason_len) {
     if (target == NULL) return;
     if (reason == NULL || reason_len <= 0) {
@@ -385,7 +403,14 @@ static void notify_monitors_locked(TashProcess *target, const char *reason, int6
         if (m->target_pid == target->pid) {
             *pp = m->next;
             TashProcess *watcher = find_process_locked(m->watcher_pid);
-            if (watcher != NULL) (void)enqueue_message_locked(watcher, message);
+            if (watcher != NULL) {
+                if (m->structured) {
+                    int64_t term = term_down_map(m->ref, target->pid, reason, reason_len);
+                    if (term > 0) (void)enqueue_term_message_locked(watcher, term);
+                } else {
+                    (void)enqueue_message_locked(watcher, message);
+                }
+            }
             m->next = NULL;
         } else {
             pp = &m->next;
@@ -1669,7 +1694,7 @@ int8_t tash_process_monitor_raw(int64_t pid) {
     }
     TashMonitor *m = g_monitors;
     while (m != NULL) {
-        if (m->watcher_pid == self->pid && m->target_pid == pid) {
+        if (m->watcher_pid == self->pid && m->target_pid == pid && !m->structured) {
             pthread_mutex_unlock(&g_conc_lock);
             return 1;
         }
@@ -1682,10 +1707,61 @@ int8_t tash_process_monitor_raw(int64_t pid) {
     }
     node->watcher_pid = self->pid;
     node->target_pid = pid;
+    node->ref = 0;
+    node->structured = 0;
     node->next = g_monitors;
     g_monitors = node;
     pthread_mutex_unlock(&g_conc_lock);
     return 1;
+}
+
+int64_t tash_process_monitor_ref_raw(int64_t pid) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    int64_t ref = g_next_monitor_ref++;
+    TashProcess *target = find_process_locked(pid);
+    if (target == NULL || !target->active || target->state == PST_DEAD) {
+        int64_t term = term_down_map(ref, pid, "noproc", 6);
+        if (term > 0) (void)enqueue_term_message_locked(self, term);
+        pthread_mutex_unlock(&g_conc_lock);
+        return ref;
+    }
+    TashMonitor *node = (TashMonitor *)GC_MALLOC(sizeof(TashMonitor));
+    if (node == NULL) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 0;
+    }
+    node->watcher_pid = self->pid;
+    node->target_pid = pid;
+    node->ref = ref;
+    node->structured = 1;
+    node->next = g_monitors;
+    g_monitors = node;
+    pthread_mutex_unlock(&g_conc_lock);
+    return ref;
+}
+
+int8_t tash_process_demonitor_ref_raw(int64_t ref) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    int removed = 0;
+    TashMonitor **pp = &g_monitors;
+    while (*pp != NULL) {
+        TashMonitor *m = *pp;
+        if (m->watcher_pid == self->pid && m->ref == ref) {
+            *pp = m->next;
+            m->next = NULL;
+            removed = 1;
+        } else {
+            pp = &m->next;
+        }
+    }
+    pthread_mutex_unlock(&g_conc_lock);
+    return removed ? 1 : 0;
 }
 
 int8_t tash_process_demonitor_raw(int64_t pid) {
@@ -1697,7 +1773,7 @@ int8_t tash_process_demonitor_raw(int64_t pid) {
     TashMonitor **pp = &g_monitors;
     while (*pp != NULL) {
         TashMonitor *m = *pp;
-        if (m->watcher_pid == self->pid && m->target_pid == pid) {
+        if (m->watcher_pid == self->pid && m->target_pid == pid && !m->structured) {
             *pp = m->next;
             m->next = NULL;
             removed = 1;
@@ -1707,6 +1783,58 @@ int8_t tash_process_demonitor_raw(int64_t pid) {
     }
     pthread_mutex_unlock(&g_conc_lock);
     return removed ? 1 : 0;
+}
+
+static const char *process_state_name(int state) {
+    switch (state) {
+        case PST_NEW: return "new";
+        case PST_RUNNING: return "running";
+        case PST_RUNNABLE: return "runnable";
+        case PST_WAITING: return "waiting";
+        case PST_PARKING: return "parking";
+        case PST_YIELDING: return "yielding";
+        case PST_DEAD: return "dead";
+        default: return "unknown";
+    }
+}
+
+static int64_t mailbox_length_locked(TashProcess *p) {
+    if (p == NULL) return 0;
+    int64_t count = 0;
+    TashMessage *m = p->mail_head;
+    while (m != NULL) {
+        count++;
+        m = m->next;
+    }
+    return count;
+}
+
+int64_t tash_process_info_raw(int64_t pid) {
+    ensure_conc_init();
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *p = find_process_locked(pid);
+    int alive = p != NULL && p->active && p->state != PST_DEAD;
+    const char *state = p == NULL ? "unknown" : process_state_name(p->state);
+    int failed = p != NULL && p->failed;
+    int trap = p != NULL && p->trap_exit;
+    int dirty = p != NULL && p->dirty;
+    int64_t mailbox = p != NULL ? mailbox_length_locked(p) : 0;
+    int64_t reductions = p != NULL ? p->reductions : 0;
+    void *name = (p != NULL && p->name != NULL) ? tash_str_new(p->name, (int64_t)strlen(p->name))
+                                                : tash_str_new("", 0);
+    pthread_mutex_unlock(&g_conc_lock);
+    int64_t info = tash_term_map_new();
+    if (info <= 0) return 0;
+    (void)tash_term_map_put(info, term_atom_cstr("pid"), tash_term_pid(pid));
+    (void)tash_term_map_put(info, term_atom_cstr("state"), tash_term_string(tash_str_new(state, (int64_t)strlen(state))));
+    (void)tash_term_map_put(info, term_atom_cstr("alive"), term_atom_cstr(alive ? "true" : "false"));
+    (void)tash_term_map_put(info, term_atom_cstr("failed"), term_atom_cstr(failed ? "true" : "false"));
+    (void)tash_term_map_put(info, term_atom_cstr("trap_exit"), term_atom_cstr(trap ? "true" : "false"));
+    (void)tash_term_map_put(info, term_atom_cstr("dirty"), term_atom_cstr(dirty ? "true" : "false"));
+    (void)tash_term_map_put(info, term_atom_cstr("mailbox"), tash_term_int(mailbox));
+    (void)tash_term_map_put(info, term_atom_cstr("reductions"), tash_term_int(reductions));
+    (void)tash_term_map_put(info, term_atom_cstr("name"), tash_term_string(name));
+    return info;
 }
 
 static void *option_string(void *s) {

@@ -329,8 +329,8 @@ Available modules:
 | `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape`, `merge` |
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
-| `Std::Process` | `spawn`, `spawn_named`, `spawn_link`, `current`, `send`, `send_named`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?`, `failed?`, `monitor`, `demonitor`, `link`, `unlink`, `trap_exit`, `exit`, `exit_current` |
-| `Std::Supervisor` | `start_link(child, max_restarts = 5)`, `start(child, max_restarts = 5)`, `stop(pid)` |
+| `Std::Process` | `spawn`, `spawn_named`, `spawn_link`, `spawn_dirty`, `current`, `send`, `send_named`, `send_term`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?`, `failed?`, `monitor`, `demonitor`, `monitor_ref`, `demonitor_ref`, `info`, `link`, `unlink`, `trap_exit`, `exit`, `exit_current` |
+| `Std::Supervisor` | `start_link`/`start`/`start_link_children`/`start_children`/`start_link_specs`/`start_specs`, `Child.new(factory, restart, shutdown_ms)`, `stop(pid)` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`, `raw_headers`, `headers`, `header`, `header_values`, `has_header?`, `cookie`, `cookie_jar`) and `response` (`status`, `content_type`, `body`, `headers`, `print`, `header`, `set_header`, `add_header`, `remove_header`, `headers_obj`); `Headers` (`parse`, `get`, `all`, `has?`, `set`, `add`, `remove`, `clear`, `length`, `to_s`), `Cookie` (`parse`, `build`, `expire`, `encode_value`, `decode_value`), `CookieOptions` (`render`), `CookieJar` (`get`, `set`, `delete`, `has?`, `names`), `Status` classes/reasons, `Mime.for_path` |
 | `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; automatic `_method` overrides via `MethodOverride`; `Context` params/query/form/cookies/attributes + `path_under?`/`mutating?` + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
@@ -520,6 +520,10 @@ end
   process across scheduler thread switches. `monitor(pid)` delivers
   `DOWN:<pid>:<reason>` on normal exit (`normal`) or failure (the panic/exception message)
   and `DOWN:<pid>:noproc` when the target is already gone; `demonitor(pid)` removes it.
+  `monitor_ref(pid)` returns a reference and delivers a structured `DOWN` map term
+  (`event`, `ref`, `pid`, `reason`); `demonitor_ref(ref)` cancels it.
+  `info(pid)` returns a map term with `pid`, `state`, `alive`, `failed`, `trap_exit`,
+  `dirty`, `mailbox`, `reductions`, and `name`.
 - `spawn_link(f)` and `link(pid)` create bidirectional links. An abnormal exit propagates
   to linked processes that are not trapping exits; with `trap_exit(true)` a linked exit is
   delivered as `EXIT:<pid>:<reason>` instead. `unlink(pid)` removes the link.
@@ -531,10 +535,13 @@ end
   with `restart_limit`. `Std::Supervisor.start_link_children(children, strategy = "one_for_one",
   max_restarts = 5, max_seconds = 60)` / `start_children(...)` supervise multiple permanent
   children using `one_for_one`, `one_for_all`, or `rest_for_one` restart strategies.
-  For per-child policies, `Std::Supervisor::Child.new(factory, "permanent" | "transient" | "temporary")`
+  For per-child policies, `Std::Supervisor::Child.new(factory, "permanent" | "transient" | "temporary", shutdown_ms = 5000)`
   specs are accepted by `start_link_specs` / `start_specs` (same options): `permanent`
   restarts on any exit, `transient` only on abnormal exits, and `temporary` never restarts.
-  `Std::Supervisor.stop(pid)` kills the supervised children and stops the supervisor normally.
+  Supervisors monitor children, send `shutdown` and wait up to `shutdown_ms` before
+  `kill`. Nested supervisors are plain child factories running `Std::Supervisor.run*`,
+  with shutdown cascading through the tree. `Std::Supervisor.stop(pid)` stops children
+  gracefully and exits the supervisor normally.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
   `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
@@ -548,11 +555,10 @@ exits or panics. Implementation limits: structured `Std::Term` values cover atom
 strings, binaries, integers, floats, pids, tuples, lists, and maps, but not functions or
 references; Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
-a full OTP supervisor hierarchy (dynamic child specs and shutdown timeouts), per-process
-heaps, and automatic classification of blocking C calls onto the dirty pool are not yet
-implemented (blocking work can opt in via `spawn_dirty`)
-(links, trap_exit, monitors, process dictionaries, timers, and multi-child supervisors with
-per-child restart policies provide the primitives).
+dynamic child specs, per-process heaps, and automatic classification of blocking C calls
+onto the dirty pool are not yet implemented (blocking work can opt in via `spawn_dirty`)
+(links, trap_exit, monitors, process dictionaries, timers, and nested multi-child
+supervisors with per-child restart/shutdown policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
 need stackless/segmented stacks and per-process heaps. Stream/WebSocket socket waits park
 the handler process through a central I/O poller (`tash_process_await_fd`) instead of
