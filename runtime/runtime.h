@@ -120,6 +120,15 @@ int64_t tash_term_map_value(int64_t h, int64_t index);
 void *tash_term_map_get(int64_t h, int64_t key);
 int8_t tash_term_equal(int64_t a, int64_t b);
 void *tash_term_clone(void *handle);
+void *tash_term_serialize(int64_t handle);
+int64_t tash_term_deserialize(void *bytes);
+void *tash_node_start(void *name, void *host, int64_t port);
+void *tash_node_connect(void *name, void *host, int64_t port);
+int8_t tash_node_send(void *name, void *process, void *message);
+int8_t tash_node_send_term(void *name, void *process, int64_t term);
+int8_t tash_node_disconnect(void *name);
+int8_t tash_node_stop(void);
+void *tash_node_local_name(void);
 
 /* BEAM-inspired process runtime (runtime/process_runtime.c). */
 int64_t tash_process_spawn_raw(void *proc);

@@ -2611,6 +2611,205 @@ void *tash_term_clone(void *handle) {
     return (void *)term_clone_node(src, 0);
 }
 
+typedef struct TermBuf {
+    char *data;
+    size_t len;
+    size_t cap;
+    int err;
+} TermBuf;
+
+static void term_buf_ensure(TermBuf *b, size_t need) {
+    if (b->err || b->len + need <= b->cap) return;
+    size_t cap = b->cap > 0 ? b->cap : 256;
+    while (cap < b->len + need) cap *= 2;
+    char *next = (char *)realloc(b->data, cap);
+    if (next == NULL) {
+        b->err = 1;
+        return;
+    }
+    b->data = next;
+    b->cap = cap;
+}
+
+static void term_buf_put(TermBuf *b, const void *data, size_t len) {
+    term_buf_ensure(b, len);
+    if (b->err) return;
+    if (len > 0) memcpy(b->data + b->len, data, len);
+    b->len += len;
+}
+
+static void term_buf_u8(TermBuf *b, uint8_t v) { term_buf_put(b, &v, 1); }
+
+static void term_buf_i64(TermBuf *b, int64_t v) {
+    uint64_t u = (uint64_t)v;
+    uint8_t out[8];
+    for (int i = 0; i < 8; i++) out[i] = (uint8_t)((u >> (i * 8)) & 0xff);
+    term_buf_put(b, out, 8);
+}
+
+static void term_encode_node(TermBuf *b, TashTerm *t, int depth) {
+    if (b->err) return;
+    if (t == NULL) {
+        b->err = 1;
+        return;
+    }
+    if (depth > 128) {
+        b->err = 1;
+        return;
+    }
+    term_buf_u8(b, (uint8_t)t->kind);
+    switch (t->kind) {
+        case TERM_KIND_ATOM:
+        case TERM_KIND_STRING:
+        case TERM_KIND_BINARY: {
+            const char *d = str_data(t->str);
+            int64_t l = str_len(t->str);
+            term_buf_i64(b, l);
+            term_buf_put(b, d, (size_t)l);
+            break;
+        }
+        case TERM_KIND_INT:
+        case TERM_KIND_PID:
+            term_buf_i64(b, t->i);
+            break;
+        case TERM_KIND_FLOAT: {
+            uint64_t u = 0;
+            memcpy(&u, &t->f, sizeof(u));
+            term_buf_i64(b, (int64_t)u);
+            break;
+        }
+        case TERM_KIND_TUPLE:
+        case TERM_KIND_LIST: {
+            term_buf_i64(b, t->len);
+            for (int64_t i = 0; i < t->len; i++) {
+                term_encode_node(b, (TashTerm *)t->items[i], depth + 1);
+            }
+            break;
+        }
+        case TERM_KIND_MAP: {
+            term_buf_i64(b, t->len);
+            for (int64_t i = 0; i < t->len; i++) {
+                term_encode_node(b, (TashTerm *)t->keys[i], depth + 1);
+                term_encode_node(b, (TashTerm *)t->items[i], depth + 1);
+            }
+            break;
+        }
+        default:
+            b->err = 1;
+            break;
+    }
+}
+
+void *tash_term_serialize(int64_t handle) {
+    if (handle == 0) return tash_str_new("", 0);
+    TermBuf b;
+    memset(&b, 0, sizeof(b));
+    term_encode_node(&b, term_handle(handle), 0);
+    if (b.err) {
+        free(b.data);
+        return tash_str_new("", 0);
+    }
+    void *out = tash_str_new(b.data != NULL ? b.data : "", (int64_t)b.len);
+    free(b.data);
+    return out;
+}
+
+typedef struct TermReader {
+    const unsigned char *p;
+    const unsigned char *end;
+} TermReader;
+
+static int term_read_u8(TermReader *r, uint8_t *out) {
+    if (r->p >= r->end) return 0;
+    *out = *r->p++;
+    return 1;
+}
+
+static int term_read_i64(TermReader *r, int64_t *out) {
+    if ((size_t)(r->end - r->p) < 8) return 0;
+    uint64_t u = 0;
+    for (int i = 0; i < 8; i++) u |= ((uint64_t)r->p[i]) << (i * 8);
+    r->p += 8;
+    *out = (int64_t)u;
+    return 1;
+}
+
+static int64_t term_decode_node(TermReader *r, int depth) {
+    if (depth > 128) return 0;
+    uint8_t kind = 0;
+    if (!term_read_u8(r, &kind)) return 0;
+    if (kind < TERM_KIND_ATOM || kind > TERM_KIND_MAP) return 0;
+    if (kind == TERM_KIND_ATOM || kind == TERM_KIND_STRING || kind == TERM_KIND_BINARY) {
+        int64_t len = 0;
+        if (!term_read_i64(r, &len)) return 0;
+        if (len < 0 || (uint64_t)len > (size_t)(r->end - r->p)) return 0;
+        void *val = tash_str_new((const char *)r->p, len);
+        r->p += (size_t)len;
+        if (kind == TERM_KIND_ATOM) return tash_term_atom(val);
+        if (kind == TERM_KIND_STRING) return tash_term_string(val);
+        return tash_term_binary(val);
+    }
+    if (kind == TERM_KIND_INT) {
+        int64_t v = 0;
+        if (!term_read_i64(r, &v)) return 0;
+        return tash_term_int(v);
+    }
+    if (kind == TERM_KIND_PID) {
+        int64_t v = 0;
+        if (!term_read_i64(r, &v)) return 0;
+        return tash_term_pid(v);
+    }
+    if (kind == TERM_KIND_FLOAT) {
+        int64_t u = 0;
+        if (!term_read_i64(r, &u)) return 0;
+        double v = 0;
+        uint64_t bits = (uint64_t)u;
+        memcpy(&v, &bits, sizeof(v));
+        return tash_term_float(v);
+    }
+    if (kind == TERM_KIND_TUPLE || kind == TERM_KIND_LIST) {
+        int64_t len = 0;
+        if (!term_read_i64(r, &len)) return 0;
+        if (len < 0 || (uint64_t)len > (size_t)(r->end - r->p)) return 0;
+        int64_t t = kind == TERM_KIND_TUPLE ? tash_term_tuple_new() : tash_term_list_new();
+        for (int64_t i = 0; i < len; i++) {
+            int64_t item = term_decode_node(r, depth + 1);
+            if (item == 0) return 0;
+            if (kind == TERM_KIND_TUPLE) (void)tash_term_tuple_add(t, item);
+            else (void)tash_term_list_add(t, item);
+        }
+        return t;
+    }
+    if (kind == TERM_KIND_MAP) {
+        int64_t len = 0;
+        if (!term_read_i64(r, &len)) return 0;
+        if (len < 0 || (uint64_t)len > (size_t)(r->end - r->p)) return 0;
+        int64_t t = tash_term_map_new();
+        for (int64_t i = 0; i < len; i++) {
+            int64_t k = term_decode_node(r, depth + 1);
+            if (k == 0) return 0;
+            int64_t v = term_decode_node(r, depth + 1);
+            if (v == 0) return 0;
+            (void)tash_term_map_put(t, k, v);
+        }
+        return t;
+    }
+    return 0;
+}
+
+int64_t tash_term_deserialize(void *bytes) {
+    if (bytes == NULL) return 0;
+    const unsigned char *data = (const unsigned char *)str_data(bytes);
+    int64_t len = str_len(bytes);
+    if (len <= 0) return 0;
+    TermReader r;
+    r.p = data;
+    r.end = data + len;
+    int64_t handle = term_decode_node(&r, 0);
+    if (r.p != r.end) return 0;
+    return handle;
+}
+
 /* ================================================================== */
 /* SQLite                                                             */
 /* ================================================================== */
@@ -6070,4 +6269,389 @@ int tash_spec_finish(void) {
     printf("\n");
     fflush(stdout);
     return (g_spec_failure_count + g_spec_error_count) > 0 ? 1 : 0;
+}
+
+
+/* ================================================================== */
+/* Distributed nodes (TCP string/term remote send)                    */
+/* ================================================================== */
+
+#define NODE_MAX_FRAME (64 * 1024 * 1024)
+
+typedef struct TashNodeLink {
+    char *name;
+    char *host;
+    int64_t port;
+    int fd;
+    struct TashNodeLink *next;
+} TashNodeLink;
+
+static pthread_mutex_t g_tash_node_lock = PTHREAD_MUTEX_INITIALIZER;
+static TashNodeLink *g_tash_node_links = NULL;
+static char *g_tash_node_local_name = NULL;
+static int g_tash_node_listen_fd = -1;
+
+static int node_read_exact(int fd, void *buf, size_t len) {
+    unsigned char *p = (unsigned char *)buf;
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = recv(fd, p + got, len - got, 0);
+        if (n > 0) {
+            got += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int node_write_exact(int fd, const void *buf, size_t len) {
+    const unsigned char *p = (const unsigned char *)buf;
+    size_t sent = 0;
+    while (sent < len) {
+#ifdef MSG_NOSIGNAL
+        ssize_t n = send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+#else
+        ssize_t n = send(fd, p + sent, len - sent, 0);
+#endif
+        if (n > 0) {
+            sent += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return 0;
+    }
+    return 1;
+}
+
+static int node_write_frame(int fd, int kind, const char *target, size_t tlen,
+                            const char *payload, size_t plen) {
+    if (tlen > 65535 || plen > NODE_MAX_FRAME) return 0;
+    uint32_t body_len = (uint32_t)(1 + 2 + tlen + plen);
+    unsigned char *frame = (unsigned char *)malloc(4 + (size_t)body_len);
+    if (frame == NULL) return 0;
+    uint32_t be = htonl(body_len);
+    memcpy(frame, &be, 4);
+    frame[4] = (unsigned char)kind;
+    uint16_t tbe = htons((uint16_t)tlen);
+    memcpy(frame + 5, &tbe, 2);
+    if (tlen > 0) memcpy(frame + 7, target, tlen);
+    if (plen > 0) memcpy(frame + 7 + tlen, payload, plen);
+    int ok = node_write_exact(fd, frame, 4 + (size_t)body_len);
+    free(frame);
+    return ok;
+}
+
+static void *node_conn_thread(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    for (;;) {
+        unsigned char lenbuf[4];
+        if (!node_read_exact(fd, lenbuf, 4)) break;
+        uint32_t be = 0;
+        memcpy(&be, lenbuf, 4);
+        uint32_t body_len = ntohl(be);
+        if (body_len < 3 || body_len > NODE_MAX_FRAME) break;
+        unsigned char *body = (unsigned char *)malloc(body_len);
+        if (body == NULL) break;
+        if (!node_read_exact(fd, body, body_len)) {
+            free(body);
+            break;
+        }
+        int kind = body[0];
+        uint16_t tbe = 0;
+        memcpy(&tbe, body + 1, 2);
+        size_t tlen = (size_t)ntohs(tbe);
+        if (3 + tlen > (size_t)body_len) {
+            free(body);
+            break;
+        }
+        const char *target = (const char *)(body + 3);
+        const char *payload = (const char *)(body + 3 + tlen);
+        size_t plen = (size_t)body_len - 3 - tlen;
+        void *target_str = tash_str_new(target, (int64_t)tlen);
+        if (kind == 1) {
+            void *msg = tash_str_new(payload, (int64_t)plen);
+            (void)tash_process_send_named_raw(target_str, msg);
+        } else if (kind == 2) {
+            void *bytes = tash_str_new(payload, (int64_t)plen);
+            int64_t term = tash_term_deserialize(bytes);
+            if (term != 0) (void)tash_process_send_named_term_raw(target_str, term);
+        }
+        free(body);
+    }
+    close(fd);
+    return NULL;
+}
+
+static void *node_accept_thread(void *arg) {
+    int listen_fd = (int)(intptr_t)arg;
+    for (;;) {
+        int fd = accept(listen_fd, NULL, NULL);
+        if (fd < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        pthread_t th;
+        if (GC_pthread_create(&th, NULL, node_conn_thread, (void *)(intptr_t)fd) == 0) {
+            GC_pthread_detach(th);
+        } else {
+            close(fd);
+        }
+    }
+    return NULL;
+}
+
+static int node_listen_socket(const char *host, int64_t port, int64_t *port_out) {
+    if (port < 0 || port > 65535) return -1;
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%" PRId64, port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *ai = NULL;
+    if (getaddrinfo(host[0] ? host : NULL, portbuf, &hints, &ai) != 0) return -1;
+    int fd = -1;
+    for (struct addrinfo *p = ai; p != NULL; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype | SOCK_CLOEXEC, p->ai_protocol);
+        if (fd < 0) continue;
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        if (bind(fd, p->ai_addr, p->ai_addrlen) == 0 && listen(fd, 128) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(ai);
+    if (fd < 0) return -1;
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+    if (getsockname(fd, (struct sockaddr *)&ss, &sl) == 0) {
+        if (ss.ss_family == AF_INET) *port_out = (int64_t)ntohs(((struct sockaddr_in *)&ss)->sin_port);
+        else if (ss.ss_family == AF_INET6) *port_out = (int64_t)ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+    }
+    return fd;
+}
+
+static int node_connect_socket(const char *host, int64_t port) {
+    if (port <= 0 || port > 65535) return -1;
+    char portbuf[16];
+    snprintf(portbuf, sizeof(portbuf), "%" PRId64, port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *ai = NULL;
+    int rc = getaddrinfo(host, portbuf, &hints, &ai);
+    if (rc != 0) return -1;
+    int fd = -1;
+    for (struct addrinfo *p = ai; p != NULL; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype | SOCK_CLOEXEC, p->ai_protocol);
+        if (fd < 0) continue;
+        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(ai);
+    if (fd < 0) return -1;
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    return fd;
+}
+
+typedef struct NodeConnectJob {
+    void *name;
+    void *host;
+    int64_t port;
+} NodeConnectJob;
+
+static int64_t node_connect_block(void *arg) {
+    NodeConnectJob *job = (NodeConnectJob *)arg;
+    const char *name = str_data(job->name);
+    const char *host = str_data(job->host);
+    int fd = node_connect_socket(host, job->port);
+    if (fd < 0) {
+        const char *err = "Std::Node.connect: connection failed";
+        return (int64_t)(intptr_t)res_err_c(err);
+    }
+    pthread_mutex_lock(&g_tash_node_lock);
+    TashNodeLink *link = g_tash_node_links;
+    while (link != NULL) {
+        if (strcmp(link->name, name) == 0) {
+            if (link->fd >= 0) close(link->fd);
+            link->fd = fd;
+            free(link->host);
+            link->host = strdup(host);
+            link->port = job->port;
+            pthread_mutex_unlock(&g_tash_node_lock);
+            return (int64_t)(intptr_t)res_ok_int(fd);
+        }
+        link = link->next;
+    }
+    link = (TashNodeLink *)calloc(1, sizeof(TashNodeLink));
+    if (link == NULL) {
+        close(fd);
+        pthread_mutex_unlock(&g_tash_node_lock);
+        return (int64_t)(intptr_t)res_err_c("Std::Node.connect: out of memory");
+    }
+    link->name = strdup(name);
+    link->host = strdup(host);
+    link->port = job->port;
+    link->fd = fd;
+    link->next = g_tash_node_links;
+    g_tash_node_links = link;
+    pthread_mutex_unlock(&g_tash_node_lock);
+    return (int64_t)(intptr_t)res_ok_int(fd);
+}
+
+void *tash_node_connect(void *name, void *host, int64_t port) {
+    NodeConnectJob job;
+    job.name = name;
+    job.host = host;
+    job.port = port;
+    return (void *)(intptr_t)tash_process_blocking_call(node_connect_block, &job);
+}
+
+void *tash_node_start(void *name, void *host, int64_t port) {
+    const char *n = str_data(name);
+    if (n[0] == '\0') return res_err_c("Std::Node.start: node name is required");
+    pthread_mutex_lock(&g_tash_node_lock);
+    if (g_tash_node_listen_fd >= 0) {
+        pthread_mutex_unlock(&g_tash_node_lock);
+        return res_err_c("Std::Node.start: node already running");
+    }
+    int64_t bound_port = port;
+    int fd = node_listen_socket(str_data(host), port, &bound_port);
+    if (fd < 0) {
+        pthread_mutex_unlock(&g_tash_node_lock);
+        return res_err_c(strerror(errno));
+    }
+    pthread_t th;
+    if (GC_pthread_create(&th, NULL, node_accept_thread, (void *)(intptr_t)fd) != 0) {
+        close(fd);
+        pthread_mutex_unlock(&g_tash_node_lock);
+        return res_err_c("Std::Node.start: cannot start thread");
+    }
+    GC_pthread_detach(th);
+    free(g_tash_node_local_name);
+    g_tash_node_local_name = strdup(n);
+    g_tash_node_listen_fd = fd;
+    pthread_mutex_unlock(&g_tash_node_lock);
+    return res_ok_int(bound_port);
+}
+
+void *tash_node_local_name(void) {
+    pthread_mutex_lock(&g_tash_node_lock);
+    const char *name = g_tash_node_local_name != NULL ? g_tash_node_local_name : "";
+    void *out = tash_str_new(name, (int64_t)strlen(name));
+    pthread_mutex_unlock(&g_tash_node_lock);
+    return out;
+}
+
+int8_t tash_node_stop(void) {
+    pthread_mutex_lock(&g_tash_node_lock);
+    int ok = 0;
+    if (g_tash_node_listen_fd >= 0) {
+        shutdown(g_tash_node_listen_fd, SHUT_RDWR);
+        close(g_tash_node_listen_fd);
+        g_tash_node_listen_fd = -1;
+        ok = 1;
+    }
+    free(g_tash_node_local_name);
+    g_tash_node_local_name = NULL;
+    TashNodeLink *link = g_tash_node_links;
+    while (link != NULL) {
+        if (link->fd >= 0) close(link->fd);
+        link->fd = -1;
+        link = link->next;
+    }
+    pthread_mutex_unlock(&g_tash_node_lock);
+    return ok ? 1 : 0;
+}
+
+int8_t tash_node_disconnect(void *name) {
+    const char *n = str_data(name);
+    pthread_mutex_lock(&g_tash_node_lock);
+    TashNodeLink *link = g_tash_node_links;
+    int ok = 0;
+    while (link != NULL) {
+        if (strcmp(link->name, n) == 0) {
+            if (link->fd >= 0) {
+                close(link->fd);
+                link->fd = -1;
+                ok = 1;
+            }
+            break;
+        }
+        link = link->next;
+    }
+    pthread_mutex_unlock(&g_tash_node_lock);
+    return ok ? 1 : 0;
+}
+
+typedef struct NodeSendJob {
+    void *name;
+    void *process;
+    void *payload_owner;
+    int kind;
+    const char *payload;
+    size_t plen;
+    int8_t ok;
+} NodeSendJob;
+
+static int8_t node_send_impl(NodeSendJob *job) {
+    const char *name = str_data(job->name);
+    const char *proc = str_data(job->process);
+    size_t plen = (size_t)str_len(job->process);
+    pthread_mutex_lock(&g_tash_node_lock);
+    TashNodeLink *link = g_tash_node_links;
+    while (link != NULL) {
+        if (strcmp(link->name, name) == 0) break;
+        link = link->next;
+    }
+    if (link == NULL || link->fd < 0) {
+        pthread_mutex_unlock(&g_tash_node_lock);
+        return 0;
+    }
+    int ok = node_write_frame(link->fd, job->kind, proc, plen, job->payload, job->plen);
+    if (!ok) {
+        close(link->fd);
+        link->fd = -1;
+    }
+    pthread_mutex_unlock(&g_tash_node_lock);
+    return ok ? 1 : 0;
+}
+
+static int64_t node_send_block(void *arg) {
+    NodeSendJob *job = (NodeSendJob *)arg;
+    return node_send_impl(job) ? 1 : 0;
+}
+
+int8_t tash_node_send(void *name, void *process, void *message) {
+    NodeSendJob job;
+    job.name = name;
+    job.process = process;
+    job.payload_owner = message;
+    job.kind = 1;
+    job.payload = str_data(message);
+    job.plen = (size_t)str_len(message);
+    job.ok = 0;
+    return (int8_t)tash_process_blocking_call(node_send_block, &job);
+}
+
+int8_t tash_node_send_term(void *name, void *process, int64_t term) {
+    if (term == 0) return 0;
+    void *payload = tash_term_serialize(term);
+    int64_t plen = str_len(payload);
+    if (plen <= 0) return 0;
+    NodeSendJob job;
+    job.name = name;
+    job.process = process;
+    job.payload_owner = payload;
+    job.kind = 2;
+    job.payload = str_data(payload);
+    job.plen = (size_t)plen;
+    job.ok = 0;
+    return (int8_t)tash_process_blocking_call(node_send_block, &job);
 }

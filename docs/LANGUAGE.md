@@ -293,7 +293,7 @@ directory. It is organized by nested module domain:
   compatibility wrappers via `std/math.tash`, etc.)
 - `std/data/` — `Std::Json`, `Std::Sqlite`, `Std::Redis`
 - `std/system/` — `Std::App`, `Std::Auth`, `Std::Buf`, `Std::Cache`, `Std::Crypto`,
-  `Std::Env`, `Std::Ets`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Process`, `Std::Session`,
+  `Std::Env`, `Std::Ets`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Node`, `Std::Process`, `Std::Session`,
   `Std::Supervisor`, `Std::Time`, `Std::Url`
 - `std/http/` — `Std::Http::Headers`, `Std::Http::Cookie`, `Std::Http::CookieOptions`,
   `Std::Http::CookieJar`, `Std::Http::Status`, `Std::Http::Mime`,
@@ -331,6 +331,7 @@ Available modules:
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
 | `Std::Process` | `spawn`, `spawn_named`, `spawn_link`, `spawn_dirty`, `current`, `send`, `send_named`, `send_term`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?`, `failed?`, `monitor`, `demonitor`, `monitor_ref`, `demonitor_ref`, `info`, `link`, `unlink`, `trap_exit`, `exit`, `exit_current` |
 | `Std::Supervisor` | `start_link`/`start`/`start_link_children`/`start_children`/`start_link_specs`/`start_specs`, `Child.new(factory, restart, shutdown_ms)`, `stop(pid)` |
+| `Std::Node` | `start(name, host, port) -> Result(Int,String)`, `connect(name, host, port) -> Result(Int,String)`, `send(node, process, message)`, `send_term(node, process, term)`, `disconnect(node)`, `local_name`, `stop` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`, `raw_headers`, `headers`, `header`, `header_values`, `has_header?`, `cookie`, `cookie_jar`) and `response` (`status`, `content_type`, `body`, `headers`, `print`, `header`, `set_header`, `add_header`, `remove_header`, `headers_obj`); `Headers` (`parse`, `get`, `all`, `has?`, `set`, `add`, `remove`, `clear`, `length`, `to_s`), `Cookie` (`parse`, `build`, `expire`, `encode_value`, `decode_value`), `CookieOptions` (`render`), `CookieJar` (`get`, `set`, `delete`, `has?`, `names`), `Status` classes/reasons, `Mime.for_path` |
 | `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; automatic `_method` overrides via `MethodOverride`; `Context` params/query/form/cookies/attributes + `path_under?`/`mutating?` + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
@@ -556,6 +557,13 @@ end
   `start_child(sup, name, factory, restart = "permanent", shutdown = 5000)`,
   `terminate_child(sup, name)`, `stop_dynamic(sup)`. Factories are registered by name
   and restarted one-for-one using structured monitor `DOWN` events.
+- `Std::Node` starts a TCP node listener (`start` returns the bound port; port `0` picks
+  a free port), connects to remote nodes by name (`connect`), and sends copied string
+  or serialized `Std::Term::Base` messages to a registered process name on a remote
+  node (`send`, `send_term`). Messages are length-prefixed over TCP and decoded into
+  local mailboxes; `disconnect` closes a remote link and `stop` closes the listener and
+  all links. Node listeners and outgoing sends run on dedicated threads/blocking
+  workers, not scheduler workers.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
   `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`

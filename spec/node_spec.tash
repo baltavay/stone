@@ -1,0 +1,78 @@
+require "std/node"
+require "std/process"
+require "./support/spec_helper"
+
+describe "nodes" do
+  after_each do
+    Std::Node.stop
+  end
+
+  it "starts a node and sends remote string messages to a registered process" do
+    main = Std::Process.current
+    started = Std::Node.start("node_spec_a", "127.0.0.1", 0)
+    expect(started.ok?).to be_true
+    expect(Std::Node.local_name).to eq("node_spec_a")
+    port = started.value
+    running = true
+    worker = Std::Process.spawn_named("node_spec_echo") do
+      while running
+        msg = Std::Process.receive
+        Std::Process.send(main, "echo:" + msg)
+      end
+    end
+    expect(worker > 1).to be_true
+    conn = Std::Node.connect("loop", "127.0.0.1", port)
+    expect(conn.ok?).to be_true
+    expect(Std::Node.send("loop", "node_spec_echo", "hello")).to be_true
+    got = Std::Process.receive_timeout(2000)
+    expect(got.some?).to be_true
+    expect(got.value).to eq("echo:hello")
+    expect(Std::Node.disconnect("loop")).to be_true
+    expect(Std::Node.stop).to be_true
+    Std::Process.exit(worker, "kill")
+  end
+
+  it "round-trips structured terms between nodes" do
+    main = Std::Process.current
+    started = Std::Node.start("node_spec_b", "127.0.0.1", 0)
+    expect(started.ok?).to be_true
+    port = started.value
+    running = true
+    worker = Std::Process.spawn_named("node_spec_term_echo") do
+      while running
+        term = Std::Process.receive_term
+        out = ""
+        case term
+        when Std::Term::Tuple
+          label = term.get(0)
+          item = term.get(1)
+          lv = ""
+          iv = ""
+          case label
+          when Std::Term::Atom
+            lv = label.value
+          end
+          case item
+          when Std::Term::Integer
+            iv = "#{item.value}"
+          end
+          out = lv + ":" + iv
+        end
+        Std::Process.send(main, "term:" + out)
+      end
+    end
+    expect(worker > 1).to be_true
+    conn = Std::Node.connect("loop", "127.0.0.1", port)
+    expect(conn.ok?).to be_true
+    tuple = Std::Term::Tuple.new
+    tuple.add(Std::Term::Atom.new("answer"))
+    tuple.add(Std::Term::Integer.new(42))
+    expect(Std::Node.send_term("loop", "node_spec_term_echo", tuple)).to be_true
+    got = Std::Process.receive_timeout(2000)
+    expect(got.some?).to be_true
+    expect(got.value).to eq("term:answer:42")
+    expect(Std::Node.disconnect("loop")).to be_true
+    expect(Std::Node.stop).to be_true
+    Std::Process.exit(worker, "kill")
+  end
+end

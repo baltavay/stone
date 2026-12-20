@@ -14,6 +14,7 @@ require "./term"
 require "./ets"
 require "./process"
 require "./supervisor"
+require "./node"
 
 # HTTP server and web framework
 require "./http"
