@@ -549,7 +549,11 @@ end
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
   `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
-  sizes the lazy dirty scheduler pool (default 4).
+  sizes the lazy dirty scheduler pool (default 4); `TASH_BLOCKING_WORKERS` sizes the
+  lazy C-work offload pool (default 4). Blocking filesystem calls (`Std::Fs.read`,
+  `write`, `copy`, `list`, `run`, `capture`, `remove`) and SQLite calls (`open`,
+  `exec`, `query`) called from lightweight processes run on blocking workers while
+  the calling process parks, so normal scheduler workers stay responsive.
 
 HTTP request handlers and stream/WebSocket callbacks run in isolated lightweight processes:
 a Tash-level `panic` or uncaught exception returns 500 or closes that connection without
@@ -559,8 +563,9 @@ exits or panics. Implementation limits: structured `Std::Term` values cover atom
 strings, binaries, integers, floats, pids, tuples, lists, and maps, but not functions or
 references; Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
-per-process heaps and automatic classification of blocking C calls onto the dirty pool are
-not yet implemented (blocking work can opt in via `spawn_dirty`)
+per-process heaps and broader automatic classification of arbitrary C calls are
+not yet implemented (known blocking filesystem/SQLite calls are offloaded
+automatically; arbitrary blocking work can opt in via `spawn_dirty`)
 (links, trap_exit, monitors, process dictionaries, timers, and nested multi-child
 supervisors with per-child restart/shutdown policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would

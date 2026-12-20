@@ -68,7 +68,8 @@ typedef enum TashWaitKind {
     WAIT_RECEIVE,
     WAIT_RECEIVE_TIMEOUT,
     WAIT_SLEEP,
-    WAIT_IO
+    WAIT_IO,
+    WAIT_BLOCK
 } TashWaitKind;
 
 typedef struct TashIoWaiter {
@@ -114,6 +115,7 @@ typedef struct TashProcess {
     int keep_for_waiter;
     int dirty;
     int io_result;
+    int block_done;
     void (*cleanup_fn)(void *);
     void *cleanup_arg;
     void *start_proc;
@@ -158,6 +160,15 @@ typedef struct TashFunEntry {
     struct TashFunEntry *next;
 } TashFunEntry;
 
+typedef struct TashBlockJob {
+    int64_t (*fn)(void *);
+    void *arg;
+    int64_t ret;
+    int done;
+    struct TashProcess *waiter;
+    struct TashBlockJob *next;
+} TashBlockJob;
+
 static pthread_mutex_t g_conc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
 
@@ -175,6 +186,10 @@ static TashMonitor *g_monitors = NULL;
 static int64_t g_next_monitor_ref = 1;
 static TashLink *g_links = NULL;
 static TashFunEntry *g_fun_registry = NULL;
+static TashBlockJob *g_block_head = NULL;
+static TashBlockJob *g_block_tail = NULL;
+static int g_block_started = 0;
+static int g_block_workers = 0;
 static TashTimer *g_timers = NULL;
 static int64_t g_next_timer_id = 1;
 static int g_process_count = 0;
@@ -192,6 +207,8 @@ static _Thread_local TashScheduler *tls_scheduler = NULL;
 static void *worker_loop(void *arg);
 static void *timer_loop(void *arg);
 static void *io_poller_loop(void *arg);
+static void *block_worker_loop(void *arg);
+static void check_pending_fail(TashProcess *p);
 static void ensure_io_poller_locked(void);
 static int enqueue_message_locked(TashProcess *target, void *message);
 static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t reason_len,
@@ -582,6 +599,11 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
         reason = "error";
         reason_len = 5;
     }
+    if (!current_thread && p->wait_kind == WAIT_BLOCK && !p->block_done) {
+        set_pending_fail_locked(p, reason, reason_len);
+        pthread_cond_broadcast(&g_conc_cond);
+        return;
+    }
     if (!current_thread && (p->state == PST_RUNNING || p->state == PST_PARKING ||
                             p->state == PST_YIELDING)) {
         set_pending_fail_locked(p, reason, reason_len);
@@ -813,6 +835,13 @@ static void handle_process_after_switch_locked(TashProcess *p) {
             } else {
                 p->state = PST_WAITING;
             }
+        } else if (p->wait_kind == WAIT_BLOCK) {
+            if (p->wake_pending) {
+                p->state = PST_RUNNABLE;
+                enqueue_run_locked(p);
+            } else {
+                p->state = PST_WAITING;
+            }
         } else if (p->wait_kind == WAIT_SLEEP) {
             if (p->wake_pending || (p->has_deadline && now_ms() >= p->deadline_ms)) {
                 p->state = PST_RUNNABLE;
@@ -833,6 +862,102 @@ static void handle_process_after_switch_locked(TashProcess *p) {
         p->state = PST_RUNNABLE;
         enqueue_run_locked(p);
     }
+}
+
+static void ensure_block_workers_locked(void) {
+    if (g_block_started) return;
+    g_block_started = 1;
+    long n = 4;
+    const char *env = getenv("TASH_BLOCKING_WORKERS");
+    if (env != NULL && atoi(env) > 0) n = atoi(env);
+    if (n > 32) n = 32;
+    for (long i = 0; i < n; i++) {
+        pthread_t th;
+        if (GC_pthread_create(&th, NULL, block_worker_loop, NULL) == 0) {
+            GC_pthread_detach(th);
+            g_block_workers++;
+        }
+    }
+}
+
+static void *block_worker_loop(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_conc_lock);
+        while (g_block_head == NULL) {
+            pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+        }
+        TashBlockJob *job = g_block_head;
+        g_block_head = job->next;
+        if (g_block_head == NULL) g_block_tail = NULL;
+        pthread_mutex_unlock(&g_conc_lock);
+
+        int64_t ret = job->fn(job->arg);
+
+        pthread_mutex_lock(&g_conc_lock);
+        job->ret = ret;
+        job->done = 1;
+        TashProcess *p = job->waiter;
+        if (p != NULL && p->active && p->state != PST_DEAD && p->wait_kind == WAIT_BLOCK) {
+            p->block_done = 1;
+            p->io_result = 1;
+            p->wake_pending = 1;
+            if (p->state == PST_WAITING) {
+                p->state = PST_RUNNABLE;
+                enqueue_run_locked(p);
+            }
+        }
+        pthread_cond_broadcast(&g_conc_cond);
+        pthread_mutex_unlock(&g_conc_lock);
+    }
+    return NULL;
+}
+
+int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg) {
+    if (fn == NULL) return 0;
+    TashProcess *p = tls_process;
+    if (p == NULL || p->is_main || tls_scheduler == NULL || p->dirty) {
+        return fn(arg);
+    }
+    ensure_conc_init();
+    p = tls_process;
+    if (p == NULL || p->is_main || tls_scheduler == NULL || p->dirty) return fn(arg);
+
+    TashBlockJob job;
+    memset(&job, 0, sizeof(job));
+    job.fn = fn;
+    job.arg = arg;
+    job.waiter = p;
+
+    pthread_mutex_lock(&g_conc_lock);
+    ensure_block_workers_locked();
+    if (g_block_workers <= 0) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return fn(arg);
+    }
+    job.next = NULL;
+    if (g_block_tail != NULL) {
+        g_block_tail->next = &job;
+    } else {
+        g_block_head = &job;
+    }
+    g_block_tail = &job;
+    p->block_done = 0;
+    p->io_result = 0;
+    p->wake_pending = 0;
+    p->wait_kind = WAIT_BLOCK;
+    p->has_deadline = 0;
+    p->state = PST_PARKING;
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+
+    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    check_pending_fail(p);
+    p->wait_kind = WAIT_NONE;
+    p->block_done = 0;
+    p->io_result = 0;
+    p->wake_pending = 0;
+    return job.ret;
 }
 
 static void *worker_loop(void *arg) {

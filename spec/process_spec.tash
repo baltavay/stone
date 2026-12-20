@@ -1,6 +1,7 @@
 require "std/process"
 require "std/supervisor"
 require "std/term"
+require "std/fs"
 require "./support/spec_helper"
 
 module ProcessSpecSupport
@@ -59,6 +60,25 @@ describe "processes" do
     expect(Std::Process.receive_timeout(1000).value).to eq("dirty-named")
     expect(Std::Process.exit(dirty, "kill")).to be_true
     Std::Process.sleep(20)
+  end
+
+  it "offloads blocking filesystem operations from scheduler workers" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    Std::Process.spawn do
+      out = Std::Fs.capture("sleep 0.25")
+      Std::Process.send(main, "blocked:" + out)
+    end
+    Std::Process.spawn do
+      Std::Process.sleep(20)
+      Std::Process.send(main, "tick")
+    end
+    first = Std::Process.receive_timeout(2000)
+    expect(first.some?).to be_true
+    expect(first.value).to eq("tick")
+    second = Std::Process.receive_timeout(2000)
+    expect(second.some?).to be_true
+    expect(second.value.starts_with("blocked:")).to be_true
   end
 
   it "supports named processes and try_receive" do

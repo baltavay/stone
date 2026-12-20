@@ -160,6 +160,7 @@ int64_t tash_process_info_raw(int64_t pid);
 int8_t tash_process_register_factory_raw(void *name, void *proc);
 int8_t tash_process_unregister_factory_raw(void *name);
 int64_t tash_process_spawn_factory_raw(void *name);
+int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg);
 void *tash_process_put_raw(void *key, void *value);
 void *tash_process_get_raw(void *key);
 void *tash_process_erase_raw(void *key);

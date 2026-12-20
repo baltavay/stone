@@ -426,7 +426,7 @@ void tash_session_destroy(void *token) {
     pthread_mutex_unlock(&g_session_lock);
 }
 
-void *tash_fs_write(void *path, void *data) {
+static void *tash_fs_write_impl(void *path, void *data) {
     const char *p = str_data(path);
     FILE *f = fopen(p, "wb");
     if (f == NULL) return res_err_c(strerror(errno));
@@ -440,7 +440,7 @@ void *tash_fs_write(void *path, void *data) {
     return res_ok_int(n);
 }
 
-void *tash_fs_read(void *path) {
+static void *tash_fs_read_impl(void *path) {
     if (path == NULL) return tash_str_new("", 0);
     FILE *f = fopen(str_data(path), "rb");
     if (f == NULL) return tash_str_new("", 0);
@@ -457,20 +457,20 @@ void *tash_fs_read(void *path) {
     return out;
 }
 
-void *tash_fs_remove(void *path) {
+static void *tash_fs_remove_impl(void *path) {
     const char *p = str_data(path);
     if (unlink(p) == 0) return res_ok_int(1);
     if (errno == ENOENT) return res_ok_int(0);
     return res_err_c(strerror(errno));
 }
 
-int8_t tash_fs_run(void *cmd) {
+static int8_t tash_fs_run_impl(void *cmd) {
     if (cmd == NULL) return 0;
     int rc = system(str_data(cmd));
     return rc == 0 ? 1 : 0;
 }
 
-void *tash_fs_capture(void *cmd) {
+static void *tash_fs_capture_impl(void *cmd) {
     if (cmd == NULL) return tash_str_new("", 0);
     FILE *f = popen(str_data(cmd), "r");
     if (f == NULL) return tash_str_new("", 0);
@@ -503,7 +503,7 @@ int8_t tash_fs_exists(void *path) {
     return stat(str_data(path), &st) == 0 ? 1 : 0;
 }
 
-int8_t tash_fs_copy(void *src, void *dst) {
+static int8_t tash_fs_copy_impl(void *src, void *dst) {
     if (src == NULL || dst == NULL) return 0;
     FILE *in = fopen(str_data(src), "rb");
     if (in == NULL) return 0;
@@ -530,7 +530,7 @@ int8_t tash_fs_copy(void *src, void *dst) {
     return ok ? 1 : 0;
 }
 
-void *tash_fs_list(void *path) {
+static void *tash_fs_list_impl(void *path) {
     if (path == NULL) return tash_str_new("", 0);
     DIR *dir = opendir(str_data(path));
     if (dir == NULL) return tash_str_new("", 0);
@@ -571,6 +571,93 @@ void *tash_fs_list(void *path) {
     void *res = tash_str_new(out, (int64_t)off);
     free(out);
     return res;
+}
+
+typedef struct { void *path; void *data; } TashFsWriteArgs;
+typedef struct { void *src; void *dst; } TashFsCopyArgs;
+
+static int64_t fs_write_block(void *raw) {
+    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)tash_fs_write_impl(a->path, a->data);
+}
+
+void *tash_fs_write(void *path, void *data) {
+    TashFsWriteArgs a;
+    a.path = path;
+    a.data = data;
+    return (void *)(intptr_t)tash_process_blocking_call(fs_write_block, &a);
+}
+
+static int64_t fs_read_block(void *raw) {
+    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)tash_fs_read_impl(a->path);
+}
+
+void *tash_fs_read(void *path) {
+    TashFsWriteArgs a;
+    a.path = path;
+    a.data = NULL;
+    return (void *)(intptr_t)tash_process_blocking_call(fs_read_block, &a);
+}
+
+static int64_t fs_remove_block(void *raw) {
+    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)tash_fs_remove_impl(a->path);
+}
+
+void *tash_fs_remove(void *path) {
+    TashFsWriteArgs a;
+    a.path = path;
+    a.data = NULL;
+    return (void *)(intptr_t)tash_process_blocking_call(fs_remove_block, &a);
+}
+
+static int64_t fs_run_block(void *raw) {
+    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
+    return (int64_t)tash_fs_run_impl(a->path);
+}
+
+int8_t tash_fs_run(void *cmd) {
+    TashFsWriteArgs a;
+    a.path = cmd;
+    a.data = NULL;
+    return (int8_t)tash_process_blocking_call(fs_run_block, &a);
+}
+
+static int64_t fs_capture_block(void *raw) {
+    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)tash_fs_capture_impl(a->path);
+}
+
+void *tash_fs_capture(void *cmd) {
+    TashFsWriteArgs a;
+    a.path = cmd;
+    a.data = NULL;
+    return (void *)(intptr_t)tash_process_blocking_call(fs_capture_block, &a);
+}
+
+static int64_t fs_copy_block(void *raw) {
+    TashFsCopyArgs *a = (TashFsCopyArgs *)raw;
+    return (int64_t)tash_fs_copy_impl(a->src, a->dst);
+}
+
+int8_t tash_fs_copy(void *src, void *dst) {
+    TashFsCopyArgs a;
+    a.src = src;
+    a.dst = dst;
+    return (int8_t)tash_process_blocking_call(fs_copy_block, &a);
+}
+
+static int64_t fs_list_block(void *raw) {
+    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)tash_fs_list_impl(a->path);
+}
+
+void *tash_fs_list(void *path) {
+    TashFsWriteArgs a;
+    a.path = path;
+    a.data = NULL;
+    return (void *)(intptr_t)tash_process_blocking_call(fs_list_block, &a);
 }
 
 int64_t tash_fs_size(void *path) {
@@ -2512,7 +2599,7 @@ typedef struct SqliteResult {
     unsigned char *nulls;
 } SqliteResult;
 
-void *tash_sqlite_open(void *path) {
+static void *tash_sqlite_open_impl(void *path) {
     sqlite3 *db = NULL;
     const char *p = str_data(path);
     int rc = sqlite3_open_v2(p, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
@@ -2533,7 +2620,7 @@ void tash_sqlite_close(int64_t db) {
     if (db != 0) sqlite3_close((sqlite3 *)(intptr_t)db);
 }
 
-void *tash_sqlite_exec(int64_t db, void *sql) {
+static void *tash_sqlite_exec_impl(int64_t db, void *sql) {
     if (db == 0) return res_err_c("Std::Sqlite.exec: invalid database handle");
     char *errmsg = NULL;
     int rc = sqlite3_exec((sqlite3 *)(intptr_t)db, str_data(sql), NULL, NULL, &errmsg);
@@ -2547,7 +2634,7 @@ void *tash_sqlite_exec(int64_t db, void *sql) {
     return res_ok_int((int64_t)sqlite3_changes((sqlite3 *)(intptr_t)db));
 }
 
-void *tash_sqlite_query(int64_t db, void *sql) {
+static void *tash_sqlite_query_impl(int64_t db, void *sql) {
     if (db == 0) return res_err_c("Std::Sqlite.query: invalid database handle");
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2((sqlite3 *)(intptr_t)db, str_data(sql), -1, &stmt, NULL);
@@ -2598,6 +2685,44 @@ void *tash_sqlite_query(int64_t db, void *sql) {
     }
     sqlite3_finalize(stmt);
     return res_ok_int((int64_t)(intptr_t)res);
+}
+
+typedef struct { void *path; } TashSqliteOpenArgs;
+typedef struct { int64_t db; void *sql; } TashSqliteExecArgs;
+
+static int64_t sqlite_open_block(void *raw) {
+    TashSqliteOpenArgs *a = (TashSqliteOpenArgs *)raw;
+    return (int64_t)(intptr_t)tash_sqlite_open_impl(a->path);
+}
+
+void *tash_sqlite_open(void *path) {
+    TashSqliteOpenArgs a;
+    a.path = path;
+    return (void *)(intptr_t)tash_process_blocking_call(sqlite_open_block, &a);
+}
+
+static int64_t sqlite_exec_block(void *raw) {
+    TashSqliteExecArgs *a = (TashSqliteExecArgs *)raw;
+    return (int64_t)(intptr_t)tash_sqlite_exec_impl(a->db, a->sql);
+}
+
+void *tash_sqlite_exec(int64_t db, void *sql) {
+    TashSqliteExecArgs a;
+    a.db = db;
+    a.sql = sql;
+    return (void *)(intptr_t)tash_process_blocking_call(sqlite_exec_block, &a);
+}
+
+static int64_t sqlite_query_block(void *raw) {
+    TashSqliteExecArgs *a = (TashSqliteExecArgs *)raw;
+    return (int64_t)(intptr_t)tash_sqlite_query_impl(a->db, a->sql);
+}
+
+void *tash_sqlite_query(int64_t db, void *sql) {
+    TashSqliteExecArgs a;
+    a.db = db;
+    a.sql = sql;
+    return (void *)(intptr_t)tash_process_blocking_call(sqlite_query_block, &a);
 }
 
 static SqliteResult *sqlite_result(int64_t h) {
