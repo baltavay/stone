@@ -34,6 +34,7 @@
 #include <sys/random.h>
 #include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
 /* ================================================================== */
 /* Common helpers                                                     */
@@ -1112,7 +1113,8 @@ void *tash_web_application(void) {
 
 /* In-process full-page cache for anonymous GET pages. Entries hold GC string
  * pointers; the static cache array keeps them reachable. */
-#define TASH_CACHE_MAX 256
+#define TASH_CACHE_MAX 4096
+#define TASH_CACHE_MASK (TASH_CACHE_MAX - 1)
 #define TASH_CACHE_TTL 3600
 
 typedef struct {
@@ -1123,21 +1125,46 @@ typedef struct {
 
 static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static TashCacheEntry g_cache[TASH_CACHE_MAX];
-static int g_cache_next = 0;
+static void *const TASH_CACHE_TOMB = (void *)(intptr_t)1;
+
+static uint64_t tash_cache_hash(void *key) {
+    const char *d = tash_str_data(key);
+    int64_t n = tash_str_len(key);
+    uint64_t h = 1469598103934665603ULL;
+    for (int64_t i = 0; i < n; i++) {
+        h ^= (unsigned char)d[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int tash_cache_key_eq(void *a, void *b) {
+    if (a == b) return 1;
+    if (a == NULL || b == NULL) return 0;
+    int64_t la = tash_str_len(a);
+    int64_t lb = tash_str_len(b);
+    if (la != lb) return 0;
+    if (la == 0) return 1;
+    return memcmp(tash_str_data(a), tash_str_data(b), (size_t)la) == 0;
+}
 
 void *tash_cache_get(void *key) {
+    if (key == NULL) return tash_str_empty();
     int64_t now = (int64_t)time(NULL);
     void *found = NULL;
+    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
     for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        TashCacheEntry *e = &g_cache[i];
-        if (e->key == NULL) continue;
+        TashCacheEntry *e = &g_cache[(start + (size_t)i) & TASH_CACHE_MASK];
+        if (e->key == NULL) break;
+        if (e->key == TASH_CACHE_TOMB) continue;
         if (e->expires < now) {
-            e->key = NULL;
+            e->key = TASH_CACHE_TOMB;
             e->value = NULL;
+            e->expires = 0;
             continue;
         }
-        if (e->key == key || tash_str_eq(e->key, key)) {
+        if (tash_cache_key_eq(e->key, key)) {
             found = e->value;
             break;
         }
@@ -1149,40 +1176,78 @@ void *tash_cache_get(void *key) {
 void tash_cache_set(void *key, void *value) {
     if (key == NULL || value == NULL) return;
     int64_t now = (int64_t)time(NULL);
+    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
-    int slot = -1;
+    int insert_slot = -1;
     for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        TashCacheEntry *e = &g_cache[i];
-        if (e->key == NULL || e->expires < now) {
-            if (slot < 0) slot = i;
+        int slot = (int)((start + (size_t)i) & TASH_CACHE_MASK);
+        TashCacheEntry *e = &g_cache[slot];
+        if (e->key == NULL) {
+            if (insert_slot < 0) insert_slot = slot;
+            break;
+        }
+        if (e->key == TASH_CACHE_TOMB) {
+            if (insert_slot < 0) insert_slot = slot;
             continue;
         }
-        if (e->key == key || tash_str_eq(e->key, key)) {
+        if (e->expires < now) {
+            e->key = TASH_CACHE_TOMB;
+            e->value = NULL;
+            e->expires = 0;
+            if (insert_slot < 0) insert_slot = slot;
+            continue;
+        }
+        if (tash_cache_key_eq(e->key, key)) {
             e->value = value;
             e->expires = now + TASH_CACHE_TTL;
             pthread_mutex_unlock(&g_cache_lock);
             return;
         }
     }
-    if (slot < 0) {
-        slot = g_cache_next;
-        g_cache_next = (g_cache_next + 1) % TASH_CACHE_MAX;
+    if (insert_slot >= 0) {
+        g_cache[insert_slot].key = key;
+        g_cache[insert_slot].value = value;
+        g_cache[insert_slot].expires = now + TASH_CACHE_TTL;
     }
-    g_cache[slot].key = key;
-    g_cache[slot].value = value;
-    g_cache[slot].expires = now + TASH_CACHE_TTL;
     pthread_mutex_unlock(&g_cache_lock);
 }
 
 void tash_cache_clear(void) {
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        g_cache[i].key = NULL;
-        g_cache[i].value = NULL;
-        g_cache[i].expires = 0;
-    }
-    g_cache_next = 0;
+    memset(g_cache, 0, sizeof(g_cache));
     pthread_mutex_unlock(&g_cache_lock);
+}
+
+void *tash_gzip_compress(void *data) {
+    if (data == NULL) return tash_str_empty();
+    const char *src = tash_str_data(data);
+    int64_t srclen = tash_str_len(data);
+    if (srclen <= 0) return tash_str_empty();
+    z_stream zs;
+    memset(&zs, 0, sizeof(zs));
+    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+        return tash_str_empty();
+    }
+    uLong bound = deflateBound(&zs, (uLong)srclen);
+    char *out = (char *)malloc((size_t)bound);
+    if (out == NULL) {
+        deflateEnd(&zs);
+        return tash_str_empty();
+    }
+    zs.next_in = (Bytef *)src;
+    zs.avail_in = (uInt)srclen;
+    zs.next_out = (Bytef *)out;
+    zs.avail_out = (uInt)bound;
+    int rc = deflate(&zs, Z_FINISH);
+    uLong outlen = zs.total_out;
+    deflateEnd(&zs);
+    if (rc != Z_STREAM_END) {
+        free(out);
+        return tash_str_empty();
+    }
+    void *res = tash_str_new(out, (int64_t)outlen);
+    free(out);
+    return res;
 }
 
 int64_t tash_env_int(void *name, int64_t fallback) {

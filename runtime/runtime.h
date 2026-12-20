@@ -157,6 +157,7 @@ void *tash_crypto_pbkdf2_hmac_sha1(void *password, void *salt, int64_t iteration
 void *tash_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterations, int64_t key_len);
 void *tash_base64_encode(void *data);
 void *tash_base64_decode(void *data);
+void *tash_gzip_compress(void *data);
 void *tash_env_get(void *name);
 void tash_env_set(void *name, void *value);
 int64_t tash_env_int(void *name, int64_t fallback);

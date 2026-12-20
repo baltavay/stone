@@ -1,0 +1,4 @@
+# Compression intrinsics.
+# API: gzip(data) -> String (gzip-compressed bytes, empty on failure).
+module Std::Compression
+end
