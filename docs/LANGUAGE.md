@@ -442,7 +442,8 @@ server.listen
 Tash processes are BEAM-inspired lightweight processes with isolated stacks and mailboxes,
 scheduled onto a pool of pthread scheduler workers. The runtime exposes a preemptive
 reduction counter (`tash_process_tick` at function entries and loop backedges), a timer
-thread for `sleep`/receive timeouts, and copied string messages. API design compares with
+thread for `sleep`/receive timeouts, copied string messages, and copied structured terms
+(`Std::Term`). API design compares with
 the common models:
 
 | Model | Spawn | Send | Receive / wait |
@@ -485,6 +486,14 @@ end
   scans the mailbox for the first matching message; `receive_if_timeout(predicate, ms)`
   does the same with a timeout and leaves non-matching messages in the mailbox.
 - `whereis(name : String) : Option(Int)` resolves a registered process name.
+- `Std::Term` provides BEAM-style structured terms as opaque `Int` handles: `atom`,
+  `string`, `binary`, `int`, `float`, `pid`, `tuple_new`/`tuple_add`/`tuple_get`,
+  `list_new`/`list_add`/`list_get`, `map_new`/`map_put`/`map_get`/`map_key`/`map_value`,
+  `is_*`, `as_*`, and `equal`. `Std::Process.send_term(pid, term)` and
+  `send_named_term(name, term)` deep-copy the term tree into the target mailbox;
+  `receive_term`, `try_receive_term`, `receive_term_timeout`, `receive_term_if`,
+  and `receive_term_if_timeout` receive terms selectively. String and term messages
+  share one ordered mailbox and non-selected message kinds remain queued.
 - `sleep(ms)` parks the process (not the scheduler worker); `yield_now` requeues it;
   `alive?(pid)` reports process state; `failed?(pid)` reports an unhandled panic/exception;
   `current` returns the current pid; `count` returns the number of live processes.
@@ -520,11 +529,12 @@ end
 
 HTTP request handlers and stream/WebSocket callbacks run in isolated lightweight processes:
 a Tash-level `panic` or uncaught exception returns 500 or closes that connection without
-terminating the server. Implementation limits: messages are currently copied `String`s (no tagged term/type
-system yet); Boehm GC and Tash objects are shared rather than per-process isolated, so native
+terminating the server. Implementation limits: structured `Std::Term` values cover atoms,
+strings, binaries, integers, floats, pids, tuples, lists, and maps, but not functions or
+references; Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
 a full OTP supervisor hierarchy (dynamic child specs and shutdown timeouts), per-process
-heaps/copyable terms, and a dirty-scheduler pool for blocking C calls are not yet implemented
+heaps, and a dirty-scheduler pool for blocking C calls are not yet implemented
 (links, trap_exit, monitors, process dictionaries, timers, and multi-child supervisors with
 per-child restart policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would

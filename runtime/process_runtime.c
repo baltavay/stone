@@ -42,7 +42,11 @@
 #define PROCESS_REDUCTIONS_DEFAULT 4000
 #define PROCESS_MAX_DEFAULT 100000
 
+#define MSG_KIND_STRING 0
+#define MSG_KIND_TERM 1
+
 typedef struct TashMessage {
+    int kind;
     void *value;
     struct TashMessage *next;
 } TashMessage;
@@ -231,9 +235,10 @@ static TashProcess *dequeue_run_locked(void) {
     return p;
 }
 
-static void mailbox_append_locked(TashProcess *p, void *value) {
+static void mailbox_append_locked(TashProcess *p, void *value, int kind) {
     TashMessage *m = (TashMessage *)GC_MALLOC(sizeof(TashMessage));
     if (m == NULL) abort();
+    m->kind = kind;
     m->value = value;
     m->next = NULL;
     if (p->mail_tail == NULL) {
@@ -245,12 +250,37 @@ static void mailbox_append_locked(TashProcess *p, void *value) {
     }
 }
 
-static void *mailbox_pop_locked(TashProcess *p) {
-    TashMessage *m = p->mail_head;
-    if (m == NULL) return NULL;
-    p->mail_head = m->next;
-    if (p->mail_head == NULL) p->mail_tail = NULL;
-    return m->value;
+static void mailbox_prepend_list_locked(TashProcess *p, TashMessage *head, TashMessage *tail) {
+    if (head == NULL) return;
+    tail->next = p->mail_head;
+    p->mail_head = head;
+    if (p->mail_tail == NULL) p->mail_tail = tail;
+}
+
+static TashMessage *mailbox_pop_node_locked(TashProcess *p);
+
+static void *mailbox_pop_kind_locked(TashProcess *p, int kind) {
+    TashMessage *skipped_head = NULL;
+    TashMessage *skipped_tail = NULL;
+    for (;;) {
+        TashMessage *m = mailbox_pop_node_locked(p);
+        if (m == NULL) break;
+        if (m->kind == kind) {
+            void *value = m->value;
+            mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
+            return value;
+        }
+        m->next = NULL;
+        if (skipped_tail == NULL) {
+            skipped_head = m;
+            skipped_tail = m;
+        } else {
+            skipped_tail->next = m;
+            skipped_tail = m;
+        }
+    }
+    mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
+    return NULL;
 }
 
 static TashMessage *mailbox_pop_node_locked(TashProcess *p) {
@@ -260,13 +290,6 @@ static TashMessage *mailbox_pop_node_locked(TashProcess *p) {
     if (p->mail_head == NULL) p->mail_tail = NULL;
     m->next = NULL;
     return m;
-}
-
-static void mailbox_prepend_list_locked(TashProcess *p, TashMessage *head, TashMessage *tail) {
-    if (head == NULL) return;
-    tail->next = p->mail_head;
-    p->mail_head = head;
-    if (p->mail_tail == NULL) p->mail_tail = tail;
 }
 
 static void *make_prefixed_message(const char *prefix, const char *reason, int64_t reason_len) {
@@ -282,10 +305,7 @@ static void *make_prefixed_message(const char *prefix, const char *reason, int64
     return message;
 }
 
-static int enqueue_message_locked(TashProcess *target, void *message) {
-    if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
-    void *copy = copy_string_value(message);
-    mailbox_append_locked(target, copy);
+static void mailbox_notify_locked(TashProcess *target) {
     if (target->is_main) {
         pthread_cond_broadcast(&g_conc_cond);
     } else if (target->state == PST_WAITING) {
@@ -298,6 +318,22 @@ static int enqueue_message_locked(TashProcess *target, void *message) {
     } else {
         pthread_cond_broadcast(&g_conc_cond);
     }
+}
+
+static int enqueue_message_locked(TashProcess *target, void *message) {
+    if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
+    void *copy = copy_string_value(message);
+    mailbox_append_locked(target, copy, MSG_KIND_STRING);
+    mailbox_notify_locked(target);
+    return 1;
+}
+
+static int enqueue_term_message_locked(TashProcess *target, int64_t term) {
+    if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
+    void *copy = tash_term_clone((void *)(intptr_t)term);
+    if (copy == NULL) return 0;
+    mailbox_append_locked(target, copy, MSG_KIND_TERM);
+    mailbox_notify_locked(target);
     return 1;
 }
 
@@ -920,6 +956,25 @@ int8_t tash_process_send_named_raw(void *name, void *message) {
     return ok ? 1 : 0;
 }
 
+int8_t tash_process_send_term_raw(int64_t pid, int64_t term) {
+    ensure_conc_init();
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *target = find_process_locked(pid);
+    int ok = enqueue_term_message_locked(target, term);
+    pthread_mutex_unlock(&g_conc_lock);
+    return ok ? 1 : 0;
+}
+
+int8_t tash_process_send_named_term_raw(void *name, int64_t term) {
+    ensure_conc_init();
+    const char *cname = str_data_safe(name);
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *target = find_name_locked(cname);
+    int ok = enqueue_term_message_locked(target, term);
+    pthread_mutex_unlock(&g_conc_lock);
+    return ok ? 1 : 0;
+}
+
 static void check_pending_fail(TashProcess *p) {
     if (p == NULL || !p->pending_fail) return;
     void *reason = p->pending_fail_reason;
@@ -927,12 +982,12 @@ static void check_pending_fail(TashProcess *p) {
     tash_process_fail_current(reason);
 }
 
-static void *main_receive(TashProcess *p, int64_t timeout_ms, int *timed_out) {
+static void *main_receive_kind(TashProcess *p, int kind, int64_t timeout_ms, int *timed_out) {
     int64_t deadline = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
     for (;;) {
         check_pending_fail(p);
         pthread_mutex_lock(&g_conc_lock);
-        void *msg = mailbox_pop_locked(p);
+        void *msg = mailbox_pop_kind_locked(p, kind);
         if (msg != NULL) {
             pthread_mutex_unlock(&g_conc_lock);
             return msg;
@@ -966,6 +1021,10 @@ static void *main_receive(TashProcess *p, int64_t timeout_ms, int *timed_out) {
     return NULL;
 }
 
+static void *main_receive(TashProcess *p, int64_t timeout_ms, int *timed_out) {
+    return main_receive_kind(p, MSG_KIND_STRING, timeout_ms, timed_out);
+}
+
 void *tash_process_receive_raw(void) {
     ensure_conc_init();
     check_pending_fail(tls_process);
@@ -976,7 +1035,7 @@ void *tash_process_receive_raw(void) {
     TashProcess *p = tls_process;
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
-        void *msg = mailbox_pop_locked(p);
+        void *msg = mailbox_pop_kind_locked(p, MSG_KIND_STRING);
         if (msg != NULL) {
             pthread_mutex_unlock(&g_conc_lock);
             return msg;
@@ -997,7 +1056,7 @@ void *tash_process_try_receive_raw(void) {
     TashProcess *p = tls_process;
     void *msg = NULL;
     pthread_mutex_lock(&g_conc_lock);
-    if (p != NULL) msg = mailbox_pop_locked(p);
+    if (p != NULL) msg = mailbox_pop_kind_locked(p, MSG_KIND_STRING);
     pthread_mutex_unlock(&g_conc_lock);
     if (msg != NULL) return tash_result_new(0, (int64_t)(intptr_t)msg);
     return tash_result_new(1, 0);
@@ -1016,7 +1075,81 @@ void *tash_process_receive_timeout_raw(int64_t ms) {
     int64_t deadline = now_ms() + (ms > 0 ? ms : 0);
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
-        void *msg = mailbox_pop_locked(p);
+        void *msg = mailbox_pop_kind_locked(p, MSG_KIND_STRING);
+        if (msg != NULL) {
+            p->has_deadline = 0;
+            pthread_mutex_unlock(&g_conc_lock);
+            return tash_result_new(0, (int64_t)(intptr_t)msg);
+        }
+        if (now_ms() >= deadline) {
+            p->has_deadline = 0;
+            pthread_mutex_unlock(&g_conc_lock);
+            return tash_result_new(1, 0);
+        }
+        p->state = PST_PARKING;
+        p->wake_pending = 0;
+        p->wait_kind = WAIT_RECEIVE_TIMEOUT;
+        p->deadline_ms = deadline;
+        p->has_deadline = 1;
+        pthread_cond_broadcast(&g_conc_cond);
+        pthread_mutex_unlock(&g_conc_lock);
+        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        check_pending_fail(p);
+    }
+}
+
+int64_t tash_process_receive_term_raw(void) {
+    ensure_conc_init();
+    check_pending_fail(tls_process);
+    if (tls_process == NULL || tls_process->is_main) {
+        TashProcess *mp = tls_process != NULL ? tls_process : &g_main_process;
+        void *msg = main_receive_kind(mp, MSG_KIND_TERM, 0, NULL);
+        return (int64_t)(intptr_t)msg;
+    }
+    TashProcess *p = tls_process;
+    for (;;) {
+        pthread_mutex_lock(&g_conc_lock);
+        void *msg = mailbox_pop_kind_locked(p, MSG_KIND_TERM);
+        if (msg != NULL) {
+            pthread_mutex_unlock(&g_conc_lock);
+            return (int64_t)(intptr_t)msg;
+        }
+        p->state = PST_PARKING;
+        p->wake_pending = 0;
+        p->wait_kind = WAIT_RECEIVE;
+        p->has_deadline = 0;
+        pthread_mutex_unlock(&g_conc_lock);
+        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        check_pending_fail(p);
+    }
+}
+
+void *tash_process_try_receive_term_raw(void) {
+    ensure_conc_init();
+    check_pending_fail(tls_process);
+    TashProcess *p = tls_process != NULL ? tls_process : &g_main_process;
+    void *msg = NULL;
+    pthread_mutex_lock(&g_conc_lock);
+    msg = mailbox_pop_kind_locked(p, MSG_KIND_TERM);
+    pthread_mutex_unlock(&g_conc_lock);
+    if (msg != NULL) return tash_result_new(0, (int64_t)(intptr_t)msg);
+    return tash_result_new(1, 0);
+}
+
+void *tash_process_receive_term_timeout_raw(int64_t ms) {
+    ensure_conc_init();
+    check_pending_fail(tls_process);
+    TashProcess *p = tls_process;
+    if (p == NULL || p->is_main) {
+        int timed_out = 0;
+        void *msg = main_receive_kind(p != NULL ? p : &g_main_process, MSG_KIND_TERM, ms, &timed_out);
+        if (msg != NULL) return tash_result_new(0, (int64_t)(intptr_t)msg);
+        return tash_result_new(1, 0);
+    }
+    int64_t deadline = now_ms() + (ms > 0 ? ms : 0);
+    for (;;) {
+        pthread_mutex_lock(&g_conc_lock);
+        void *msg = mailbox_pop_kind_locked(p, MSG_KIND_TERM);
         if (msg != NULL) {
             p->has_deadline = 0;
             pthread_mutex_unlock(&g_conc_lock);
@@ -1497,7 +1630,7 @@ void *tash_process_whereis_raw(void *name) {
     return tash_result_new(1, 0);
 }
 
-void *tash_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
+static void *receive_match_impl(void *predicate, int64_t timeout_ms, int kind, int term_predicate) {
     ensure_conc_init();
     check_pending_fail(tls_process);
     TashProcess *p = tls_process;
@@ -1514,14 +1647,21 @@ void *tash_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
             TashMessage *node = mailbox_pop_node_locked(p);
             pthread_mutex_unlock(&g_conc_lock);
             if (node == NULL) break;
-            int8_t ok = ((int8_t (*)(void *, void *))fn)(node->value, env);
+            int8_t ok = 0;
+            if (node->kind == kind) {
+                if (term_predicate) {
+                    ok = ((int8_t (*)(int64_t, void *))fn)((int64_t)(intptr_t)node->value, env);
+                } else {
+                    ok = ((int8_t (*)(void *, void *))fn)(node->value, env);
+                }
+            }
             if (ok) {
                 pthread_mutex_lock(&g_conc_lock);
                 p->has_deadline = 0;
                 p->wait_kind = WAIT_NONE;
                 mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
                 pthread_mutex_unlock(&g_conc_lock);
-                return tash_result_new(0, (int64_t)(intptr_t)node->value);
+                return node->value;
             }
             node->next = NULL;
             if (skipped_tail == NULL) {
@@ -1544,7 +1684,7 @@ void *tash_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
             p->has_deadline = 0;
             p->wait_kind = WAIT_NONE;
             pthread_mutex_unlock(&g_conc_lock);
-            return tash_result_new(1, 0);
+            return NULL;
         }
         if (p->is_main) {
             p->state = PST_WAITING;
@@ -1585,59 +1725,23 @@ void *tash_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
     }
 }
 
+void *tash_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
+    void *found = receive_match_impl(predicate, timeout_ms, MSG_KIND_STRING, 0);
+    if (found != NULL) return tash_result_new(0, (int64_t)(intptr_t)found);
+    return tash_result_new(1, 0);
+}
+
 void *tash_process_receive_if_raw(void *predicate) {
-    ensure_conc_init();
-    check_pending_fail(tls_process);
-    TashProcess *p = tls_process;
-    if (p == NULL) p = &g_main_process;
-    void *fn = tash_proc_fn(predicate);
-    void *env = tash_proc_env(predicate);
-    for (;;) {
-        TashMessage *skipped_head = NULL;
-        TashMessage *skipped_tail = NULL;
-        for (;;) {
-            pthread_mutex_lock(&g_conc_lock);
-            TashMessage *node = mailbox_pop_node_locked(p);
-            pthread_mutex_unlock(&g_conc_lock);
-            if (node == NULL) break;
-            int8_t ok = ((int8_t (*)(void *, void *))fn)(node->value, env);
-            if (ok) {
-                pthread_mutex_lock(&g_conc_lock);
-                mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
-                pthread_mutex_unlock(&g_conc_lock);
-                return node->value;
-            }
-            node->next = NULL;
-            if (skipped_tail == NULL) {
-                skipped_head = node;
-                skipped_tail = node;
-            } else {
-                skipped_tail->next = node;
-                skipped_tail = node;
-            }
-            check_pending_fail(p);
-        }
-        pthread_mutex_lock(&g_conc_lock);
-        TashMessage *new_head = p->mail_head;
-        mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
-        if (new_head != NULL) {
-            pthread_mutex_unlock(&g_conc_lock);
-            continue;
-        }
-        if (p->is_main) {
-            p->state = PST_WAITING;
-            pthread_cond_wait(&g_conc_cond, &g_conc_lock);
-            p->state = PST_RUNNING;
-            pthread_mutex_unlock(&g_conc_lock);
-            check_pending_fail(p);
-            continue;
-        }
-        p->state = PST_PARKING;
-        p->wake_pending = 0;
-        p->wait_kind = WAIT_RECEIVE;
-        p->has_deadline = 0;
-        pthread_mutex_unlock(&g_conc_lock);
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
-        check_pending_fail(p);
-    }
+    return receive_match_impl(predicate, -1, MSG_KIND_STRING, 0);
+}
+
+int64_t tash_process_receive_term_if_raw(void *predicate) {
+    void *found = receive_match_impl(predicate, -1, MSG_KIND_TERM, 1);
+    return (int64_t)(intptr_t)found;
+}
+
+void *tash_process_receive_term_if_timeout_raw(void *predicate, int64_t timeout_ms) {
+    void *found = receive_match_impl(predicate, timeout_ms, MSG_KIND_TERM, 1);
+    if (found != NULL) return tash_result_new(0, (int64_t)(intptr_t)found);
+    return tash_result_new(1, 0);
 }

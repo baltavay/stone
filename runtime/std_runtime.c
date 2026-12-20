@@ -2191,6 +2191,314 @@ void *tash_json_escape(void *s) {
 }
 
 /* ================================================================== */
+/* BEAM-style terms                                                   */
+/* ================================================================== */
+
+#define TERM_KIND_ATOM 1
+#define TERM_KIND_INT 2
+#define TERM_KIND_FLOAT 3
+#define TERM_KIND_STRING 4
+#define TERM_KIND_BINARY 5
+#define TERM_KIND_PID 6
+#define TERM_KIND_TUPLE 7
+#define TERM_KIND_LIST 8
+#define TERM_KIND_MAP 9
+
+typedef struct TashTerm {
+    int32_t kind;
+    int32_t pad;
+    int64_t i;
+    double f;
+    void *str;
+    void **keys;
+    void **items;
+    int64_t len;
+    int64_t cap;
+} TashTerm;
+
+static TashTerm *term_handle(int64_t h) {
+    if (h == 0) std_panicf("Std::Term: invalid handle");
+    TashTerm *t = (TashTerm *)(intptr_t)h;
+    if (t->kind < TERM_KIND_ATOM || t->kind > TERM_KIND_MAP) std_panicf("Std::Term: invalid handle");
+    return t;
+}
+
+static TashTerm *term_node(int kind) {
+    TashTerm *t = (TashTerm *)GC_MALLOC(sizeof(TashTerm));
+    if (t == NULL) std_panicf("Std::Term: out of memory");
+    memset(t, 0, sizeof(*t));
+    t->kind = kind;
+    return t;
+}
+
+static int64_t term_make_str(int kind, void *value) {
+    TashTerm *t = term_node(kind);
+    const char *data = str_data(value);
+    int64_t len = str_len(value);
+    t->str = tash_str_new(data, len);
+    return (int64_t)(intptr_t)t;
+}
+
+static void term_ensure_cap(TashTerm *t, int64_t need) {
+    if (need <= t->cap) return;
+    int64_t cap = t->cap > 0 ? t->cap : 4;
+    while (cap < need) cap *= 2;
+    t->items = (void **)GC_REALLOC(t->items, sizeof(void *) * (size_t)cap);
+    if (t->items == NULL) std_panicf("Std::Term: out of memory");
+    if (t->kind == TERM_KIND_MAP) {
+        t->keys = (void **)GC_REALLOC(t->keys, sizeof(void *) * (size_t)cap);
+        if (t->keys == NULL) std_panicf("Std::Term: out of memory");
+    }
+    t->cap = cap;
+}
+
+int64_t tash_term_atom(void *value) { return term_make_str(TERM_KIND_ATOM, value); }
+int64_t tash_term_string(void *value) { return term_make_str(TERM_KIND_STRING, value); }
+int64_t tash_term_binary(void *value) { return term_make_str(TERM_KIND_BINARY, value); }
+
+int64_t tash_term_int(int64_t value) {
+    TashTerm *t = term_node(TERM_KIND_INT);
+    t->i = value;
+    return (int64_t)(intptr_t)t;
+}
+
+int64_t tash_term_float(double value) {
+    TashTerm *t = term_node(TERM_KIND_FLOAT);
+    t->f = value;
+    return (int64_t)(intptr_t)t;
+}
+
+int64_t tash_term_pid(int64_t value) {
+    TashTerm *t = term_node(TERM_KIND_PID);
+    t->i = value;
+    return (int64_t)(intptr_t)t;
+}
+
+int64_t tash_term_tuple_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_TUPLE); }
+int64_t tash_term_list_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_LIST); }
+int64_t tash_term_map_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_MAP); }
+
+static int8_t term_seq_add(int64_t handle, int64_t item, int expected_kind, const char *name) {
+    TashTerm *t = term_handle(handle);
+    if (t->kind != expected_kind) std_panicf("Std::Term.%s: wrong term kind", name);
+    if (item == 0) return 0;
+    term_ensure_cap(t, t->len + 1);
+    t->items[t->len++] = (void *)(intptr_t)item;
+    return 1;
+}
+
+int8_t tash_term_tuple_add(int64_t handle, int64_t item) {
+    return term_seq_add(handle, item, TERM_KIND_TUPLE, "tuple_add");
+}
+
+int8_t tash_term_list_add(int64_t handle, int64_t item) {
+    return term_seq_add(handle, item, TERM_KIND_LIST, "list_add");
+}
+
+static int term_equal_node(TashTerm *a, TashTerm *b, int depth) {
+    if (a == b) return 1;
+    if (a == NULL || b == NULL || depth > 128) return 0;
+    if (a->kind != b->kind) return 0;
+    switch (a->kind) {
+        case TERM_KIND_ATOM:
+        case TERM_KIND_STRING:
+        case TERM_KIND_BINARY:
+            return tash_str_eq(a->str, b->str);
+        case TERM_KIND_INT:
+        case TERM_KIND_PID:
+            return a->i == b->i;
+        case TERM_KIND_FLOAT:
+            return a->f == b->f;
+        case TERM_KIND_TUPLE:
+        case TERM_KIND_LIST:
+            if (a->len != b->len) return 0;
+            for (int64_t i = 0; i < a->len; i++) {
+                if (!term_equal_node((TashTerm *)a->items[i], (TashTerm *)b->items[i], depth + 1)) {
+                    return 0;
+                }
+            }
+            return 1;
+        case TERM_KIND_MAP: {
+            if (a->len != b->len) return 0;
+            for (int64_t i = 0; i < a->len; i++) {
+                TashTerm *key = (TashTerm *)a->keys[i];
+                int found = 0;
+                for (int64_t j = 0; j < b->len; j++) {
+                    if (term_equal_node(key, (TashTerm *)b->keys[j], depth + 1)) {
+                        if (!term_equal_node((TashTerm *)a->items[i], (TashTerm *)b->items[j], depth + 1)) {
+                            return 0;
+                        }
+                        found = 1;
+                        break;
+                    }
+                }
+                if (!found) return 0;
+            }
+            return 1;
+        }
+        default:
+            return 0;
+    }
+}
+
+static int term_map_find(TashTerm *map, int64_t key_handle, int64_t *index_out) {
+    if (map == NULL || map->kind != TERM_KIND_MAP) return 0;
+    TashTerm *key = term_handle(key_handle);
+    for (int64_t i = 0; i < map->len; i++) {
+        if (term_equal_node((TashTerm *)map->keys[i], key, 0)) {
+            if (index_out != NULL) *index_out = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int8_t tash_term_map_put(int64_t handle, int64_t key_handle, int64_t value_handle) {
+    TashTerm *t = term_handle(handle);
+    if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_put: wrong term kind");
+    if (key_handle == 0 || value_handle == 0) return 0;
+    int64_t idx = 0;
+    if (term_map_find(t, key_handle, &idx)) {
+        t->items[idx] = (void *)(intptr_t)value_handle;
+        return 1;
+    }
+    term_ensure_cap(t, t->len + 1);
+    t->keys[t->len] = (void *)(intptr_t)key_handle;
+    t->items[t->len] = (void *)(intptr_t)value_handle;
+    t->len++;
+    return 1;
+}
+
+int8_t tash_term_is_atom(int64_t h) { return term_handle(h)->kind == TERM_KIND_ATOM ? 1 : 0; }
+int8_t tash_term_is_int(int64_t h) { return term_handle(h)->kind == TERM_KIND_INT ? 1 : 0; }
+int8_t tash_term_is_float(int64_t h) { return term_handle(h)->kind == TERM_KIND_FLOAT ? 1 : 0; }
+int8_t tash_term_is_string(int64_t h) { return term_handle(h)->kind == TERM_KIND_STRING ? 1 : 0; }
+int8_t tash_term_is_binary(int64_t h) { return term_handle(h)->kind == TERM_KIND_BINARY ? 1 : 0; }
+int8_t tash_term_is_pid(int64_t h) { return term_handle(h)->kind == TERM_KIND_PID ? 1 : 0; }
+int8_t tash_term_is_tuple(int64_t h) { return term_handle(h)->kind == TERM_KIND_TUPLE ? 1 : 0; }
+int8_t tash_term_is_list(int64_t h) { return term_handle(h)->kind == TERM_KIND_LIST ? 1 : 0; }
+int8_t tash_term_is_map(int64_t h) { return term_handle(h)->kind == TERM_KIND_MAP ? 1 : 0; }
+
+static void *term_as_str(int64_t h, int expected, const char *name) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != expected || t->str == NULL) std_panicf("Std::Term.%s: wrong term kind", name);
+    return t->str;
+}
+
+void *tash_term_as_atom(int64_t h) { return term_as_str(h, TERM_KIND_ATOM, "as_atom"); }
+void *tash_term_as_string(int64_t h) { return term_as_str(h, TERM_KIND_STRING, "as_string"); }
+void *tash_term_as_binary(int64_t h) { return term_as_str(h, TERM_KIND_BINARY, "as_binary"); }
+
+int64_t tash_term_as_int(int64_t h) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_INT) std_panicf("Std::Term.as_int: wrong term kind");
+    return t->i;
+}
+
+double tash_term_as_float(int64_t h) {
+    TashTerm *t = term_handle(h);
+    if (t->kind == TERM_KIND_FLOAT) return t->f;
+    if (t->kind == TERM_KIND_INT) return (double)t->i;
+    std_panicf("Std::Term.as_float: wrong term kind");
+    return 0.0;
+}
+
+int64_t tash_term_as_pid(int64_t h) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_PID) std_panicf("Std::Term.as_pid: wrong term kind");
+    return t->i;
+}
+
+int64_t tash_term_tuple_len(int64_t h) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_TUPLE) std_panicf("Std::Term.tuple_len: wrong term kind");
+    return t->len;
+}
+
+int64_t tash_term_tuple_get(int64_t h, int64_t index) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_TUPLE) std_panicf("Std::Term.tuple_get: wrong term kind");
+    if (index < 0 || index >= t->len) std_panicf("Std::Term.tuple_get: index out of bounds");
+    return (int64_t)(intptr_t)t->items[index];
+}
+
+int64_t tash_term_list_len(int64_t h) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_LIST) std_panicf("Std::Term.list_len: wrong term kind");
+    return t->len;
+}
+
+int64_t tash_term_list_get(int64_t h, int64_t index) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_LIST) std_panicf("Std::Term.list_get: wrong term kind");
+    if (index < 0 || index >= t->len) std_panicf("Std::Term.list_get: index out of bounds");
+    return (int64_t)(intptr_t)t->items[index];
+}
+
+int64_t tash_term_map_len(int64_t h) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_len: wrong term kind");
+    return t->len;
+}
+
+int64_t tash_term_map_key(int64_t h, int64_t index) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_key: wrong term kind");
+    if (index < 0 || index >= t->len) std_panicf("Std::Term.map_key: index out of bounds");
+    return (int64_t)(intptr_t)t->keys[index];
+}
+
+int64_t tash_term_map_value(int64_t h, int64_t index) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_value: wrong term kind");
+    if (index < 0 || index >= t->len) std_panicf("Std::Term.map_value: index out of bounds");
+    return (int64_t)(intptr_t)t->items[index];
+}
+
+void *tash_term_map_get(int64_t h, int64_t key) {
+    TashTerm *t = term_handle(h);
+    if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_get: wrong term kind");
+    int64_t idx = 0;
+    if (term_map_find(t, key, &idx)) {
+        return tash_result_new(0, (int64_t)(intptr_t)t->items[idx]);
+    }
+    return tash_result_new(1, 0);
+}
+
+int8_t tash_term_equal(int64_t a, int64_t b) {
+    return term_equal_node(term_handle(a), term_handle(b), 0) ? 1 : 0;
+}
+
+static TashTerm *term_clone_node(TashTerm *src, int depth) {
+    if (src == NULL) return NULL;
+    if (depth > 128) std_panicf("Std::Term: term nesting too deep");
+    TashTerm *out = term_node(src->kind);
+    out->i = src->i;
+    out->f = src->f;
+    if (src->str != NULL) {
+        out->str = tash_str_new(str_data(src->str), str_len(src->str));
+    }
+    if (src->len > 0) {
+        term_ensure_cap(out, src->len);
+        if (src->kind == TERM_KIND_MAP && src->keys != NULL) {
+            for (int64_t i = 0; i < src->len; i++) {
+                out->keys[i] = (void *)term_clone_node((TashTerm *)src->keys[i], depth + 1);
+            }
+        }
+        for (int64_t i = 0; i < src->len; i++) {
+            out->items[i] = (void *)term_clone_node((TashTerm *)src->items[i], depth + 1);
+        }
+        out->len = src->len;
+    }
+    return out;
+}
+
+void *tash_term_clone(void *handle) {
+    TashTerm *src = (TashTerm *)(intptr_t)handle;
+    return (void *)term_clone_node(src, 0);
+}
+
+/* ================================================================== */
 /* SQLite                                                             */
 /* ================================================================== */
 

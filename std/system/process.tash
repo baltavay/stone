@@ -157,4 +157,39 @@ module Std::Process
   def self.count : Int
     Std::Process.count_raw
   end
+
+  # Sends a copied term (opaque Int handle from Std::Term) to `pid`.
+  def self.send_term(pid : Int, term : Int) : Bool
+    Std::Process.send_term_raw(pid, term)
+  end
+
+  # Sends a copied term to a registered process name.
+  def self.send_named_term(name : String, term : Int) : Bool
+    Std::Process.send_named_term_raw(name, term)
+  end
+
+  # Blocks until the current process's mailbox has a term message.
+  def self.receive_term : Int
+    Std::Process.receive_term_raw
+  end
+
+  # Returns a term message without blocking, if one is queued.
+  def self.try_receive_term : Option(Int)
+    Std::Process.try_receive_term_raw
+  end
+
+  # Waits up to `ms` milliseconds for a term message.
+  def self.receive_term_timeout(ms : Int) : Option(Int)
+    Std::Process.receive_term_timeout_raw(ms)
+  end
+
+  # Waits for the first term message matching `predicate`.
+  def self.receive_term_if(predicate : Proc(Int, Bool)) : Int
+    Std::Process.receive_term_if_raw(predicate)
+  end
+
+  # Waits up to `ms` milliseconds for the first term matching `predicate`.
+  def self.receive_term_if_timeout(predicate : Proc(Int, Bool), ms : Int) : Option(Int)
+    Std::Process.receive_term_if_timeout_raw(predicate, ms)
+  end
 end

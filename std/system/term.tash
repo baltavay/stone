@@ -1,0 +1,5 @@
+# BEAM-style immutable-ish terms for process messages.
+# Handles are opaque Int values; constructors/accessors are compiler intrinsics
+# mapped directly to runtime/std_runtime.c functions.
+module Std::Term
+end

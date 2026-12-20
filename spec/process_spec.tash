@@ -1,5 +1,6 @@
 require "std/process"
 require "std/supervisor"
+require "std/term"
 require "./support/spec_helper"
 
 module ProcessSpecSupport
@@ -518,6 +519,58 @@ describe "processes" do
     expect(Std::Process.try_receive.none?).to be_true
     expect(Std::Supervisor.stop(xsup)).to be_true
     Std::Process.sleep(20)
+  end
+
+  it "passes copied structured terms between processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    child = Std::Process.spawn do
+      t = Std::Process.receive_term
+      list = Std::Term.tuple_get(t, 0)
+      map = Std::Term.tuple_get(t, 1)
+      found = Std::Term.map_get(map, Std::Term.atom("k"))
+      value = ""
+      value = Std::Term.as_string(found.value) if found.some?
+      Std::Process.send(main, "len=#{Std::Term.list_len(list)}|val=#{value}|atom=#{Std::Term.is_atom(Std::Term.tuple_get(t, 2))}")
+    end
+    list = Std::Term.list_new
+    Std::Term.list_add(list, Std::Term.int(1))
+    map = Std::Term.map_new
+    Std::Term.map_put(map, Std::Term.atom("k"), Std::Term.string("v"))
+    outer = Std::Term.tuple_new
+    Std::Term.tuple_add(outer, list)
+    Std::Term.tuple_add(outer, map)
+    Std::Term.tuple_add(outer, Std::Term.atom("ok"))
+    expect(Std::Process.send_term(child, outer)).to be_true
+    Std::Term.list_add(list, Std::Term.int(2))
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("len=1|val=v|atom=true")
+    expect(Std::Process.monitor(child)).to be_true
+    down = Std::Process.receive_timeout(1000)
+    expect(down.some?).to be_true
+    expect(down.value.starts_with("DOWN:")).to be_true
+
+    expect(Std::Process.send_term(main, Std::Term.int(9))).to be_true
+    local = Std::Process.try_receive_term
+    expect(local.some?).to be_true
+    expect(Std::Term.as_int(local.value)).to eq(9)
+    expect(Std::Term.equal(Std::Term.int(9), Std::Term.int(9))).to be_true
+    expect(Std::Term.equal(Std::Term.int(9), Std::Term.int(10))).to be_false
+
+    expect(Std::Process.send(main, "string-first")).to be_true
+    expect(Std::Process.send_term(main, Std::Term.int(5))).to be_true
+    expect(Std::Process.try_receive.value).to eq("string-first")
+    got_term = Std::Process.try_receive_term
+    expect(got_term.some?).to be_true
+    expect(Std::Term.as_int(got_term.value)).to eq(5)
+
+    Std::Process.send_term(main, Std::Term.string("skip"))
+    Std::Process.send_term(main, Std::Term.int(7))
+    picked = Std::Process.receive_term_if_timeout(proc do |x| Std::Term.is_int(x) && Std::Term.as_int(x) == 7 end, 500)
+    expect(picked.some?).to be_true
+    expect(Std::Term.as_int(picked.value)).to eq(7)
+    expect(Std::Term.as_string(Std::Process.receive_term_if(proc do |x| Std::Term.is_string(x) end))).to eq("skip")
   end
 
   it "reports live process count" do
