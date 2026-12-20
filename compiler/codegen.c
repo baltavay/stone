@@ -428,7 +428,15 @@ static int split_type_args(const char *inside, char ***out_args) {
                     cap = cap ? cap * 2 : 2;
                     args = xrealloc(args, sizeof(char *) * (size_t)cap);
                 }
-                args[count++] = xstrndup(start, (size_t)(inside + i - start));
+                {
+                    char *part = xstrndup(start, (size_t)(inside + i - start));
+                    char *p = part;
+                    while (*p == ' ' || *p == '\t') p++;
+                    size_t plen = strlen(p);
+                    while (plen > 0 && (p[plen - 1] == ' ' || p[plen - 1] == '\t')) plen--;
+                    args[count++] = xstrndup(p, plen);
+                    free(part);
+                }
             }
             start = inside + i + 1;
         }
@@ -1344,6 +1352,22 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_http_run", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
     { "tash_http_close", TYG_VOID, 1, { TYG_I64 } },
     { "tash_http_serve_static", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "tash_http_stream_start", TYG_I8, 4, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "tash_http_websocket_start", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_http_stream_write", TYG_I8, 2, { TYG_I64, TYG_PTR } },
+    { "tash_http_stream_close", TYG_I8, 1, { TYG_I64 } },
+    { "tash_http_stream_closed", TYG_I8, 1, { TYG_I64 } },
+    { "tash_http_ws_send_text", TYG_I8, 2, { TYG_I64, TYG_PTR } },
+    { "tash_http_ws_send_binary", TYG_I8, 2, { TYG_I64, TYG_PTR } },
+    { "tash_http_ws_recv", TYG_PTR, 1, { TYG_I64 } },
+    { "tash_http_ws_close", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_PTR } },
+    { "tash_http_enable_http2", TYG_VOID, 2, { TYG_I64, TYG_I8 } },
+    { "tash_now_ms", TYG_I64, 0, { 0 } },
+    { "tash_sleep_ms", TYG_VOID, 1, { TYG_I64 } },
+    { "tash_crypto_sha1_hex", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_crypto_random_hex", TYG_PTR, 1, { TYG_I64 } },
+    { "tash_crypto_aes_encrypt", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "tash_crypto_aes_decrypt", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
 };
 
 typedef struct StdFunctionDef {
@@ -1413,6 +1437,22 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Http.run", "tash_http_run", "Void", 2, { "Int", "Int" } },
     { "Std::Http.close", "tash_http_close", "Void", 1, { "Int" } },
     { "Std::Http.serve_static", "tash_http_serve_static", "Bool", 3, { "Std::Http::Context", "String", "String" } },
+    { "Std::Http.stream_start", "tash_http_stream_start", "Bool", 4, { "Std::Http::Context", "Proc(Int, Void)", "String", "String" } },
+    { "Std::Http.websocket_start", "tash_http_websocket_start", "Bool", 2, { "Std::Http::Context", "Proc(Int, Void)" } },
+    { "Std::Http.stream_write", "tash_http_stream_write", "Bool", 2, { "Int", "String" } },
+    { "Std::Http.stream_close", "tash_http_stream_close", "Bool", 1, { "Int" } },
+    { "Std::Http.stream_closed", "tash_http_stream_closed", "Bool", 1, { "Int" } },
+    { "Std::Http.ws_send_text", "tash_http_ws_send_text", "Bool", 2, { "Int", "String" } },
+    { "Std::Http.ws_send_binary", "tash_http_ws_send_binary", "Bool", 2, { "Int", "String" } },
+    { "Std::Http.ws_recv", "tash_http_ws_recv", "String", 1, { "Int" } },
+    { "Std::Http.ws_close", "tash_http_ws_close", "Bool", 3, { "Int", "Int", "String" } },
+    { "Std::Http.enable_http2", "tash_http_enable_http2", "Void", 2, { "Int", "Bool" } },
+    { "Std::Time.now_ms", "tash_now_ms", "Int", 0, { 0 } },
+    { "Std::Time.sleep_ms", "tash_sleep_ms", "Void", 1, { "Int" } },
+    { "Std::Crypto.sha1_hex", "tash_crypto_sha1_hex", "String", 1, { "String" } },
+    { "Std::Crypto.random_hex", "tash_crypto_random_hex", "String", 1, { "Int" } },
+    { "Std::Crypto.aes_encrypt", "tash_crypto_aes_encrypt", "String", 3, { "String", "String", "String" } },
+    { "Std::Crypto.aes_decrypt", "tash_crypto_aes_decrypt", "String", 3, { "String", "String", "String" } },
     { "Std::Compression.gzip", "tash_gzip_compress", "String", 1, { "String" } },
     { "Std::SpecRunner.begin_group", "tash_spec_begin_group", "Void", 1, { "String" } },
     { "Std::SpecRunner.end_group", "tash_spec_end_group", "Void", 0, { 0 } },

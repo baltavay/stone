@@ -1,0 +1,10 @@
+# Shared state for the runtime HTTP streaming spec.
+module StreamSpecState
+  tmp : String
+  base : String
+
+  def initialize
+    @tmp = ""
+    @base = ""
+  end
+end

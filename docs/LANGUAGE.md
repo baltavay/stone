@@ -409,9 +409,16 @@ server.listen
 ```
 
 - `Std::Http::Server.new do |context| ... end` installs the single request handler.
-- `server.bind_tcp(port)` binds `127.0.0.1` and returns an address string such as
-  `"127.0.0.1:8080"`; `server.listen` blocks serving until terminated; `server.run(max_requests)`
-  stops after N completed requests (useful for tests).
+ - `server.bind_tcp(port)` binds `127.0.0.1` and returns an address string such as
+   `"127.0.0.1:8080"`; `server.listen` blocks serving until terminated; `server.run(max_requests)`
+   stops after N completed requests (useful for tests).
+- `context.start_stream(handler, content_type, headers)` hands the connection to a
+  dedicated thread and sends a chunked response; `handler` receives a native stream
+  handle used through `Std::Http::Stream#write`/`#close`. `context.start_websocket(handler)`
+  performs the RFC 6455 upgrade and exposes `Std::Http::Stream#ws_receive`,
+  `#ws_send_text`, `#ws_send_binary`, and `#ws_close`.
+- `server.enable_http2(true)` accepts cleartext HTTP/2 (`h2c` prior knowledge) via
+  libnghttp2 on the same listener while preserving HTTP/1.1 keep-alive handling.
 - `context.request` fields: `method`, `path`, `query`, `body` (raw POST body, up to 64 MB),
   `locale` (from the `locale` cookie, normalized to `ru`/`kg`/`en`), `cookies` (raw `Cookie`
   header), and `content_type`. `context.response` fields: `status` (default 200),
@@ -1475,6 +1482,9 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   features (generic trait methods, block/yield dispatch through trait values).
 - **Expressions/runtime:** `print`/format, `to_s` protocol, exception hierarchy/multiple
   rescue clauses, threading/fibers, async/event loop runtime.
+- Streaming HTTP: `Std::Http::Context#start_stream` and `#start_websocket`; `Std::Http::Stream`;
+  SSE and WebSocket frame support; cleartext HTTP/2 via libnghttp2.
+- Crypto: SHA-1 hex, random hex, AES-256-GCM encrypt/decrypt; `Std::Time.now_ms`/`sleep_ms`.
 - **Tooling:** richer package resolution/semver constraints, multi-file module
   namespacing/binary builds, DWARF/line-table debug info for generated binaries, compiler
   optimization passes beyond tinygen C release, profiler, incremental/LSP type checking with

@@ -1,0 +1,37 @@
+require "std/http"
+require "std/time"
+
+server = Std::Http::Server.new do |ctx|
+  path = ctx.request.path
+  if path == "/sse"
+    ok = ctx.start_stream(proc do |handle|
+      stream = Std::Http::Stream.new(handle)
+      stream.write("data: one\n\n")
+      Std::Time.sleep_ms(10)
+      stream.write("data: two\n\n")
+      stream.close
+    end, "text/event-stream", "Cache-Control: no-cache\r\n")
+    if !ok
+      ctx.response.status = 500
+      ctx.response.print("stream failed")
+    end
+  elsif path == "/ws"
+    ok = ctx.start_websocket(proc do |handle|
+      ws = Std::Http::Stream.new(handle)
+      msg = ws.ws_receive
+      ws.ws_send_text("echo:" + msg)
+      ws.ws_close
+    end)
+    if !ok
+      ctx.response.status = 426
+      ctx.response.print("upgrade required")
+    end
+  else
+    ctx.response.status = 200
+    ctx.response.print "ok:" + path
+  end
+end
+server.enable_http2(true)
+address = server.bind_tcp(18047)
+puts "READY " + address
+server.listen

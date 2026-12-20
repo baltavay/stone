@@ -9,4 +9,21 @@ module Std::Http::Context
 
   # Outgoing response builder.
   response : Std::Http::Response
+
+  # Native connection handle used by streaming and WebSocket helpers.
+  conn : Int
+
+  # Starts a chunked streaming response and runs `handler` on a dedicated
+  # connection thread with a native stream handle.
+  def start_stream(handler : Proc(Int, Void),
+    content_type : String = "text/event-stream",
+    headers : String = "") : Bool
+    Std::Http.stream_start(self, handler, content_type, headers)
+  end
+
+  # Completes a WebSocket handshake and runs `handler` with the native stream
+  # handle. Returns false when the request lacks a valid WebSocket key.
+  def start_websocket(handler : Proc(Int, Void)) : Bool
+    Std::Http.websocket_start(self, handler)
+  end
 end

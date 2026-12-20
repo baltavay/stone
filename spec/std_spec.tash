@@ -91,6 +91,24 @@ describe "std" do
     end
   end
 
+  it "supports sha1, random, aes and time intrinsics" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/runtime_extras.tash"
+      text = "require \"std/crypto\"\nrequire \"std/time\"\n"
+      text = text + "puts Std::Crypto.sha1_hex(\"abc\")\n"
+      text = text + "puts Std::Crypto.random_hex(8).length\n"
+      text = text + "enc = Std::Crypto.aes_encrypt(\"key\", \"nonce\", \"secret\")\n"
+      text = text + "puts enc.length > 0\n"
+      text = text + "puts Std::Crypto.aes_decrypt(\"key\", \"nonce\", enc)\n"
+      text = text + "puts Std::Crypto.aes_decrypt(\"bad\", \"nonce\", enc) == \"\"\n"
+      text = text + "t0 = Std::Time.now_ms\nStd::Time.sleep_ms(20)\nt1 = Std::Time.now_ms\n"
+      text = text + "puts t1 - t0 >= 15\n"
+      SpecHelper.write(src, text)
+      expected = "a9993e364706816aba3e25717850c26c9cd0d89d\n16\ntrue\nsecret\ntrue\ntrue"
+      SpecHelper.check_program(tmp, "runtime_extras", src, expected, false)
+    end
+  end
+
   it "reports a missing std module" do
     SpecHelper.with_tmp do |tmp|
       src = tmp + "/missing.tash"

@@ -16,6 +16,9 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <nghttp2/nghttp2.h>
+#include <openssl/evp.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sqlite3.h>
@@ -1044,6 +1047,153 @@ void *tash_crypto_hmac_sha256_hex(void *key, void *data) {
     tash_hmac_sha256_hex_bytes((const uint8_t *)str_data(key), (size_t)str_len(key),
                                (const uint8_t *)str_data(data), (size_t)str_len(data), hex);
     return tash_str_new(hex, 64);
+}
+
+void *tash_crypto_sha1_hex(void *data) {
+    uint8_t digest[20];
+    TashSha1 ctx;
+    tash_sha1_init(&ctx);
+    tash_sha1_update(&ctx, (const uint8_t *)str_data(data), (size_t)str_len(data));
+    tash_sha1_final(&ctx, digest);
+    static const char hex[] = "0123456789abcdef";
+    char out[41];
+    for (int i = 0; i < 20; i++) {
+        out[i * 2] = hex[digest[i] >> 4];
+        out[i * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    out[40] = '\0';
+    return tash_str_new(out, 40);
+}
+
+void *tash_crypto_random_hex(int64_t bytes) {
+    if (bytes < 0) bytes = 0;
+    if (bytes > 256) bytes = 256;
+    uint8_t raw[256];
+    ssize_t got = getrandom(raw, (size_t)bytes, 0);
+    if (got < bytes) {
+        int fd = open("/dev/urandom", O_RDONLY);
+        if (fd >= 0) {
+            ssize_t n = read(fd, raw + (got > 0 ? got : 0), (size_t)(bytes - (got > 0 ? got : 0)));
+            if (n > 0) got += n;
+            close(fd);
+        }
+    }
+    if (got < 0) got = 0;
+    static const char hex[] = "0123456789abcdef";
+    char out[513];
+    for (int64_t i = 0; i < bytes; i++) {
+        uint8_t b = i < got ? raw[i] : (uint8_t)(i * 131 + 17);
+        out[i * 2] = hex[b >> 4];
+        out[i * 2 + 1] = hex[b & 0x0f];
+    }
+    return tash_str_new(out, bytes * 2);
+}
+
+static void tash_aes_key_nonce(void *password, void *nonce,
+                               uint8_t key[32], uint8_t iv[12]) {
+    uint8_t digest[32];
+    TashSha256 ctx;
+    tash_sha256_init(&ctx);
+    tash_sha256_update(&ctx, (const uint8_t *)str_data(password), (size_t)str_len(password));
+    tash_sha256_final(&ctx, digest);
+    memcpy(key, digest, 32);
+    tash_sha256_init(&ctx);
+    tash_sha256_update(&ctx, (const uint8_t *)str_data(nonce), (size_t)str_len(nonce));
+    tash_sha256_final(&ctx, digest);
+    memcpy(iv, digest, 12);
+}
+
+void *tash_crypto_aes_encrypt(void *password, void *nonce, void *plaintext) {
+    uint8_t key[32], iv[12];
+    tash_aes_key_nonce(password, nonce, key, iv);
+    const uint8_t *pt = (const uint8_t *)str_data(plaintext);
+    int ptlen = (int)str_len(plaintext);
+    if (ptlen < 0) ptlen = 0;
+    uint8_t *out = (uint8_t *)malloc((size_t)ptlen + 16 + 16);
+    if (out == NULL) std_panicf("Std::Crypto.aes_encrypt: out of memory");
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (ctx == NULL) {
+        free(out);
+        std_panicf("Std::Crypto.aes_encrypt: cipher context failed");
+    }
+    int len = 0, total = 0;
+    if (EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, NULL, NULL) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, NULL) != 1 ||
+        EVP_EncryptInit_ex(ctx, NULL, NULL, key, iv) != 1 ||
+        EVP_EncryptUpdate(ctx, out, &len, pt, ptlen) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        free(out);
+        std_panicf("Std::Crypto.aes_encrypt: encryption failed");
+    }
+    total = len;
+    if (EVP_EncryptFinal_ex(ctx, out + total, &len) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        free(out);
+        std_panicf("Std::Crypto.aes_encrypt: finalization failed");
+    }
+    total += len;
+    if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, out + total) != 1) {
+        EVP_CIPHER_CTX_free(ctx);
+        free(out);
+        std_panicf("Std::Crypto.aes_encrypt: tag failed");
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    void *res = tash_str_new((const char *)out, (int64_t)(total + 16));
+    free(out);
+    return res;
+}
+
+void *tash_crypto_aes_decrypt(void *password, void *nonce, void *data) {
+    uint8_t key[32], iv[12];
+    tash_aes_key_nonce(password, nonce, key, iv);
+    int64_t dlen = str_len(data);
+    if (dlen < 16) return tash_str_new("", 0);
+    const uint8_t *in = (const uint8_t *)str_data(data);
+    int ctlen = (int)(dlen - 16);
+    uint8_t *out = (uint8_t *)malloc((size_t)ctlen + 1);
+    if (out == NULL) return tash_str_new("", 0);
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    if (ctx == NULL) {
+        free(out);
+        return tash_str_new("", 0);
+    }
+    int len = 0, total = 0, ok = 1;
+    if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, NULL, NULL) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, 12, NULL) != 1 ||
+        EVP_DecryptInit_ex(ctx, NULL, NULL, key, iv) != 1 ||
+        EVP_DecryptUpdate(ctx, out, &len, in, ctlen) != 1) {
+        ok = 0;
+    }
+    total = len;
+    if (ok) {
+        if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, 16, (void *)(in + ctlen)) != 1 ||
+            EVP_DecryptFinal_ex(ctx, out + total, &len) != 1) {
+            ok = 0;
+        }
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    if (!ok) {
+        free(out);
+        return tash_str_new("", 0);
+    }
+    total += len;
+    void *res = tash_str_new((const char *)out, total);
+    free(out);
+    return res;
+}
+
+int64_t tash_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+void tash_sleep_ms(int64_t ms) {
+    if (ms <= 0) return;
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)((ms % 1000) * 1000000);
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
 }
 
 void *tash_env_get(void *name) {
@@ -2499,6 +2649,13 @@ typedef struct HttpConn {
     size_t resp_body_len;
     size_t resp_body_off;
     char peer_ip[64];
+    int streaming_mode;
+    void *stream_proc;
+    char *stream_content_type;
+    char *stream_headers;
+    char *stream_ws_accept;
+    int http2;
+    void *h2;
     struct HttpConn *next;
 } HttpConn;
 
@@ -2508,6 +2665,7 @@ typedef struct HttpServer {
     void *empty_str;
     void *default_content_type;
     HttpCtxHandlerFn ctx_handler;
+    int http2_enabled;
 } HttpServer;
 
 typedef struct HttpWorker {
@@ -2590,8 +2748,7 @@ static void http_prepare_response(HttpConn *c, int status, void *content_type, v
     hlen = http_append_i64(header, hlen, (int64_t)bdlen);
     const char *sec_headers = "\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\n";
     hlen = http_append_str(header, hlen, sec_headers, strlen(sec_headers));
-    const char *csp_ro = "Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://plausible.io https://challenges.cloudflare.com https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: https://tiles.openfreemap.org https://*.openfreemap.org; font-src 'self' data:; connect-src 'self' https://plausible.io https://challenges.cloudflare.com https://tiles.openfreemap.org https://*.openfreemap.org; worker-src 'self' blob:; child-src blob:; frame-src 'self' https://challenges.cloudflare.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'\r\n";
-    hlen = http_append_str(header, hlen, csp_ro, strlen(csp_ro));
+    /* CSP is configured by the application (Mountain::CSP). */
     if (req_path != NULL) {
         if (strncmp(req_path, "/uploads/", 9) == 0) {
             const char *sb = "Content-Security-Policy: sandbox\r\n";
@@ -2779,6 +2936,429 @@ void *tash_http_bind_tcp(int64_t server, int64_t port) {
     return tash_str_new(buf, n);
 }
 
+void tash_http_enable_http2(int64_t server, int8_t enabled) {
+    HttpServer *s = http_server(server);
+    s->http2_enabled = enabled ? 1 : 0;
+}
+
+typedef struct TashHttpCtxData {
+    void *request;
+    void *response;
+    void *conn;
+} TashHttpCtxData;
+
+typedef struct HttpStream {
+    uint32_t magic;
+    int fd;
+    int chunked;
+    int ws;
+    int closed;
+} HttpStream;
+
+#define HTTP_STREAM_MAGIC 0x48535431u
+
+static HttpStream *http_stream(int64_t handle) {
+    HttpStream *s = (HttpStream *)(intptr_t)handle;
+    if (s == NULL || s->magic != HTTP_STREAM_MAGIC) return NULL;
+    return s;
+}
+
+static int http_fd_write_all(int fd, const void *data, size_t len, int *closed) {
+    const char *p = (const char *)data;
+    size_t off = 0;
+    while (off < len) {
+        if (closed != NULL && *closed) return -1;
+        ssize_t n = write(fd, p + off, len - off);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, 30000);
+            if (pr <= 0) return -1;
+            continue;
+        }
+        return -1;
+    }
+    return 0;
+}
+
+static int http_stream_raw_write(HttpStream *s, const void *data, size_t len) {
+    if (s == NULL || s->closed) return -1;
+    if (http_fd_write_all(s->fd, data, len, &s->closed) != 0) {
+        s->closed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+int8_t tash_http_stream_write(int64_t handle, void *data) {
+    HttpStream *s = http_stream(handle);
+    if (s == NULL || s->closed) return 0;
+    const char *d = str_data(data);
+    size_t n = (size_t)str_len(data);
+    if (n == 0) return 1;
+    if (s->ws) {
+        /* WebSocket streams use framed writes through ws_send_* helpers. */
+        return 0;
+    }
+    if (s->chunked) {
+        char head[40];
+        int hl = snprintf(head, sizeof(head), "%zx\r\n", n);
+        if (hl < 0) return 0;
+        if (http_stream_raw_write(s, head, (size_t)hl) != 0) return 0;
+        if (http_stream_raw_write(s, d, n) != 0) return 0;
+        return http_stream_raw_write(s, "\r\n", 2) == 0 ? 1 : 0;
+    }
+    return http_stream_raw_write(s, d, n) == 0 ? 1 : 0;
+}
+
+int8_t tash_http_stream_close(int64_t handle) {
+    HttpStream *s = http_stream(handle);
+    if (s == NULL) return 0;
+    if (!s->closed) {
+        if (s->ws) {
+            unsigned char frame[4] = { 0x88, 0x00, 0, 0 };
+            http_stream_raw_write(s, frame, 2);
+        } else if (s->chunked) {
+            http_stream_raw_write(s, "0\r\n\r\n", 5);
+        }
+        s->closed = 1;
+        close(s->fd);
+        s->fd = -1;
+    }
+    return 1;
+}
+
+int8_t tash_http_stream_closed(int64_t handle) {
+    HttpStream *s = http_stream(handle);
+    if (s == NULL) return 1;
+    return s->closed ? 1 : 0;
+}
+
+static int http_sha1_accept_key(const char *client_key, char *out, size_t cap) {
+    static const char *guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    size_t klen = strlen(client_key);
+    size_t total = klen + strlen(guid);
+    char *buf = (char *)malloc(total);
+    if (buf == NULL) return 0;
+    memcpy(buf, client_key, klen);
+    memcpy(buf + klen, guid, strlen(guid));
+    uint8_t digest[20];
+    TashSha1 sha;
+    tash_sha1_init(&sha);
+    tash_sha1_update(&sha, (const uint8_t *)buf, total);
+    tash_sha1_final(&sha, digest);
+    free(buf);
+    void *b64 = tash_base64_encode(tash_str_new((const char *)digest, 20));
+    const char *text = str_data(b64);
+    size_t n = strlen(text);
+    if (n + 1 > cap) return 0;
+    memcpy(out, text, n + 1);
+    return 1;
+}
+
+static int http_find_header(const char *headers, size_t hlen, const char *name,
+                            char *out, size_t cap) {
+    size_t nlen = strlen(name);
+    size_t pos = 0;
+    while (pos < hlen) {
+        size_t end = pos;
+        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
+        size_t len = end - pos;
+        if (len >= nlen + 1 && strncasecmp(headers + pos, name, nlen) == 0 &&
+            headers[pos + nlen] == ':') {
+            size_t i = nlen + 1;
+            while (i < len && (headers[pos + i] == ' ' || headers[pos + i] == '\t')) i++;
+            size_t vlen = len - i;
+            while (vlen > 0 && (headers[pos + i + vlen - 1] == ' ' || headers[pos + i + vlen - 1] == '\t')) vlen--;
+            if (vlen >= cap) vlen = cap - 1;
+            memcpy(out, headers + pos + i, vlen);
+            out[vlen] = '\0';
+            return 1;
+        }
+        pos = end + 2;
+    }
+    if (cap > 0) out[0] = '\0';
+    return 0;
+}
+
+int8_t tash_http_stream_start(void *ctx_raw, void *proc, void *content_type, void *headers) {
+    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
+    if (ctx == NULL || ctx->conn == NULL || proc == NULL) return 0;
+    HttpConn *c = (HttpConn *)ctx->conn;
+    if (c->streaming_mode != 0) return 0;
+    c->streaming_mode = 1;
+    c->stream_proc = proc;
+    c->stream_content_type = strdup(str_data(content_type));
+    c->stream_headers = strdup(str_data(headers));
+    if (c->stream_content_type == NULL || c->stream_headers == NULL) return 0;
+    return 1;
+}
+
+int8_t tash_http_websocket_start(void *ctx_raw, void *proc) {
+    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
+    if (ctx == NULL || ctx->conn == NULL || proc == NULL) return 0;
+    HttpConn *c = (HttpConn *)ctx->conn;
+    if (c->streaming_mode != 0) return 0;
+    char key[512];
+    if (!http_find_header(c->rbuf, c->rlen, "sec-websocket-key", key, sizeof(key)) || key[0] == '\0') {
+        return 0;
+    }
+    char accept[256];
+    if (!http_sha1_accept_key(key, accept, sizeof(accept))) return 0;
+    c->streaming_mode = 2;
+    c->stream_proc = proc;
+    c->stream_ws_accept = strdup(accept);
+    if (c->stream_ws_accept == NULL) return 0;
+    return 1;
+}
+
+typedef struct HttpStreamTask {
+    int fd;
+    int mode;
+    int chunked;
+    void *proc;
+    char *content_type;
+    char *headers;
+    char *ws_accept;
+    struct HttpStreamTask *next;
+} HttpStreamTask;
+
+static pthread_mutex_t g_stream_tasks_lock = PTHREAD_MUTEX_INITIALIZER;
+static HttpStreamTask *g_stream_tasks = NULL;
+
+static void *http_stream_thread(void *arg) {
+    HttpStreamTask *task = (HttpStreamTask *)arg;
+    HttpStream *s = (HttpStream *)calloc(1, sizeof(HttpStream));
+    if (s == NULL) {
+        close(task->fd);
+        return NULL;
+    }
+    s->magic = HTTP_STREAM_MAGIC;
+    s->fd = task->fd;
+    s->chunked = task->chunked;
+    s->ws = task->mode == 2;
+    s->closed = 0;
+    if (task->mode == 2) {
+        char head[1024];
+        int n = snprintf(head, sizeof(head),
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
+            task->ws_accept != NULL ? task->ws_accept : "");
+        if (n > 0) http_stream_raw_write(s, head, (size_t)n);
+    } else {
+        char head[4096];
+        int n = snprintf(head, sizeof(head),
+            "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n%s\r\n",
+            task->content_type != NULL ? task->content_type : "text/event-stream",
+            task->headers != NULL ? task->headers : "");
+        if (n > 0) http_stream_raw_write(s, head, (size_t)n);
+    }
+    tash_proc_call_int(task->proc, (int64_t)(intptr_t)s);
+    if (!s->closed) {
+        tash_http_stream_close((int64_t)(intptr_t)s);
+    }
+    free(task->content_type);
+    free(task->headers);
+    free(task->ws_accept);
+    pthread_mutex_lock(&g_stream_tasks_lock);
+    HttpStreamTask **pp = &g_stream_tasks;
+    while (*pp != NULL) {
+        if (*pp == task) { *pp = task->next; break; }
+        pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_stream_tasks_lock);
+    GC_FREE(task);
+    free(s);
+    return NULL;
+}
+
+static int http_spawn_stream(HttpConn *c) {
+    HttpStreamTask *task = (HttpStreamTask *)GC_MALLOC(sizeof(HttpStreamTask));
+    if (task == NULL) return 0;
+    memset(task, 0, sizeof(HttpStreamTask));
+    task->fd = c->fd;
+    task->mode = c->streaming_mode;
+    task->chunked = c->streaming_mode == 1 ? 1 : 0;
+    task->proc = c->stream_proc;
+    task->content_type = c->stream_content_type;
+    task->headers = c->stream_headers;
+    task->ws_accept = c->stream_ws_accept;
+    c->stream_content_type = NULL;
+    c->stream_headers = NULL;
+    c->stream_ws_accept = NULL;
+    pthread_mutex_lock(&g_stream_tasks_lock);
+    task->next = g_stream_tasks;
+    g_stream_tasks = task;
+    pthread_mutex_unlock(&g_stream_tasks_lock);
+    pthread_t th;
+    if (GC_pthread_create(&th, NULL, http_stream_thread, task) != 0) {
+        pthread_mutex_lock(&g_stream_tasks_lock);
+        HttpStreamTask **pp = &g_stream_tasks;
+        while (*pp != NULL) {
+            if (*pp == task) { *pp = task->next; break; }
+            pp = &(*pp)->next;
+        }
+        pthread_mutex_unlock(&g_stream_tasks_lock);
+        close(task->fd);
+        free(task->content_type);
+        free(task->headers);
+        free(task->ws_accept);
+        GC_FREE(task);
+        return 0;
+    }
+    GC_pthread_detach(th);
+    return 1;
+}
+
+static int http_ws_read_exact(HttpStream *s, unsigned char *buf, size_t n) {
+    size_t off = 0;
+    while (off < n) {
+        if (s->closed) return 0;
+        struct pollfd pfd;
+        pfd.fd = s->fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 30000);
+        if (pr == 0) continue;
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            s->closed = 1;
+            return 0;
+        }
+        ssize_t got = read(s->fd, buf + off, n - off);
+        if (got > 0) {
+            off += (size_t)got;
+            continue;
+        }
+        if (got < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        s->closed = 1;
+        return 0;
+    }
+    return 1;
+}
+
+static int http_ws_send_frame(HttpStream *s, unsigned char opcode, const void *data, size_t len) {
+    if (s == NULL || s->closed || !s->ws) return 0;
+    unsigned char head[10];
+    size_t hlen = 0;
+    head[hlen++] = (unsigned char)(0x80 | opcode);
+    if (len < 126) {
+        head[hlen++] = (unsigned char)len;
+    } else if (len <= 0xffff) {
+        head[hlen++] = 126;
+        head[hlen++] = (unsigned char)(len >> 8);
+        head[hlen++] = (unsigned char)(len & 0xff);
+    } else {
+        head[hlen++] = 127;
+        for (int i = 7; i >= 0; i--) head[hlen++] = (unsigned char)(((uint64_t)len) >> (i * 8));
+    }
+    if (http_stream_raw_write(s, head, hlen) != 0) return 0;
+    if (len > 0 && http_stream_raw_write(s, data, len) != 0) return 0;
+    return 1;
+}
+
+int8_t tash_http_ws_send_text(int64_t handle, void *data) {
+    HttpStream *s = http_stream(handle);
+    if (s == NULL) return 0;
+    return http_ws_send_frame(s, 0x1, str_data(data), (size_t)str_len(data)) ? 1 : 0;
+}
+
+int8_t tash_http_ws_send_binary(int64_t handle, void *data) {
+    HttpStream *s = http_stream(handle);
+    if (s == NULL) return 0;
+    return http_ws_send_frame(s, 0x2, str_data(data), (size_t)str_len(data)) ? 1 : 0;
+}
+
+int8_t tash_http_ws_close(int64_t handle, int64_t code, void *reason) {
+    HttpStream *s = http_stream(handle);
+    if (s == NULL) return 0;
+    unsigned char payload[128];
+    size_t plen = 0;
+    if (code > 0) {
+        payload[0] = (unsigned char)((code >> 8) & 0xff);
+        payload[1] = (unsigned char)(code & 0xff);
+        plen = 2;
+        size_t rl = (size_t)str_len(reason);
+        if (rl > sizeof(payload) - 2) rl = sizeof(payload) - 2;
+        if (rl > 0) memcpy(payload + 2, str_data(reason), rl);
+        plen += rl;
+    }
+    http_ws_send_frame(s, 0x8, payload, plen);
+    tash_http_stream_close(handle);
+    return 1;
+}
+
+void *tash_http_ws_recv(int64_t handle) {
+    HttpStream *s = http_stream(handle);
+    if (s == NULL || s->closed || !s->ws) return tash_str_new("", 0);
+    for (;;) {
+        unsigned char hdr[2];
+        if (!http_ws_read_exact(s, hdr, 2)) return tash_str_new("", 0);
+        int fin = (hdr[0] & 0x80) != 0;
+        unsigned char opcode = hdr[0] & 0x0f;
+        int masked = (hdr[1] & 0x80) != 0;
+        uint64_t plen = hdr[1] & 0x7f;
+        if (plen == 126) {
+            unsigned char ext[2];
+            if (!http_ws_read_exact(s, ext, 2)) return tash_str_new("", 0);
+            plen = ((uint64_t)ext[0] << 8) | ext[1];
+        } else if (plen == 127) {
+            unsigned char ext[8];
+            if (!http_ws_read_exact(s, ext, 8)) return tash_str_new("", 0);
+            plen = 0;
+            for (int i = 0; i < 8; i++) plen = (plen << 8) | ext[i];
+        }
+        if (plen > 64 * 1024 * 1024) {
+            s->closed = 1;
+            return tash_str_new("", 0);
+        }
+        unsigned char mask[4] = { 0, 0, 0, 0 };
+        if (masked && !http_ws_read_exact(s, mask, 4)) return tash_str_new("", 0);
+        unsigned char *payload = (unsigned char *)malloc((size_t)plen + 1);
+        if (payload == NULL) {
+            s->closed = 1;
+            return tash_str_new("", 0);
+        }
+        if (plen > 0 && !http_ws_read_exact(s, payload, (size_t)plen)) {
+            free(payload);
+            return tash_str_new("", 0);
+        }
+        if (masked) {
+            for (uint64_t i = 0; i < plen; i++) payload[i] ^= mask[i & 3];
+        }
+        if (opcode == 0x8) {
+            free(payload);
+            if (!s->closed) {
+                http_ws_send_frame(s, 0x8, "", 0);
+                tash_http_stream_close(handle);
+            }
+            return tash_str_new("", 0);
+        }
+        if (opcode == 0x9) {
+            http_ws_send_frame(s, 0xA, payload, (size_t)plen);
+            free(payload);
+            continue;
+        }
+        if (opcode == 0xA) {
+            free(payload);
+            continue;
+        }
+        if (!fin) {
+            /* Unfragmented messages are typical for Mountain apps; treat
+             * fragments as a complete message if no continuation arrives. */
+        }
+        void *res = tash_str_new((const char *)payload, (int64_t)plen);
+        free(payload);
+        return res;
+    }
+}
+
 static char *find_header_end(char *buf, size_t len) {
     if (len < 4) return NULL;
     for (size_t i = 0; i + 3 < len; i++) {
@@ -2812,10 +3392,25 @@ static void conn_remove(HttpWorker *w, HttpConn *c) {
     }
 }
 
+static void http_h2_cleanup(HttpConn *c);
+
 static void conn_close(HttpWorker *w, HttpConn *c) {
     epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
     close(c->fd);
     conn_remove(w, c);
+    http_h2_cleanup(c);
+    if (c->owned_resp != NULL) free(c->owned_resp);
+    if (c->rbuf != NULL) free(c->rbuf);
+    if (c->stream_content_type != NULL) free(c->stream_content_type);
+    if (c->stream_headers != NULL) free(c->stream_headers);
+    if (c->stream_ws_accept != NULL) free(c->stream_ws_accept);
+    free(c);
+}
+
+static void conn_detach(HttpWorker *w, HttpConn *c) {
+    epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
+    conn_remove(w, c);
+    http_h2_cleanup(c);
     if (c->owned_resp != NULL) free(c->owned_resp);
     if (c->rbuf != NULL) free(c->rbuf);
     free(c);
@@ -2936,11 +3531,6 @@ typedef struct TashHttpReqData {
     void *remote_addr;
     void *raw_headers;
 } TashHttpReqData;
-
-typedef struct TashHttpCtxData {
-    void *request;
-    void *response;
-} TashHttpCtxData;
 
 typedef struct TashHttpResData {
     int64_t status;
@@ -3141,7 +3731,16 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         TashHttpCtxData ctx;
         ctx.request = &req;
         ctx.response = &res;
+        ctx.conn = c;
         s->ctx_handler(&ctx);
+        if (c->streaming_mode != 0) {
+            if (!http_spawn_stream(c)) {
+                conn_close(w, c);
+                return -1;
+            }
+            conn_detach(w, c);
+            return 3;
+        }
         if (res.status <= 0) res.status = 200;
         if (res.content_type == NULL) res.content_type = s->default_content_type;
         if (res.body == NULL) res.body = s->empty_str;
@@ -3162,6 +3761,434 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     }
     conn_close(w, c);
     return -1;
+}
+
+/* ── Cleartext HTTP/2 (h2c prior knowledge) via libnghttp2 ───────────── */
+typedef struct H2Request {
+    int32_t stream_id;
+    char method[16];
+    char path[4096];
+    char query[4096];
+    char headers[8192];
+    size_t headers_len;
+    char *body;
+    size_t body_len;
+    size_t body_cap;
+    int handled;
+    struct H2Request *next;
+} H2Request;
+
+typedef struct H2Response {
+    char *body;
+    size_t len;
+    size_t off;
+} H2Response;
+
+typedef struct H2Conn {
+    nghttp2_session *session;
+    HttpServer *server;
+    HttpWorker *worker;
+    HttpConn *conn;
+    H2Request *requests;
+} H2Conn;
+
+static H2Request *h2_find_request(H2Conn *h2, int32_t stream_id) {
+    H2Request *r = h2->requests;
+    while (r != NULL) {
+        if (r->stream_id == stream_id) return r;
+        r = r->next;
+    }
+    return NULL;
+}
+
+static int h2_append_header(H2Request *r, const char *name, size_t nlen,
+                            const char *value, size_t vlen) {
+    if (r->headers_len + nlen + vlen + 4 >= sizeof(r->headers)) return 0;
+    memcpy(r->headers + r->headers_len, name, nlen);
+    r->headers_len += nlen;
+    r->headers[r->headers_len++] = ':';
+    r->headers[r->headers_len++] = ' ';
+    if (vlen > 0) memcpy(r->headers + r->headers_len, value, vlen);
+    r->headers_len += vlen;
+    r->headers[r->headers_len++] = '\r';
+    r->headers[r->headers_len++] = '\n';
+    r->headers[r->headers_len] = '\0';
+    return 1;
+}
+
+static int h2_on_begin_headers(nghttp2_session *session, const nghttp2_frame *frame,
+                               void *user_data) {
+    (void)session;
+    H2Conn *h2 = (H2Conn *)user_data;
+    if (frame->hd.type != NGHTTP2_HEADERS || frame->headers.cat != NGHTTP2_HCAT_REQUEST) return 0;
+    H2Request *r = (H2Request *)calloc(1, sizeof(H2Request));
+    if (r == NULL) return NGHTTP2_ERR_CALLBACK_FAILURE;
+    r->stream_id = frame->hd.stream_id;
+    strcpy(r->method, "GET");
+    r->next = h2->requests;
+    h2->requests = r;
+    return 0;
+}
+
+static int h2_on_header(nghttp2_session *session, const nghttp2_frame *frame,
+                        const uint8_t *name, size_t namelen,
+                        const uint8_t *value, size_t valuelen,
+                        uint8_t flags, void *user_data) {
+    (void)session;
+    (void)flags;
+    H2Conn *h2 = (H2Conn *)user_data;
+    H2Request *r = h2_find_request(h2, frame->hd.stream_id);
+    if (r == NULL) return 0;
+    if (namelen == 7 && memcmp(name, ":method", 7) == 0) {
+        size_t n = valuelen < sizeof(r->method) - 1 ? valuelen : sizeof(r->method) - 1;
+        memcpy(r->method, value, n);
+        r->method[n] = '\0';
+        return 0;
+    }
+    if (namelen == 5 && memcmp(name, ":path", 5) == 0) {
+        const char *p = (const char *)value;
+        size_t plen = valuelen;
+        size_t q = plen;
+        for (size_t i = 0; i < plen; i++) {
+            if (p[i] == '?') { q = i; break; }
+        }
+        size_t pn = q < sizeof(r->path) - 1 ? q : sizeof(r->path) - 1;
+        memcpy(r->path, p, pn);
+        r->path[pn] = '\0';
+        if (q < plen) {
+            size_t qn = plen - q - 1;
+            if (qn > sizeof(r->query) - 1) qn = sizeof(r->query) - 1;
+            memcpy(r->query, p + q + 1, qn);
+            r->query[qn] = '\0';
+        }
+        return 0;
+    }
+    if (namelen == 10 && memcmp(name, ":authority", 10) == 0) {
+        h2_append_header(r, "Host", 4, (const char *)value, valuelen);
+        return 0;
+    }
+    if (namelen > 0 && name[0] == ':') return 0;
+    h2_append_header(r, (const char *)name, namelen, (const char *)value, valuelen);
+    return 0;
+}
+
+static int h2_on_data_chunk(nghttp2_session *session, uint8_t flags, int32_t stream_id,
+                            const uint8_t *data, size_t len, void *user_data) {
+    (void)session;
+    (void)flags;
+    H2Conn *h2 = (H2Conn *)user_data;
+    H2Request *r = h2_find_request(h2, stream_id);
+    if (r == NULL) return 0;
+    if (r->body_len + len > HTTP_MAX_BODY) return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
+    if (r->body_len + len > r->body_cap) {
+        size_t ncap = r->body_cap ? r->body_cap * 2 : 1024;
+        while (ncap < r->body_len + len) ncap *= 2;
+        char *nb = (char *)realloc(r->body, ncap);
+        if (nb == NULL) return NGHTTP2_ERR_CALLBACK_FAILURE;
+        r->body = nb;
+        r->body_cap = ncap;
+    }
+    memcpy(r->body + r->body_len, data, len);
+    r->body_len += len;
+    return 0;
+}
+
+static ssize_t h2_data_read(nghttp2_session *session, int32_t stream_id, uint8_t *buf,
+                            size_t length, uint32_t *data_flags,
+                            nghttp2_data_source *source, void *user_data) {
+    (void)session;
+    (void)stream_id;
+    (void)user_data;
+    H2Response *resp = (H2Response *)source->ptr;
+    size_t rem = resp->len > resp->off ? resp->len - resp->off : 0;
+    size_t take = rem < length ? rem : length;
+    if (take > 0) memcpy(buf, resp->body + resp->off, take);
+    resp->off += take;
+    if (resp->off >= resp->len) *data_flags |= NGHTTP2_DATA_FLAG_EOF;
+    return (ssize_t)take;
+}
+
+static int h2_flush(HttpWorker *w, HttpConn *c) {
+    H2Conn *h2 = (H2Conn *)c->h2;
+    for (;;) {
+        const uint8_t *data = NULL;
+        ssize_t n = nghttp2_session_mem_send(h2->session, &data);
+        if (n < 0) return -1;
+        if (n == 0) break;
+        if (http_fd_write_all(c->fd, data, (size_t)n, NULL) != 0) return -1;
+    }
+    (void)w;
+    return 0;
+}
+
+static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
+    HttpServer *s = h2->server;
+    HttpConn *c = h2->conn;
+    if (req->handled) return 0;
+    req->handled = 1;
+    TashHttpReqData treq;
+    TashHttpResData tres;
+    memset(&treq, 0, sizeof(treq));
+    memset(&tres, 0, sizeof(tres));
+    char cookie_buf[4096];
+    size_t cookie_len = http_header_copy(req->headers, req->headers_len, "cookie", cookie_buf, sizeof(cookie_buf));
+    char ctype_buf[512];
+    size_t ctype_len = http_header_copy(req->headers, req->headers_len, "content-type", ctype_buf, sizeof(ctype_buf));
+    char referer_buf[2048];
+    size_t referer_len = http_header_copy(req->headers, req->headers_len, "referer", referer_buf, sizeof(referer_buf));
+    char ua_buf[1024];
+    size_t ua_len = http_header_copy(req->headers, req->headers_len, "user-agent", ua_buf, sizeof(ua_buf));
+    TashStrView method_v = { (int64_t)strlen(req->method), req->method };
+    TashStrView path_v = { (int64_t)strlen(req->path), req->path };
+    TashStrView query_v = { (int64_t)strlen(req->query), req->query };
+    const char *locale_val = http_cookie_locale(req->headers, req->headers_len);
+    TashStrView locale_v = { 2, locale_val };
+    TashStrView cookies_v = { (int64_t)cookie_len, cookie_buf };
+    TashStrView ctype_v = { (int64_t)ctype_len, ctype_buf };
+    TashStrView referer_v = { (int64_t)referer_len, referer_buf };
+    TashStrView ua_v = { (int64_t)ua_len, ua_buf };
+    TashStrView ip_v = { (int64_t)strlen(c->peer_ip), c->peer_ip };
+    TashStrView raw_v = { (int64_t)req->headers_len, req->headers };
+    void *body_str = req->body_len > 0 ? tash_str_new(req->body, (int64_t)req->body_len) : s->empty_str;
+    treq.method = &method_v;
+    treq.path = &path_v;
+    treq.query = &query_v;
+    treq.body = body_str;
+    treq.locale = &locale_v;
+    treq.cookies = &cookies_v;
+    treq.content_type = &ctype_v;
+    treq.referer = &referer_v;
+    treq.user_agent = &ua_v;
+    treq.remote_addr = &ip_v;
+    treq.raw_headers = &raw_v;
+    tres.status = 200;
+    tres.content_type = s->default_content_type;
+    tres.body = s->empty_str;
+    tres.headers = s->empty_str;
+    TashHttpCtxData tctx;
+    tctx.request = &treq;
+    tctx.response = &tres;
+    tctx.conn = NULL;
+    s->ctx_handler(&tctx);
+    int status = (int)tres.status;
+    if (status <= 0) status = 200;
+    const char *ct = tres.content_type != NULL ? str_data(tres.content_type) : "text/plain";
+    const char *bd = tres.body != NULL ? str_data(tres.body) : "";
+    size_t bdlen = tres.body != NULL ? (size_t)str_len(tres.body) : 0;
+    const char *eh = tres.headers != NULL ? str_data(tres.headers) : "";
+    size_t ehlen = tres.headers != NULL ? (size_t)str_len(tres.headers) : 0;
+    nghttp2_nv *nva = (nghttp2_nv *)calloc(3 + (ehlen / 4) + 4, sizeof(nghttp2_nv));
+    if (nva == NULL) return NGHTTP2_ERR_CALLBACK_FAILURE;
+    char status_buf[16];
+    snprintf(status_buf, sizeof(status_buf), "%d", status);
+    size_t nvlen = 0;
+    nva[nvlen].name = (uint8_t *)":status";
+    nva[nvlen].namelen = 7;
+    nva[nvlen].value = (uint8_t *)status_buf;
+    nva[nvlen].valuelen = strlen(status_buf);
+    nva[nvlen].flags = NGHTTP2_NV_FLAG_NONE;
+    nvlen++;
+    if (bdlen > 0 || status != 204) {
+        char lenbuf[32];
+        snprintf(lenbuf, sizeof(lenbuf), "%zu", bdlen);
+        nva[nvlen].name = (uint8_t *)"content-type";
+        nva[nvlen].namelen = 12;
+        nva[nvlen].value = (uint8_t *)ct;
+        nva[nvlen].valuelen = strlen(ct);
+        nva[nvlen].flags = NGHTTP2_NV_FLAG_NONE;
+        nvlen++;
+        nva[nvlen].name = (uint8_t *)"content-length";
+        nva[nvlen].namelen = 14;
+        nva[nvlen].value = (uint8_t *)strdup(lenbuf);
+        nva[nvlen].valuelen = strlen(lenbuf);
+        nva[nvlen].flags = NGHTTP2_NV_FLAG_NONE;
+        nvlen++;
+    } else {
+        nva[nvlen].name = (uint8_t *)"content-type";
+        nva[nvlen].namelen = 12;
+        nva[nvlen].value = (uint8_t *)ct;
+        nva[nvlen].valuelen = strlen(ct);
+        nva[nvlen].flags = NGHTTP2_NV_FLAG_NONE;
+        nvlen++;
+    }
+    size_t pos = 0;
+    while (pos < ehlen) {
+        size_t end = pos;
+        while (end + 1 < ehlen && !(eh[end] == '\r' && eh[end + 1] == '\n')) end++;
+        size_t len = end - pos;
+        size_t colon = 0;
+        while (colon < len && eh[pos + colon] != ':') colon++;
+        if (colon > 0 && colon < len) {
+            size_t vstart = pos + colon + 1;
+            size_t vlen = len - colon - 1;
+            while (vlen > 0 && (eh[vstart] == ' ' || eh[vstart] == '\t')) { vstart++; vlen--; }
+            if (vlen > 0 && vlen < 2048) {
+                char hname[128];
+                size_t hn = colon < sizeof(hname) - 1 ? colon : sizeof(hname) - 1;
+                memcpy(hname, eh + pos, hn);
+                hname[hn] = '\0';
+                char hval[2048];
+                memcpy(hval, eh + vstart, vlen);
+                hval[vlen] = '\0';
+                if (strncasecmp(hname, "connection", 10) != 0 && strncasecmp(hname, "transfer-encoding", 17) != 0 &&
+                    strncasecmp(hname, "content-length", 14) != 0) {
+                    nva[nvlen].name = (uint8_t *)strdup(hname);
+                    nva[nvlen].namelen = hn;
+                    nva[nvlen].value = (uint8_t *)strdup(hval);
+                    nva[nvlen].valuelen = vlen;
+                    nva[nvlen].flags = NGHTTP2_NV_FLAG_NONE;
+                    nvlen++;
+                }
+            }
+        }
+        pos = end + 2;
+    }
+    H2Response *resp = (H2Response *)calloc(1, sizeof(H2Response));
+    if (resp == NULL) {
+        free(nva);
+        return NGHTTP2_ERR_CALLBACK_FAILURE;
+    }
+    resp->len = bdlen;
+    resp->off = 0;
+    if (bdlen > 0) {
+        resp->body = (char *)malloc(bdlen);
+        if (resp->body != NULL) memcpy(resp->body, bd, bdlen);
+    }
+    nghttp2_data_provider prd;
+    prd.source.ptr = resp;
+    prd.read_callback = h2_data_read;
+    int rc = nghttp2_submit_response(h2->session, req->stream_id, nva, nvlen,
+                                     bdlen > 0 ? &prd : NULL);
+    /* Submit copies names/values, but free our strdup'd pieces. */
+    for (size_t i = 0; i < nvlen; i++) {
+        if (nva[i].flags == NGHTTP2_NV_FLAG_NONE &&
+            nva[i].value != (uint8_t *)ct && nva[i].value != (uint8_t *)status_buf &&
+            nva[i].name != (uint8_t *)":status" &&
+            nva[i].name != (uint8_t *)"content-type" &&
+            nva[i].name != (uint8_t *)"content-length") {
+            free(nva[i].name);
+            free(nva[i].value);
+        } else if (strcmp((const char *)nva[i].name, "content-length") == 0) {
+            free(nva[i].value);
+        }
+    }
+    free(nva);
+    if (rc != 0) {
+        free(resp->body);
+        free(resp);
+        return rc;
+    }
+    nghttp2_session_set_stream_user_data(h2->session, req->stream_id, resp);
+    (void)w;
+    return 0;
+}
+
+static int h2_on_frame_recv(nghttp2_session *session, const nghttp2_frame *frame,
+                            void *user_data) {
+    (void)session;
+    H2Conn *h2 = (H2Conn *)user_data;
+    if ((frame->hd.type == NGHTTP2_HEADERS || frame->hd.type == NGHTTP2_DATA) &&
+        (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) != 0) {
+        H2Request *r = h2_find_request(h2, frame->hd.stream_id);
+        if (r != NULL) {
+            int rc = h2_handle_request(h2->worker, h2, r);
+            if (rc != 0) return rc;
+        }
+    }
+    return 0;
+}
+
+static int h2_on_stream_close(nghttp2_session *session, int32_t stream_id,
+                              uint32_t error_code, void *user_data) {
+    (void)error_code;
+    H2Response *resp = (H2Response *)nghttp2_session_get_stream_user_data(session, stream_id);
+    if (resp != NULL) {
+        free(resp->body);
+        free(resp);
+    }
+    H2Conn *h2 = (H2Conn *)user_data;
+    if (h2 != NULL) {
+        H2Request **pp = &h2->requests;
+        while (*pp != NULL) {
+            if ((*pp)->stream_id == stream_id) {
+                H2Request *r = *pp;
+                *pp = r->next;
+                free(r->body);
+                free(r);
+                break;
+            }
+            pp = &(*pp)->next;
+        }
+    }
+    return 0;
+}
+
+static void http_h2_cleanup(HttpConn *c) {
+    if (c == NULL || c->h2 == NULL) return;
+    H2Conn *h2 = (H2Conn *)c->h2;
+    if (h2->session != NULL) nghttp2_session_del(h2->session);
+    H2Request *r = h2->requests;
+    while (r != NULL) {
+        H2Request *next = r->next;
+        free(r->body);
+        free(r);
+        r = next;
+    }
+    free(h2);
+    c->h2 = NULL;
+}
+
+static int h2_init(HttpWorker *w, HttpConn *c) {
+    (void)w;
+    H2Conn *h2 = (H2Conn *)calloc(1, sizeof(H2Conn));
+    if (h2 == NULL) return 0;
+    nghttp2_session_callbacks *cbs = NULL;
+    if (nghttp2_session_callbacks_new(&cbs) != 0) {
+        free(h2);
+        return 0;
+    }
+    nghttp2_session_callbacks_set_on_begin_headers_callback(cbs, h2_on_begin_headers);
+    nghttp2_session_callbacks_set_on_header_callback(cbs, h2_on_header);
+    nghttp2_session_callbacks_set_on_frame_recv_callback(cbs, h2_on_frame_recv);
+    nghttp2_session_callbacks_set_on_data_chunk_recv_callback(cbs, h2_on_data_chunk);
+    nghttp2_session_callbacks_set_on_stream_close_callback(cbs, h2_on_stream_close);
+    h2->server = w->server;
+    h2->worker = w;
+    h2->conn = c;
+    if (nghttp2_session_server_new(&h2->session, cbs, h2) != 0) {
+        nghttp2_session_callbacks_del(cbs);
+        free(h2);
+        return 0;
+    }
+    nghttp2_session_callbacks_del(cbs);
+    c->h2 = h2;
+    nghttp2_settings_entry iv[1] = { { NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS, 100 } };
+    if (nghttp2_submit_settings(h2->session, NGHTTP2_FLAG_NONE, iv, 1) != 0) {
+        http_h2_cleanup(c);
+        return 0;
+    }
+    return 1;
+}
+
+static int http2_preface_check(HttpConn *c) {
+    static const char preface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    const size_t plen = 24;
+    if (c->rlen >= plen) {
+        return memcmp(c->rbuf, preface, plen) == 0 ? 1 : 0;
+    }
+    if (memcmp(c->rbuf, preface, c->rlen) == 0) return -1; /* need more bytes */
+    return 0;
+}
+
+static int http_h2_feed(HttpWorker *w, HttpConn *c) {
+    H2Conn *h2 = (H2Conn *)c->h2;
+    if (h2 == NULL) return -1;
+    if (h2->server == NULL) h2->server = w->server;
+    ssize_t n = nghttp2_session_mem_recv(h2->session, (const uint8_t *)c->rbuf, c->rlen);
+    if (n < 0) return -1;
+    c->rlen = 0;
+    if (h2_flush(w, c) != 0) return -1;
+    return 0;
 }
 
 static int http_finish_response(HttpWorker *w, HttpConn *c, _Atomic int64_t *completed,
@@ -3198,6 +4225,25 @@ static int http_finish_response(HttpWorker *w, HttpConn *c, _Atomic int64_t *com
 }
 
 static int http_handle_conn(HttpWorker *w, HttpConn *c, _Atomic int64_t *completed, int64_t max_requests, atomic_int *stop) {
+    if (c->http2) {
+        if (c->rlen > 0 && http_h2_feed(w, c) != 0) {
+            conn_close(w, c);
+            return 0;
+        }
+        return 1;
+    }
+    if (w->server->http2_enabled && c->rlen > 0 && c->resp == NULL) {
+        int chk = http2_preface_check(c);
+        if (chk == 1) {
+            c->http2 = 1;
+            if (!h2_init(w, c) || http_h2_feed(w, c) != 0) {
+                conn_close(w, c);
+                return 0;
+            }
+            return 1;
+        }
+        if (chk == -1) return 1;
+    }
     for (;;) {
         if (c->resp != NULL) {
             int sent = http_try_send(w, c);
@@ -3213,6 +4259,7 @@ static int http_handle_conn(HttpWorker *w, HttpConn *c, _Atomic int64_t *complet
         if (c->rlen > 0) {
             int rc = http_parse_request(w, c);
             if (rc < 0) return 0;
+            if (rc == 3) return 0;
             if (rc == 2) {
                 if (!http_finish_response(w, c, completed, max_requests, stop)) return 0;
                 if (c->rlen == 0) return 1;

@@ -1,0 +1,44 @@
+# Streaming response and WebSocket connection handle.
+module Std::Http::Stream
+  # Opaque native stream handle.
+  handle : Int
+
+  # Wraps a native stream handle supplied to a stream callback.
+  def initialize(@handle : Int)
+  end
+
+  # Writes a chunk (chunked streaming) or raw bytes (upgraded streams).
+  def write(data : String) : Bool
+    Std::Http.stream_write(@handle, data)
+  end
+
+  # Ends the stream and closes its socket.
+  def close : Bool
+    Std::Http.stream_close(@handle)
+  end
+
+  # Returns true when the stream has been closed or the peer disconnected.
+  def closed? : Bool
+    Std::Http.stream_closed(@handle)
+  end
+
+  # Sends a WebSocket text frame.
+  def ws_send_text(data : String) : Bool
+    Std::Http.ws_send_text(@handle, data)
+  end
+
+  # Sends a WebSocket binary frame.
+  def ws_send_binary(data : String) : Bool
+    Std::Http.ws_send_binary(@handle, data)
+  end
+
+  # Blocks until a WebSocket message arrives; returns "" when closed.
+  def ws_receive : String
+    Std::Http.ws_recv(@handle)
+  end
+
+  # Sends a WebSocket close frame and closes the connection.
+  def ws_close(code : Int = 1000, reason : String = "") : Bool
+    Std::Http.ws_close(@handle, code, reason)
+  end
+end

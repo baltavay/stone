@@ -1,0 +1,4 @@
+# Clock and sleep intrinsics.
+# API: now_ms() -> Int, sleep_ms(ms).
+module Std::Time
+end

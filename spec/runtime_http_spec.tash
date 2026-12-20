@@ -1,0 +1,62 @@
+require "./support/spec_helper"
+require "./support/stream_state"
+
+stream_state = StreamSpecState.new
+
+describe "runtime http" do
+  before_all do
+    stream_state.tmp = SpecHelper.tmpdir
+    tmp = stream_state.tmp
+    stream_state.base = "http://127.0.0.1:18047"
+    bin = tmp + "/stream_app"
+    src = SpecHelper.fixture("spec/fixtures/stream_app.tash")
+    c = SpecHelper.tashc_build(src, bin, true)
+    if !c.ok?
+      SpecHelper.fail_with("compile stream app", c.output)
+    end
+    inner = "echo $$ > " + SpecHelper.quote(tmp + "/server.pid") + "; exec " + SpecHelper.quote(bin) + " > " + SpecHelper.quote(tmp + "/server.log") + " 2>&1 < /dev/null"
+    s = SpecHelper.run("setsid -f sh -c " + SpecHelper.quote(inner))
+    if !s.ok?
+      SpecHelper.fail_with("start stream server", s.output)
+    end
+    ready = false
+    i = 0
+    while i < 100 && !ready
+      probe = SpecHelper.run("curl -s --max-time 1 " + SpecHelper.quote(stream_state.base + "/ok"))
+      if probe.output == "ok:/ok"
+        ready = true
+      else
+        SpecHelper.run("sleep 0.05")
+      end
+      i = i + 1
+    end
+    if !ready
+      SpecHelper.fail_with("stream server ready", SpecHelper.read(tmp + "/server.log"))
+    end
+  end
+
+  after_all do
+    if stream_state.tmp != ""
+      SpecHelper.run("cd " + SpecHelper.quote(stream_state.tmp) + " && if [ -f server.pid ]; then kill $(cat server.pid) 2>/dev/null || true; fi")
+      SpecHelper.run("sleep 0.1")
+      SpecHelper.rm_rf(stream_state.tmp)
+    end
+  end
+
+  it "streams chunked responses" do
+    r = SpecHelper.run("curl -sN --max-time 3 " + SpecHelper.quote(stream_state.base + "/sse"))
+    expect(r.output).to eq("data: one\n\ndata: two")
+  end
+
+  it "serves cleartext HTTP/2 requests" do
+    r = SpecHelper.run("curl -s --http2-prior-knowledge --max-time 3 -i " + SpecHelper.quote(stream_state.base + "/ok"))
+    expect(r.output).to contain("HTTP/2 200")
+    expect(r.output).to contain("ok:/ok")
+  end
+
+  it "serves WebSocket upgrades and echo messages" do
+    r = SpecHelper.run("python3 " + SpecHelper.quote(SpecHelper.fixture("spec/fixtures/ws_probe.py")) + " 127.0.0.1 18047")
+    expect(r.output).to contain("HTTP/1.1 101")
+    expect(r.output).to contain("echo:hello")
+  end
+end

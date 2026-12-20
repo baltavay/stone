@@ -80,6 +80,7 @@ void tash_hash_clear(void *hash);
 
 void *tash_proc_new(void *fn, void *env);
 void tash_proc_call_void(void *proc);
+void tash_proc_call_int(void *proc, int64_t arg);
 void *tash_proc_fn(void *proc);
 void *tash_proc_env(void *proc);
 
@@ -156,9 +157,15 @@ void *tash_crypto_hmac_sha256_hex(void *key, void *data);
 void *tash_crypto_hmac_sha1_hex(void *key, void *data);
 void *tash_crypto_pbkdf2_hmac_sha1(void *password, void *salt, int64_t iterations, int64_t key_len);
 void *tash_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterations, int64_t key_len);
+void *tash_crypto_sha1_hex(void *data);
+void *tash_crypto_random_hex(int64_t bytes);
+void *tash_crypto_aes_encrypt(void *password, void *nonce, void *plaintext);
+void *tash_crypto_aes_decrypt(void *password, void *nonce, void *data);
 void *tash_base64_encode(void *data);
 void *tash_base64_decode(void *data);
 void *tash_gzip_compress(void *data);
+int64_t tash_now_ms(void);
+void tash_sleep_ms(int64_t ms);
 /* Spec test framework runtime state and runner. */
 void tash_spec_begin_group(void *name);
 void tash_spec_end_group(void);
@@ -219,11 +226,21 @@ void *tash_redis_set(int64_t conn, void *key, void *value);
 void *tash_redis_del(int64_t conn, void *key);
 
 /* HTTP server handle; a context handler serves requests, run() blocks. */
-int64_t tash_http_server_with_handler(void *handler);
+ int64_t tash_http_server_with_handler(void *handler);
 void *tash_http_bind_tcp(int64_t server, int64_t port);
 void tash_http_run(int64_t server, int64_t max_requests);
 void tash_http_close(int64_t server);
 int8_t tash_http_serve_static(void *ctx, void *root, void *path);
+int8_t tash_http_stream_start(void *ctx, void *proc, void *content_type, void *headers);
+int8_t tash_http_websocket_start(void *ctx, void *proc);
+int8_t tash_http_stream_write(int64_t stream, void *data);
+int8_t tash_http_stream_close(int64_t stream);
+int8_t tash_http_stream_closed(int64_t stream);
+int8_t tash_http_ws_send_text(int64_t stream, void *data);
+int8_t tash_http_ws_send_binary(int64_t stream, void *data);
+void *tash_http_ws_recv(int64_t stream);
+int8_t tash_http_ws_close(int64_t stream, int64_t code, void *reason);
+void tash_http_enable_http2(int64_t server, int8_t enabled);
 
 #ifdef __cplusplus
 }

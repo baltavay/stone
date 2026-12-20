@@ -724,6 +724,13 @@ void tash_proc_call_void(void *proc) {
     }
 }
 
+void tash_proc_call_int(void *proc, int64_t arg) {
+    TashProc *p = (TashProc *)proc;
+    if (p != NULL && p->fn != NULL) {
+        ((void (*)(int64_t, void *))p->fn)(arg, p->env);
+    }
+}
+
 typedef struct TashHandler {
     jmp_buf env;
     struct TashHandler *prev;

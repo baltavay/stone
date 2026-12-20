@@ -8,6 +8,11 @@ module Std::Http::Server
     Std::Http.bind_tcp(@handle, port)
   end
 
+  # Enables or disables cleartext HTTP/2 (`h2c` prior knowledge) support.
+  def enable_http2(enabled : Bool = true) : Void
+    Std::Http.enable_http2(@handle, enabled)
+  end
+
   # Accepts and serves up to `max_requests` requests, then returns.
   def run(max_requests : Int)
     Std::Http.run(@handle, max_requests)
