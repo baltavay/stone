@@ -3451,6 +3451,7 @@ int8_t tash_http_websocket_start(void *ctx_raw, void *proc) {
 typedef struct HttpStreamIsolatedCall {
     void *proc;
     int64_t stream;
+    HttpStream *stream_obj;
 } HttpStreamIsolatedCall;
 
 static void http_stream_isolated_thunk(void *env) {
@@ -3458,106 +3459,67 @@ static void http_stream_isolated_thunk(void *env) {
     if (call != NULL && call->proc != NULL) tash_proc_call_int(call->proc, call->stream);
 }
 
-typedef struct HttpStreamTask {
-    int fd;
-    int mode;
-    int chunked;
-    void *proc;
-    char *content_type;
-    char *headers;
-    char *ws_accept;
-    struct HttpStreamTask *next;
-} HttpStreamTask;
-
-static pthread_mutex_t g_stream_tasks_lock = PTHREAD_MUTEX_INITIALIZER;
-static HttpStreamTask *g_stream_tasks = NULL;
-
-static void *http_stream_thread(void *arg) {
-    HttpStreamTask *task = (HttpStreamTask *)arg;
-    HttpStream *s = (HttpStream *)calloc(1, sizeof(HttpStream));
-    if (s == NULL) {
-        close(task->fd);
-        return NULL;
+static void http_stream_cleanup(void *arg) {
+    HttpStreamIsolatedCall *call = (HttpStreamIsolatedCall *)arg;
+    if (call == NULL) return;
+    if (call->stream_obj != NULL) {
+        if (!call->stream_obj->closed) {
+            tash_http_stream_close((int64_t)(intptr_t)call->stream_obj);
+        }
+        free(call->stream_obj);
+        call->stream_obj = NULL;
     }
+}
+
+static int http_spawn_stream(HttpConn *c) {
+    HttpStream *s = (HttpStream *)calloc(1, sizeof(HttpStream));
+    if (s == NULL) return 0;
     s->magic = HTTP_STREAM_MAGIC;
-    s->fd = task->fd;
-    s->chunked = task->chunked;
-    s->ws = task->mode == 2;
+    s->fd = c->fd;
+    s->chunked = c->streaming_mode == 1 ? 1 : 0;
+    s->ws = c->streaming_mode == 2 ? 1 : 0;
     s->closed = 0;
-    if (task->mode == 2) {
+    if (c->streaming_mode == 2) {
         char head[1024];
         int n = snprintf(head, sizeof(head),
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
-            task->ws_accept != NULL ? task->ws_accept : "");
+            c->stream_ws_accept != NULL ? c->stream_ws_accept : "");
         if (n > 0) http_stream_raw_write(s, head, (size_t)n);
     } else {
         char head[4096];
         int n = snprintf(head, sizeof(head),
             "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n%s\r\n",
-            task->content_type != NULL ? task->content_type : "text/event-stream",
-            task->headers != NULL ? task->headers : "");
+            c->stream_content_type != NULL ? c->stream_content_type : "text/event-stream",
+            c->stream_headers != NULL ? c->stream_headers : "");
         if (n > 0) http_stream_raw_write(s, head, (size_t)n);
     }
     HttpStreamIsolatedCall *call = (HttpStreamIsolatedCall *)GC_MALLOC(sizeof(HttpStreamIsolatedCall));
-    if (call != NULL) {
-        call->proc = task->proc;
-        call->stream = (int64_t)(intptr_t)s;
-        void *wrapped = tash_proc_new((void *)http_stream_isolated_thunk, call);
-        if (wrapped != NULL) (void)tash_process_run_isolated(wrapped);
-    }
-    if (!s->closed) {
+    if (call == NULL) {
         tash_http_stream_close((int64_t)(intptr_t)s);
+        free(s);
+        return 0;
     }
-    free(task->content_type);
-    free(task->headers);
-    free(task->ws_accept);
-    pthread_mutex_lock(&g_stream_tasks_lock);
-    HttpStreamTask **pp = &g_stream_tasks;
-    while (*pp != NULL) {
-        if (*pp == task) { *pp = task->next; break; }
-        pp = &(*pp)->next;
+    call->proc = c->stream_proc;
+    call->stream = (int64_t)(intptr_t)s;
+    call->stream_obj = s;
+    c->stream_proc = NULL;
+    void *wrapped = tash_proc_new((void *)http_stream_isolated_thunk, call);
+    if (wrapped == NULL) {
+        http_stream_cleanup(call);
+        c->fd = -1;
+        return 0;
     }
-    pthread_mutex_unlock(&g_stream_tasks_lock);
-    GC_FREE(task);
-    free(s);
-    return NULL;
-}
-
-static int http_spawn_stream(HttpConn *c) {
-    HttpStreamTask *task = (HttpStreamTask *)GC_MALLOC(sizeof(HttpStreamTask));
-    if (task == NULL) return 0;
-    memset(task, 0, sizeof(HttpStreamTask));
-    task->fd = c->fd;
-    task->mode = c->streaming_mode;
-    task->chunked = c->streaming_mode == 1 ? 1 : 0;
-    task->proc = c->stream_proc;
-    task->content_type = c->stream_content_type;
-    task->headers = c->stream_headers;
-    task->ws_accept = c->stream_ws_accept;
+    int64_t pid = tash_process_spawn_cleanup_raw(wrapped, http_stream_cleanup, call);
+    if (pid == 0) {
+        c->fd = -1;
+        return 0;
+    }
+    free(c->stream_content_type);
+    free(c->stream_headers);
+    free(c->stream_ws_accept);
     c->stream_content_type = NULL;
     c->stream_headers = NULL;
     c->stream_ws_accept = NULL;
-    pthread_mutex_lock(&g_stream_tasks_lock);
-    task->next = g_stream_tasks;
-    g_stream_tasks = task;
-    pthread_mutex_unlock(&g_stream_tasks_lock);
-    pthread_t th;
-    if (GC_pthread_create(&th, NULL, http_stream_thread, task) != 0) {
-        pthread_mutex_lock(&g_stream_tasks_lock);
-        HttpStreamTask **pp = &g_stream_tasks;
-        while (*pp != NULL) {
-            if (*pp == task) { *pp = task->next; break; }
-            pp = &(*pp)->next;
-        }
-        pthread_mutex_unlock(&g_stream_tasks_lock);
-        close(task->fd);
-        free(task->content_type);
-        free(task->headers);
-        free(task->ws_accept);
-        GC_FREE(task);
-        return 0;
-    }
-    GC_pthread_detach(th);
     return 1;
 }
 

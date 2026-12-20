@@ -537,7 +537,9 @@ end
 
 HTTP request handlers and stream/WebSocket callbacks run in isolated lightweight processes:
 a Tash-level `panic` or uncaught exception returns 500 or closes that connection without
-terminating the server. Implementation limits: structured `Std::Term` values cover atoms,
+terminating the server. SSE and WebSocket callbacks run directly as lightweight processes
+(no per-connection pthread); a runtime cleanup callback closes the socket if the handler
+exits or panics. Implementation limits: structured `Std::Term` values cover atoms,
 strings, binaries, integers, floats, pids, tuples, lists, and maps, but not functions or
 references; Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
@@ -548,8 +550,7 @@ per-child restart policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
 need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for
 parked processes are also future work; the HTTP server uses a pthread epoll worker pool
-and the stream/WebSocket adapter still uses a per-connection pthread that waits for the
-isolated handler process.
+while stream and WebSocket handlers are lightweight processes.
 
 ### Web framework (`std/web`)
 

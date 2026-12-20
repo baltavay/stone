@@ -99,6 +99,8 @@ typedef struct TashProcess {
     int in_run_queue;
     int cleanup_done;
     int keep_for_waiter;
+    void (*cleanup_fn)(void *);
+    void *cleanup_arg;
     void *start_proc;
     void *exc_state;
     void *exit_reason;
@@ -453,6 +455,13 @@ static void cleanup_dead_process_locked(TashProcess *p) {
             pp = &(*pp)->next_all;
         }
     }
+    if (p->cleanup_fn != NULL) {
+        void (*fn)(void *) = p->cleanup_fn;
+        void *arg = p->cleanup_arg;
+        p->cleanup_fn = NULL;
+        p->cleanup_arg = NULL;
+        fn(arg);
+    }
     p->cleanup_done = 1;
 }
 
@@ -631,6 +640,13 @@ static void destroy_unregistered_process(TashProcess *p) {
         GC_remove_roots(stack_low, stack_high);
         munmap(p->stack_base, p->stack_map_len);
         p->stack_base = NULL;
+    }
+    if (p->cleanup_fn != NULL) {
+        void (*fn)(void *) = p->cleanup_fn;
+        void *arg = p->cleanup_arg;
+        p->cleanup_fn = NULL;
+        p->cleanup_arg = NULL;
+        fn(arg);
     }
     p->active = 0;
     p->state = PST_DEAD;
@@ -1580,6 +1596,30 @@ void tash_process_tick(void) {
     p->has_deadline = 0;
     pthread_mutex_unlock(&g_conc_lock);
     swapcontext(&p->ctx, &tls_scheduler->ctx);
+}
+
+int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *), void *cleanup_arg) {
+    ensure_conc_init();
+    TashProcess *p = create_process(proc, NULL);
+    if (p == NULL) {
+        if (cleanup != NULL) cleanup(cleanup_arg);
+        return 0;
+    }
+    p->cleanup_fn = cleanup;
+    p->cleanup_arg = cleanup_arg;
+    pthread_mutex_lock(&g_conc_lock);
+    if (g_max_processes > 0 && g_process_count >= g_max_processes) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
+        return 0;
+    }
+    p->pid = g_next_pid++;
+    register_process_locked(p);
+    p->state = PST_RUNNABLE;
+    enqueue_run_locked(p);
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+    return p->pid;
 }
 
 /* Run `proc` on a fresh lightweight process and wait for it to finish.
