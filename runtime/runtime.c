@@ -62,6 +62,36 @@ void *tash_str_new(const char *data, int64_t len) {
     return s;
 }
 
+void *tash_str_alloc_capacity(int64_t capacity, char **out_data) {
+    if (capacity < 0) {
+        capacity = 0;
+    }
+    TashString *s = (TashString *)GC_MALLOC(sizeof(TashString) + (size_t)capacity + 1);
+    if (s == NULL) {
+        fputs("tash: out of memory\n", stderr);
+        abort();
+    }
+    char *buf = (char *)(s + 1);
+    s->len = 0;
+    s->data = buf;
+    buf[capacity] = '\0';
+    if (out_data != NULL) {
+        *out_data = buf;
+    }
+    return s;
+}
+
+void tash_str_finish(void *str, int64_t len, int64_t capacity) {
+    if (str == NULL) return;
+    TashString *s = (TashString *)str;
+    if (len < 0) len = 0;
+    s->len = len;
+    s->data[len] = '\0';
+    if (capacity > len) {
+        memset(s->data + len + 1, 0, (size_t)(capacity - len));
+    }
+}
+
 void *tash_str_wrap(char *data, int64_t len) {
     TashString *s = (TashString *)GC_MALLOC(sizeof(TashString));
     if (s == NULL) {

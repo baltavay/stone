@@ -1318,7 +1318,47 @@ void *tash_env_get(void *name) {
 static int64_t g_app_db_handle = 0;
 static char g_app_public_root[4096] = "public";
 static char g_app_db_path[4096] = "";
-static _Thread_local sqlite3 *tls_app_db = NULL;
+static _Thread_local sqlite3 *tls_app_thread_db = NULL;
+static _Thread_local char tls_app_thread_path[4096] = "";
+
+static void sqlite_configure_app_connection(sqlite3 *db) {
+    if (db == NULL) return;
+    sqlite3_exec(db,
+        "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;"
+        "PRAGMA foreign_keys=ON; PRAGMA mmap_size=134217728;",
+        NULL, NULL, NULL);
+}
+
+/* One app-database connection per OS thread.
+ *
+ * The app database handle is passed through Tash values and may be used by a
+ * blocking worker (or the main thread) rather than the thread that created the
+ * handle. Opening a connection per thread keeps SQLite connections on a single
+ * owner thread at all times, avoids NOMUTEX races, and keeps concurrent reads
+ * parallel under WAL without serializing every request through one connection. */
+static sqlite3 *sqlite_app_thread_db(void) {
+    if (g_app_db_path[0] == '\0') return NULL;
+    if (tls_app_thread_db != NULL && strcmp(tls_app_thread_path, g_app_db_path) == 0) {
+        return tls_app_thread_db;
+    }
+    if (tls_app_thread_db != NULL) {
+        sqlite3_close(tls_app_thread_db);
+        tls_app_thread_db = NULL;
+        tls_app_thread_path[0] = '\0';
+    }
+    sqlite3 *opened = NULL;
+    int rc = sqlite3_open_v2(g_app_db_path, &opened,
+                             SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX,
+                             NULL);
+    if (rc == SQLITE_OK && opened != NULL) {
+        sqlite_configure_app_connection(opened);
+        tls_app_thread_db = opened;
+        snprintf(tls_app_thread_path, sizeof(tls_app_thread_path), "%s", g_app_db_path);
+        return opened;
+    }
+    if (opened != NULL) sqlite3_close(opened);
+    return NULL;
+}
 
 void tash_app_configure(int64_t db, void *root) {
     g_app_db_handle = db;
@@ -1336,24 +1376,6 @@ void tash_app_configure(int64_t db, void *root) {
 }
 
 int64_t tash_app_db(void) {
-    if (g_app_db_path[0] != '\0') {
-        if (tls_app_db == NULL) {
-            sqlite3 *opened = NULL;
-            int rc = sqlite3_open_v2(g_app_db_path, &opened,
-                                     SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX,
-                                     NULL);
-            if (rc == SQLITE_OK && opened != NULL) {
-                sqlite3_exec(opened,
-                    "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;"
-                    "PRAGMA foreign_keys=ON; PRAGMA mmap_size=134217728;",
-                    NULL, NULL, NULL);
-                tls_app_db = opened;
-            } else if (opened != NULL) {
-                sqlite3_close(opened);
-            }
-        }
-        if (tls_app_db != NULL) return (int64_t)(intptr_t)tls_app_db;
-    }
     return g_app_db_handle;
 }
 
@@ -1389,6 +1411,16 @@ typedef struct {
 static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static TashCacheEntry g_cache[TASH_CACHE_MAX];
 static void *const TASH_CACHE_TOMB = (void *)(intptr_t)1;
+
+typedef struct {
+    void *key;
+    void *value;
+    int64_t expires;
+} TashHandleCacheEntry;
+
+/* GC-rooted cache for application/model handles. Static storage is scanned by
+ * Boehm, so both the key string and the referenced handle stay alive. */
+static TashHandleCacheEntry g_handle_cache[TASH_CACHE_MAX];
 
 static uint64_t tash_cache_hash_bytes(const char *d, size_t n) {
     uint64_t h = 1469598103934665603ULL;
@@ -1510,6 +1542,71 @@ void tash_cache_set(void *key, void *value) {
 void tash_cache_clear(void) {
     pthread_mutex_lock(&g_cache_lock);
     memset(g_cache, 0, sizeof(g_cache));
+    memset(g_handle_cache, 0, sizeof(g_handle_cache));
+    pthread_mutex_unlock(&g_cache_lock);
+}
+
+int64_t tash_handle_cache_get(void *key) {
+    if (key == NULL) return 0;
+    int64_t now = (int64_t)time(NULL);
+    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
+    int64_t found = 0;
+    pthread_mutex_lock(&g_cache_lock);
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        TashHandleCacheEntry *e = &g_handle_cache[(start + (size_t)i) & TASH_CACHE_MASK];
+        if (e->key == NULL) break;
+        if (e->key == TASH_CACHE_TOMB) continue;
+        if (e->expires < now) {
+            e->key = TASH_CACHE_TOMB;
+            e->value = NULL;
+            e->expires = 0;
+            continue;
+        }
+        if (tash_cache_key_eq(e->key, key)) {
+            found = (int64_t)(intptr_t)e->value;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_cache_lock);
+    return found;
+}
+
+void tash_handle_cache_set(void *key, int64_t value) {
+    if (key == NULL || value == 0) return;
+    int64_t now = (int64_t)time(NULL);
+    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
+    pthread_mutex_lock(&g_cache_lock);
+    int insert_slot = -1;
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        int slot = (int)((start + (size_t)i) & TASH_CACHE_MASK);
+        TashHandleCacheEntry *e = &g_handle_cache[slot];
+        if (e->key == NULL) {
+            if (insert_slot < 0) insert_slot = slot;
+            break;
+        }
+        if (e->key == TASH_CACHE_TOMB) {
+            if (insert_slot < 0) insert_slot = slot;
+            continue;
+        }
+        if (e->expires < now) {
+            e->key = TASH_CACHE_TOMB;
+            e->value = NULL;
+            e->expires = 0;
+            if (insert_slot < 0) insert_slot = slot;
+            continue;
+        }
+        if (tash_cache_key_eq(e->key, key)) {
+            e->value = (void *)(intptr_t)value;
+            e->expires = now + TASH_CACHE_TTL;
+            pthread_mutex_unlock(&g_cache_lock);
+            return;
+        }
+    }
+    if (insert_slot >= 0) {
+        g_handle_cache[insert_slot].key = key;
+        g_handle_cache[insert_slot].value = (void *)(intptr_t)value;
+        g_handle_cache[insert_slot].expires = now + TASH_CACHE_TTL;
+    }
     pthread_mutex_unlock(&g_cache_lock);
 }
 
@@ -1650,34 +1747,38 @@ static void *jp_string(JsonParser *p) {
         jp_error(p, "expected string");
         return NULL;
     }
-    p->pos++;
-    size_t cap = 32;
-    size_t len = 0;
-    char *buf = malloc(cap);
-    if (buf == NULL) std_panicf("Std::Json: out of memory");
-    while (p->pos < p->len) {
-        unsigned char c = (unsigned char)p->data[p->pos++];
-        if (c == '"') {
-            void *s = tash_str_new(buf, (int64_t)len);
-            free(buf);
-            return s;
+    int64_t start = p->pos + 1;
+    int64_t scan = start;
+    while (scan < p->len) {
+        unsigned char c = (unsigned char)p->data[scan];
+        if (c == '"') break;
+        if (c == '\\') {
+            scan += 2;
+            continue;
         }
+        scan++;
+    }
+    if (scan >= p->len) {
+        p->pos = scan;
+        jp_error(p, "unterminated string");
+        return NULL;
+    }
+    int64_t capacity = scan - start;
+    char *buf = NULL;
+    void *out = tash_str_alloc_capacity(capacity, &buf);
+    size_t len = 0;
+    p->pos = start;
+    while (p->pos < scan) {
+        unsigned char c = (unsigned char)p->data[p->pos++];
         if (c < 0x20) {
-            free(buf);
             jp_error(p, "unescaped control character in string");
             return NULL;
-        }
-        if (len + 8 >= cap) {
-            cap *= 2;
-            buf = realloc(buf, cap);
-            if (buf == NULL) abort();
         }
         if (c != '\\') {
             buf[len++] = (char)c;
             continue;
         }
-        if (p->pos >= p->len) {
-            free(buf);
+        if (p->pos >= scan) {
             jp_error(p, "unterminated escape sequence");
             return NULL;
         }
@@ -1692,8 +1793,7 @@ static void *jp_string(JsonParser *p) {
             case 'r': buf[len++] = '\r'; break;
             case 't': buf[len++] = '\t'; break;
             case 'u': {
-                if (p->pos + 4 > p->len) {
-                    free(buf);
+                if (p->pos + 4 > scan) {
                     jp_error(p, "short unicode escape");
                     return NULL;
                 }
@@ -1701,14 +1801,13 @@ static void *jp_string(JsonParser *p) {
                 for (int i = 0; i < 4; i++) {
                     int d = hex_digit(p->data[p->pos + i]);
                     if (d < 0) {
-                        free(buf);
                         jp_error(p, "invalid unicode escape");
                         return NULL;
                     }
                     cp = (cp << 4) | (uint32_t)d;
                 }
                 p->pos += 4;
-                if (cp >= 0xD800 && cp <= 0xDBFF && p->pos + 6 <= p->len &&
+                if (cp >= 0xD800 && cp <= 0xDBFF && p->pos + 6 <= scan &&
                     p->data[p->pos] == '\\' && p->data[p->pos + 1] == 'u') {
                     uint32_t lo = 0;
                     int ok = 1;
@@ -1726,14 +1825,13 @@ static void *jp_string(JsonParser *p) {
                 break;
             }
             default:
-                free(buf);
                 jp_error(p, "invalid escape sequence");
                 return NULL;
         }
     }
-    free(buf);
-    jp_error(p, "unterminated string");
-    return NULL;
+    p->pos = scan + 1;
+    tash_str_finish(out, (int64_t)len, capacity);
+    return out;
 }
 
 static JsonNode *jp_number(JsonParser *p) {
@@ -2960,7 +3058,12 @@ void *tash_sqlite_open(void *path) {
 
 static int64_t sqlite_exec_block(void *raw) {
     TashSqliteExecArgs *a = (TashSqliteExecArgs *)raw;
-    return (int64_t)(intptr_t)tash_sqlite_exec_impl(a->db, a->sql);
+    int64_t db = a->db;
+    if (db == g_app_db_handle && g_app_db_path[0] != '\0') {
+        sqlite3 *thread_db = sqlite_app_thread_db();
+        if (thread_db != NULL) db = (int64_t)(intptr_t)thread_db;
+    }
+    return (int64_t)(intptr_t)tash_sqlite_exec_impl(db, a->sql);
 }
 
 void *tash_sqlite_exec(int64_t db, void *sql) {
@@ -2972,7 +3075,12 @@ void *tash_sqlite_exec(int64_t db, void *sql) {
 
 static int64_t sqlite_query_block(void *raw) {
     TashSqliteExecArgs *a = (TashSqliteExecArgs *)raw;
-    return (int64_t)(intptr_t)tash_sqlite_query_impl(a->db, a->sql);
+    int64_t db = a->db;
+    if (db == g_app_db_handle && g_app_db_path[0] != '\0') {
+        sqlite3 *thread_db = sqlite_app_thread_db();
+        if (thread_db != NULL) db = (int64_t)(intptr_t)thread_db;
+    }
+    return (int64_t)(intptr_t)tash_sqlite_query_impl(db, a->sql);
 }
 
 void *tash_sqlite_query(int64_t db, void *sql) {

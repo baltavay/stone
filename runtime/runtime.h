@@ -22,6 +22,8 @@ extern "C" {
 void *tash_alloc(int64_t size);
 
 void *tash_str_new(const char *data, int64_t len);
+void *tash_str_alloc_capacity(int64_t capacity, char **out_data);
+void tash_str_finish(void *str, int64_t len, int64_t capacity);
 void *tash_str_empty(void);
 void *tash_str_concat(void *a, void *b);
 void *tash_str_wrap(char *data, int64_t len);
@@ -307,6 +309,8 @@ int64_t tash_app_db(void);
 void *tash_cache_get(void *key);
 void tash_cache_set(void *key, void *value);
 void tash_cache_clear(void);
+int64_t tash_handle_cache_get(void *key);
+void tash_handle_cache_set(void *key, int64_t value);
 void *tash_app_root(void);
 void tash_web_set_application(void *app);
 void *tash_web_application(void);
