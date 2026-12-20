@@ -1,0 +1,164 @@
+require "std/process"
+require "./support/spec_helper"
+
+module ProcessSpecSupport
+
+  def self.drain_mailbox : Void
+    i = 0
+    while i < 100
+      m = Std::Process.try_receive
+      return if m.none?
+
+      i = i + 1
+    end
+  end
+end
+
+describe "processes" do
+  it "spawns a process and passes copied string messages" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(main).to eq(1)
+    pid = Std::Process.spawn do
+      msg = Std::Process.receive
+      Std::Process.send(main, "pong:" + msg)
+    end
+    expect(pid > 1).to be_true
+    expect(Std::Process.send(pid, "ping")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("pong:ping")
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(pid)).to be_false
+  end
+
+  it "supports named processes and try_receive" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn_named("spec-live", proc do
+      msg = Std::Process.receive
+      Std::Process.send(main, "named:" + msg)
+    end)
+    expect(pid > 1).to be_true
+    expect(Std::Process.spawn_named("spec-live", proc do end)).to eq(0)
+    expect(Std::Process.send_named("spec-live", "hi")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("named:hi")
+    Std::Process.sleep(20)
+    expect(Std::Process.send_named("spec-live", "late")).to be_false
+    expect(Std::Process.try_receive.none?).to be_true
+  end
+
+  it "supports selective receive with receive_if" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      msg = Std::Process.receive_if(proc do |m| m.starts_with("want") end)
+      rest = Std::Process.receive
+      Std::Process.send(main, "selected:" + msg + ":" + rest)
+    end
+    expect(Std::Process.send(pid, "skip")).to be_true
+    expect(Std::Process.send(pid, "want:yes")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("selected:want:yes:skip")
+
+    late = Std::Process.spawn do
+      m = Std::Process.receive_if(proc do |x| x.starts_with("late") end)
+      Std::Process.send(main, "late:" + m)
+    end
+    expect(Std::Process.send(late, "other1")).to be_true
+    expect(Std::Process.send(late, "other2")).to be_true
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(late)).to be_true
+    expect(Std::Process.send(late, "late:ok")).to be_true
+    reply2 = Std::Process.receive_timeout(2000)
+    expect(reply2.some?).to be_true
+    expect(reply2.value).to eq("late:late:ok")
+  end
+
+  it "returns None on receive_timeout and preempts CPU loops" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    empty = Std::Process.receive_timeout(20)
+    expect(empty.none?).to be_true
+
+    Std::Process.spawn do
+      i = 0
+      sum = 0
+      while i < 60_000_000
+        sum = sum + (i % 7)
+        i = i + 1
+      end
+      Std::Process.send(main, "busy_done")
+    end
+    Std::Process.spawn do
+      j = 0
+      while j < 4
+        Std::Process.send(main, "tick")
+        Std::Process.sleep(5)
+        j = j + 1
+      end
+    end
+
+    ticks = 0
+    done = false
+    i = 0
+    while i < 40 && !done
+      r = Std::Process.receive_timeout(1000)
+      if r.some?
+        if r.value == "busy_done"
+          done = true
+        else
+          ticks = ticks + 1
+        end
+      else
+        break
+      end
+      i = i + 1
+    end
+    expect(done).to be_true
+    expect(ticks > 0).to be_true
+  end
+
+  it "keeps suspended process stacks alive across allocations" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      first = "keep-" + "#{123}"
+      second = "value-" + first
+      Std::Process.send(main, "ready")
+      msg = Std::Process.receive
+      Std::Process.send(main, second + ":" + msg)
+    end
+    ready = Std::Process.receive_timeout(2000)
+    expect(ready.some?).to be_true
+    expect(ready.value).to eq("ready")
+    i = 0
+    acc = ""
+    while i < 30_000
+      acc = "x" + "#{i}"
+      i = i + 1
+    end
+    expect(Std::Process.send(pid, "go")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("value-keep-123:go")
+  end
+
+  it "runs timer sleep and yield without blocking other processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      Std::Process.yield_now
+      Std::Process.sleep(15)
+      Std::Process.send(main, "after_sleep")
+    end
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("after_sleep")
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(pid)).to be_false
+  end
+end

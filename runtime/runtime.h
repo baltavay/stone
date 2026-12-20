@@ -81,6 +81,21 @@ void tash_hash_clear(void *hash);
 void *tash_proc_new(void *fn, void *env);
 void tash_proc_call_void(void *proc);
 void tash_proc_call_int(void *proc, int64_t arg);
+
+/* BEAM-inspired process runtime (runtime/process_runtime.c). */
+int64_t tash_process_spawn_raw(void *proc);
+int64_t tash_process_spawn_named_raw(void *name, void *proc);
+int64_t tash_process_self(void);
+int8_t tash_process_send_raw(int64_t pid, void *message);
+int8_t tash_process_send_named_raw(void *name, void *message);
+void *tash_process_receive_raw(void);
+void *tash_process_try_receive_raw(void);
+void *tash_process_receive_timeout_raw(int64_t ms);
+void *tash_process_receive_if_raw(void *predicate);
+void tash_process_sleep_raw(int64_t ms);
+void tash_process_yield_raw(void);
+int8_t tash_process_alive_raw(int64_t pid);
+void tash_process_tick(void);
 void *tash_proc_fn(void *proc);
 void *tash_proc_env(void *proc);
 

@@ -1222,6 +1222,19 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_proc_new", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
     { "tash_proc_fn", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_proc_env", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_process_spawn_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_process_spawn_named_raw", TYG_I64, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "tash_process_self", TYG_I64, 0, { 0, 0, 0, 0 } },
+    { "tash_process_send_raw", TYG_I8, 2, { TYG_I64, TYG_PTR, 0, 0 } },
+    { "tash_process_send_named_raw", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "tash_process_receive_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "tash_process_try_receive_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "tash_process_receive_timeout_raw", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "tash_process_receive_if_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "tash_process_sleep_raw", TYG_VOID, 1, { TYG_I64, 0, 0, 0 } },
+    { "tash_process_yield_raw", TYG_VOID, 0, { 0, 0, 0, 0 } },
+    { "tash_process_alive_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "tash_process_tick", TYG_VOID, 0, { 0, 0, 0, 0 } },
     { "tash_try_begin", TYG_PTR, 0, { 0, 0, 0, 0 } },
     { "tash_try_end", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_exc_raise", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
@@ -1447,6 +1460,18 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Http.ws_recv", "tash_http_ws_recv", "String", 1, { "Int" } },
     { "Std::Http.ws_close", "tash_http_ws_close", "Bool", 3, { "Int", "Int", "String" } },
     { "Std::Http.enable_http2", "tash_http_enable_http2", "Void", 2, { "Int", "Bool" } },
+    { "Std::Process.spawn_raw", "tash_process_spawn_raw", "Int", 1, { "Proc(Void)" } },
+    { "Std::Process.spawn_named_raw", "tash_process_spawn_named_raw", "Int", 2, { "String", "Proc(Void)" } },
+    { "Std::Process.current_raw", "tash_process_self", "Int", 0, { 0 } },
+    { "Std::Process.send_raw", "tash_process_send_raw", "Bool", 2, { "Int", "String" } },
+    { "Std::Process.send_named_raw", "tash_process_send_named_raw", "Bool", 2, { "String", "String" } },
+    { "Std::Process.receive_raw", "tash_process_receive_raw", "String", 0, { 0 } },
+    { "Std::Process.try_receive_raw", "tash_process_try_receive_raw", "Option(String)", 0, { 0 } },
+    { "Std::Process.receive_timeout_raw", "tash_process_receive_timeout_raw", "Option(String)", 1, { "Int" } },
+    { "Std::Process.receive_if_raw", "tash_process_receive_if_raw", "String", 1, { "Proc(String,Bool)" } },
+    { "Std::Process.sleep_raw", "tash_process_sleep_raw", "Void", 1, { "Int" } },
+    { "Std::Process.yield_raw", "tash_process_yield_raw", "Void", 0, { 0 } },
+    { "Std::Process.alive_raw", "tash_process_alive_raw", "Bool", 1, { "Int" } },
     { "Std::Time.now_ms", "tash_now_ms", "Int", 0, { 0 } },
     { "Std::Time.sleep_ms", "tash_sleep_ms", "Void", 1, { "Int" } },
     { "Std::Crypto.sha1_hex", "tash_crypto_sha1_hex", "String", 1, { "String" } },
@@ -5528,6 +5553,7 @@ static void compile_while_core(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, (LoopFrame){ 0 });
     tyg_loop(ctx->p);
+    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
     compile_stmt_list(ctx, &s->u.while_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -5682,6 +5708,7 @@ static void compile_do_while(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, frame);
     tyg_loop(ctx->p);
+    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
     compile_stmt_list(ctx, &s->u.do_while_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -5696,6 +5723,7 @@ static void compile_loop(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, (LoopFrame){ 0 });
     tyg_loop(ctx->p);
+    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
     compile_stmt_list(ctx, &s->u.loop_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -5769,6 +5797,7 @@ static void emit_counted_loop(Ctx *ctx, Type loop_type, CVal startv, CVal endv,
     emit_iter_cond_break(ctx, &frame);
     loop_push(ctx, frame);
     tyg_loop(ctx->p);
+    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
     compile_stmt_list(ctx, body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6941,6 +6970,8 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
         def_contains_yield(d)) {
         fatal_line(d->line, "function '%s' uses 'yield' but was called without a block", d->name);
     }
+
+    (void)runtime_call(&ctx, "tash_process_tick", NULL, 0);
 
     int n = d->body.count;
     bool last_value = false;

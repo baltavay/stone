@@ -9,6 +9,9 @@ require "./json"
 require "./sqlite"
 require "./redis"
 
+# Concurrency
+require "./process"
+
 # HTTP server and web framework
 require "./http"
 require "./web"

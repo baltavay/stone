@@ -293,7 +293,8 @@ directory. It is organized by nested module domain:
   compatibility wrappers via `std/math.tash`, etc.)
 - `std/data/` — `Std::Json`, `Std::Sqlite`, `Std::Redis`
 - `std/system/` — `Std::App`, `Std::Auth`, `Std::Buf`, `Std::Cache`, `Std::Crypto`,
-  `Std::Env`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Session`, `Std::Url`
+  `Std::Env`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Process`, `Std::Session`,
+  `Std::Time`, `Std::Url`
 - `std/http/` — `Std::Http::Headers`, `Std::Http::Cookie`, `Std::Http::CookieOptions`,
   `Std::Http::CookieJar`, `Std::Http::Status`, `Std::Http::Mime`,
   `Std::Http::Upload`, `Std::Http::Form`, `Std::Http::Multipart`,
@@ -328,6 +329,7 @@ Available modules:
 | `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape`, `merge` |
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
+| `Std::Process` | `spawn`, `spawn_named`, `current`, `send`, `send_named`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`, `raw_headers`, `headers`, `header`, `header_values`, `has_header?`, `cookie`, `cookie_jar`) and `response` (`status`, `content_type`, `body`, `headers`, `print`, `header`, `set_header`, `add_header`, `remove_header`, `headers_obj`); `Headers` (`parse`, `get`, `all`, `has?`, `set`, `add`, `remove`, `clear`, `length`, `to_s`), `Cookie` (`parse`, `build`, `expire`, `encode_value`, `decode_value`), `CookieOptions` (`render`), `CookieJar` (`get`, `set`, `delete`, `has?`, `names`), `Status` classes/reasons, `Mime.for_path` |
 | `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; automatic `_method` overrides via `MethodOverride`; `Context` params/query/form/cookies/attributes + `path_under?`/`mutating?` + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
@@ -433,6 +435,65 @@ server.listen
   enclosing scope yet and may reference top-level functions/modules. Use
   `Std::App.configure(db, root)` / `Std::App.db()` / `Std::App.root()` to pass shared
   configuration into handlers without closures.
+
+### Processes and concurrency (`std/process`)
+
+Tash processes are BEAM-inspired lightweight processes with isolated stacks and mailboxes,
+scheduled onto a pool of pthread scheduler workers. The runtime exposes a preemptive
+reduction counter (`tash_process_tick` at function entries and loop backedges), a timer
+thread for `sleep`/receive timeouts, and copied string messages. API design compares with
+the common models:
+
+| Model | Spawn | Send | Receive / wait |
+|---|---|---|---|
+| Erlang/BEAM | `spawn(fun() -> ... end)` | `Pid ! Msg` | `receive Pattern -> ... after ... end` |
+| Elixir | `spawn(fn -> ... end)` | `send(pid, msg)` | `receive do ... after ... end` |
+| Crystal | `spawn do ... end` (fiber) | `Channel#send` | `Channel#receive`, `select` |
+| Go | `go f()` (goroutine) | `ch <- v` | `<-ch`, `select` |
+| Tash | `Std::Process.spawn do ... end` | `Std::Process.send(pid, msg)` | `Std::Process.receive` / `receive_timeout` / `receive_if` |
+
+Tash deliberately adds no keywords or operators for concurrency: `!` is unary boolean
+negation, `yield` is the existing block keyword, and `receive`/`send` are ordinary method
+names. Spawn uses the existing trailing `do ... end` block → `Proc(Void)` conversion.
+`case` dispatches on received values, and a predicate-based `receive_if` gives selective
+receive without introducing pattern-matching syntax. Pids are opaque `Int` handles, matching
+other standard-library runtime handles.
+
+```tash
+require "std/process"
+
+main = Std::Process.current
+
+worker = Std::Process.spawn do
+  msg = Std::Process.receive
+  Std::Process.send(main, "echo:" + msg)
+end
+
+Std::Process.send(worker, "hello")
+reply = Std::Process.receive_timeout(1000)
+if reply.some?
+  puts reply.value        # echo:hello
+end
+```
+
+- `Std::Process.spawn(f : Proc(Void)) : Int` and `spawn_named(name, f)` return a pid.
+- `send(pid, message : String) : Bool` copies the string into the target mailbox; a message
+  to a dead or unknown pid returns `false`.
+- `receive : String` parks the process; `receive_timeout(ms) : Option(String)` and
+  `try_receive : Option(String)` avoid blocking indefinitely. `receive_if(Proc(String, Bool))`
+  scans the mailbox for the first matching message.
+- `sleep(ms)` parks the process (not the scheduler worker); `yield_now` requeues it;
+  `alive?(pid)` reports process state; `current` returns the current pid.
+- `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
+  at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB).
+
+Implementation limits: messages are currently copied `String`s (no tagged term/type
+system yet); Boehm GC is shared and conservative rather than per-process; links, monitors,
+supervision, and a dirty-scheduler pool for blocking C calls are not yet implemented.
+Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
+need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for
+parked processes are also future work; the current HTTP server uses its own pthread worker
+pool and dedicated stream threads.
 
 ### Web framework (`std/web`)
 

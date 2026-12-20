@@ -1,0 +1,64 @@
+# BEAM-inspired lightweight processes: spawn, mailboxes, receive, timers.
+module Std::Process
+
+  # Spawns a lightweight process and returns its opaque pid handle.
+  def self.spawn(f : Proc(Void)) : Int
+    Std::Process.spawn_raw(f)
+  end
+
+  # Spawns a process registered under `name`; returns 0 when the name is taken.
+  def self.spawn_named(name : String, f : Proc(Void)) : Int
+    Std::Process.spawn_named_raw(name, f)
+  end
+
+  # Returns the current process pid.
+  def self.current : Int
+    Std::Process.current_raw
+  end
+
+  # Sends a message string to a process. Messages are copied.
+  def self.send(pid : Int, message : String) : Bool
+    Std::Process.send_raw(pid, message)
+  end
+
+  # Sends a message string to a registered process name.
+  def self.send_named(name : String, message : String) : Bool
+    Std::Process.send_named_raw(name, message)
+  end
+
+  # Blocks until the current process's mailbox has a message.
+  def self.receive : String
+    Std::Process.receive_raw
+  end
+
+  # Returns a message without blocking, if one is queued.
+  def self.try_receive : Option(String)
+    Std::Process.try_receive_raw
+  end
+
+  # Waits up to `ms` milliseconds for a message.
+  def self.receive_timeout(ms : Int) : Option(String)
+    Std::Process.receive_timeout_raw(ms)
+  end
+
+  # Waits for the first message matching `predicate`.
+  def self.receive_if(predicate : Proc(String, Bool)) : String
+    Std::Process.receive_if_raw(predicate)
+  end
+
+  # Suspends the current process for `ms` milliseconds without blocking a
+  # scheduler worker.
+  def self.sleep(ms : Int) : Void
+    Std::Process.sleep_raw(ms)
+  end
+
+  # Gives other processes a chance to run.
+  def self.yield_now : Void
+    Std::Process.yield_raw
+  end
+
+  # Returns true when the process is still active.
+  def self.alive?(pid : Int) : Bool
+    Std::Process.alive_raw(pid)
+  end
+end

@@ -470,15 +470,17 @@ static int run_spec_command(int argc, char **argv) {
         compile_program(&prog, c_path, true, false);
         char *runtime_c = xasprintf("%s/runtime/runtime.c", root);
         char *std_runtime_c = xasprintf("%s/runtime/std_runtime.c", root);
+        char *process_runtime_c = xasprintf("%s/runtime/process_runtime.c", root);
         char *runtime_inc = xasprintf("%s/runtime", root);
         char *cc_args[] = {
-            "cc", "-O2", "-std=c11", "-pthread", "-I", runtime_inc, c_path, runtime_c, std_runtime_c,
+            "cc", "-O2", "-std=c11", "-pthread", "-I", runtime_inc, c_path, runtime_c, std_runtime_c, process_runtime_c,
             "-lgc", "-lsqlite3", "-lz", "-lm", "-lcrypt", "-lcrypto", "-lnghttp2", "-o", output, NULL
         };
         if (run_command(cc_args) != 0) fatal("C compiler failed");
         unlink(c_path);
         free(runtime_c);
         free(std_runtime_c);
+        free(process_runtime_c);
         free(runtime_inc);
     } else {
         char obj_path[PATH_MAX];
@@ -486,14 +488,17 @@ static int run_spec_command(int argc, char **argv) {
         compile_program(&prog, obj_path, false, false);
         char *runtime_o = xasprintf("%s/build/runtime.o", root);
         char *std_runtime_o = xasprintf("%s/build/std_runtime.o", root);
+        char *process_runtime_o = xasprintf("%s/build/process_runtime.o", root);
         if (access(runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", runtime_o);
         if (access(std_runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", std_runtime_o);
-        char *link_args[] = { "cc", "-pthread", obj_path, runtime_o, std_runtime_o,
+        if (access(process_runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", process_runtime_o);
+        char *link_args[] = { "cc", "-pthread", obj_path, runtime_o, std_runtime_o, process_runtime_o,
             "-lgc", "-lsqlite3", "-lz", "-lm", "-lcrypt", "-lcrypto", "-lnghttp2", "-o", output, NULL };
         if (run_command(link_args) != 0) fatal("linker failed");
         unlink(obj_path);
         free(runtime_o);
         free(std_runtime_o);
+        free(process_runtime_o);
     }
     free(root);
     char *run_args[] = { output, NULL };
@@ -598,15 +603,17 @@ int main(int argc, char **argv) {
         compile_program(&prog, c_path, true, library_mode);
         char *runtime_c = xasprintf("%s/runtime/runtime.c", root);
         char *std_runtime_c = xasprintf("%s/runtime/std_runtime.c", root);
+        char *process_runtime_c = xasprintf("%s/runtime/process_runtime.c", root);
         char *runtime_inc = xasprintf("%s/runtime", root);
         char *argv2[] = {
-            "cc", "-O2", "-std=c11", "-pthread", "-I", runtime_inc, c_path, runtime_c, std_runtime_c,
+            "cc", "-O2", "-std=c11", "-pthread", "-I", runtime_inc, c_path, runtime_c, std_runtime_c, process_runtime_c,
             "-lgc", "-lsqlite3", "-lz", "-lm", "-lcrypt", "-lcrypto", "-lnghttp2", "-o", (char *)output, NULL
         };
         if (run_command(argv2) != 0) fatal("C compiler failed");
         unlink(c_path);
         free(runtime_c);
         free(std_runtime_c);
+        free(process_runtime_c);
         free(runtime_inc);
     } else {
         char obj_path[PATH_MAX];
@@ -614,13 +621,16 @@ int main(int argc, char **argv) {
         compile_program(&prog, obj_path, false, library_mode);
         char *runtime_o = xasprintf("%s/build/runtime.o", root);
         char *std_runtime_o = xasprintf("%s/build/std_runtime.o", root);
+        char *process_runtime_o = xasprintf("%s/build/process_runtime.o", root);
         if (access(runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", runtime_o);
         if (access(std_runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", std_runtime_o);
-        char *argv_cc[] = { "cc", "-pthread", obj_path, runtime_o, std_runtime_o, "-lgc", "-lsqlite3", "-lz", "-lm", "-lcrypt", "-lcrypto", "-lnghttp2", "-o", (char *)output, NULL };
+        if (access(process_runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", process_runtime_o);
+        char *argv_cc[] = { "cc", "-pthread", obj_path, runtime_o, std_runtime_o, process_runtime_o, "-lgc", "-lsqlite3", "-lz", "-lm", "-lcrypt", "-lcrypto", "-lnghttp2", "-o", (char *)output, NULL };
         if (run_command(argv_cc) != 0) fatal("linker failed");
         unlink(obj_path);
         free(runtime_o);
         free(std_runtime_o);
+        free(process_runtime_o);
     }
     free(root);
     print_finished(release ? "release build [optimized]" : "native build", compile_start, json_diag);
