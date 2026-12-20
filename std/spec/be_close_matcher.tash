@@ -1,0 +1,26 @@
+require "./matcher"
+
+# Float proximity matcher: expect(float).to be_close(expected, delta).
+module Spec::BeClose
+  include Spec::Matcher(Float)
+
+  expected : Float
+  delta : Float
+
+  def initialize(@expected : Float, @delta : Float)
+  end
+
+  def matches(actual : Float) : Bool
+    diff = actual - @expected
+    diff = 0.0 - diff if diff < 0.0
+    diff <= @delta
+  end
+
+  def failure_message(actual : Float) : String
+    "expected #{actual} to be close to #{@expected} within #{@delta}"
+  end
+
+  def negated_failure_message(actual : Float) : String
+    "expected #{actual} not to be close to #{@expected} within #{@delta}"
+  end
+end

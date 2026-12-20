@@ -717,6 +717,13 @@ void *tash_proc_env(void *proc) {
     return p != NULL ? p->env : NULL;
 }
 
+void tash_proc_call_void(void *proc) {
+    TashProc *p = (TashProc *)proc;
+    if (p != NULL && p->fn != NULL) {
+        ((void (*)(void *))p->fn)(p->env);
+    }
+}
+
 typedef struct TashHandler {
     jmp_buf env;
     struct TashHandler *prev;
@@ -793,8 +800,12 @@ void tash_panic(void *message) {
 }
 
 extern int64_t tash_main(void);
+extern int tash_spec_finish(void);
 
 int main(void) {
     GC_INIT();
-    return (int)tash_main();
+    int64_t rc = tash_main();
+    int spec_rc = tash_spec_finish();
+    if (spec_rc != 0) return spec_rc;
+    return (int)rc;
 }

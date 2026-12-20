@@ -1,0 +1,18 @@
+require "./support/spec_helper"
+
+describe "SpecHelper" do
+  it "captures output and exit status" do
+    r = SpecHelper.run("printf hello; exit 3")
+    expect(r.status).to eq(3)
+    expect(r.output).to eq("hello")
+  end
+
+  it "writes and reads temp files" do
+    SpecHelper.with_tmp do |dir|
+      path = dir + "/a/b.txt"
+      SpecHelper.write(path, "payload")
+      expect(SpecHelper.exists?(path)).to be_true
+      expect(SpecHelper.read(path)).to eq("payload")
+    end
+  end
+end

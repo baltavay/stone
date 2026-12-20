@@ -79,6 +79,7 @@ int64_t tash_hash_value_at(void *hash, int64_t index);
 void tash_hash_clear(void *hash);
 
 void *tash_proc_new(void *fn, void *env);
+void tash_proc_call_void(void *proc);
 void *tash_proc_fn(void *proc);
 void *tash_proc_env(void *proc);
 
@@ -158,6 +159,17 @@ void *tash_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterati
 void *tash_base64_encode(void *data);
 void *tash_base64_decode(void *data);
 void *tash_gzip_compress(void *data);
+/* Spec test framework runtime state and runner. */
+void tash_spec_begin_group(void *name);
+void tash_spec_end_group(void);
+void tash_spec_add_example(void *name, void *proc);
+void tash_spec_before_each(void *proc);
+void tash_spec_after_each(void *proc);
+void tash_spec_before_all(void *proc);
+void tash_spec_after_all(void *proc);
+void tash_spec_fail(void *message);
+void tash_spec_pending(void *message);
+int tash_spec_finish(void);
 void *tash_env_get(void *name);
 void tash_env_set(void *name, void *value);
 int64_t tash_env_int(void *name, int64_t fallback);

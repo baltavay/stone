@@ -3684,3 +3684,438 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
     (void)qout;
     return tash_str_new(result, (int64_t)strlen(result));
 }
+
+/* ================================================================== */
+/* Spec test framework runtime                                         */
+/* ================================================================== */
+
+#define SPEC_FAIL_PREFIX "__TASH_SPEC_FAILURE__:"
+#define SPEC_PENDING_PREFIX "__TASH_SPEC_PENDING__:"
+
+typedef struct SpecGroup {
+    char *name;
+    int parent;
+    void **before_all;
+    int before_all_count;
+    int before_all_cap;
+    void **after_all;
+    int after_all_count;
+    int after_all_cap;
+    void **before_each;
+    int before_each_count;
+    int before_each_cap;
+    void **after_each;
+    int after_each_count;
+    int after_each_cap;
+} SpecGroup;
+
+typedef struct SpecExample {
+    char *name;
+    int group;
+    void *proc;
+} SpecExample;
+
+typedef struct SpecIssue {
+    char *name;
+    char *message;
+} SpecIssue;
+
+static SpecGroup *g_spec_groups = NULL;
+static int g_spec_group_count = 0;
+static int g_spec_group_cap = 0;
+static SpecExample *g_spec_examples = NULL;
+static int g_spec_example_count = 0;
+static int g_spec_example_cap = 0;
+static SpecIssue *g_spec_failures = NULL;
+static int g_spec_failure_count = 0;
+static int g_spec_failure_cap = 0;
+static SpecIssue *g_spec_errors = NULL;
+static int g_spec_error_count = 0;
+static int g_spec_error_cap = 0;
+static int g_spec_current_group = -1;
+static int g_spec_had_activity = 0;
+static int g_spec_finished = 0;
+
+static void *spec_gc_array(void *p, size_t bytes) {
+    if (p == NULL) return GC_MALLOC(bytes);
+    return GC_REALLOC(p, bytes);
+}
+
+static char *spec_dup_bytes(const char *s, size_t len) {
+    char *out = (char *)malloc(len + 1);
+    if (out == NULL) abort();
+    if (len > 0 && s != NULL) memcpy(out, s, len);
+    out[len] = '\0';
+    return out;
+}
+
+static char *spec_dup_tash(void *s) {
+    const char *d = str_data(s);
+    int64_t n = str_len(s);
+    return spec_dup_bytes(d, n > 0 ? (size_t)n : 0);
+}
+
+static int spec_env_enabled(const char *name) {
+    const char *v = getenv(name);
+    return v != NULL && v[0] != '\0' && strcmp(v, "0") != 0;
+}
+
+static int spec_add_group(const char *name, int parent) {
+    if (g_spec_group_count == g_spec_group_cap) {
+        g_spec_group_cap = g_spec_group_cap ? g_spec_group_cap * 2 : 8;
+        g_spec_groups = (SpecGroup *)spec_gc_array(g_spec_groups,
+            sizeof(SpecGroup) * (size_t)g_spec_group_cap);
+    }
+    int id = g_spec_group_count++;
+    memset(&g_spec_groups[id], 0, sizeof(SpecGroup));
+    g_spec_groups[id].name = spec_dup_bytes(name, strlen(name));
+    g_spec_groups[id].parent = parent;
+    return id;
+}
+
+static void spec_ensure_root(void) {
+    if (g_spec_group_count == 0) {
+        (void)spec_add_group("", -1);
+        g_spec_current_group = 0;
+    }
+}
+
+static void spec_push_hook(void ***arr, int *count, int *cap, void *proc) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *arr = (void **)spec_gc_array(*arr, sizeof(void *) * (size_t)*cap);
+    }
+    (*arr)[(*count)++] = proc;
+}
+
+void tash_spec_begin_group(void *name) {
+    g_spec_had_activity = 1;
+    spec_ensure_root();
+    char *n = spec_dup_tash(name);
+    int parent = g_spec_current_group;
+    int id = spec_add_group(n, parent);
+    free(n);
+    g_spec_current_group = id;
+}
+
+void tash_spec_end_group(void) {
+    spec_ensure_root();
+    if (g_spec_current_group > 0) {
+        g_spec_current_group = g_spec_groups[g_spec_current_group].parent;
+    }
+}
+
+void tash_spec_add_example(void *name, void *proc) {
+    g_spec_had_activity = 1;
+    spec_ensure_root();
+    if (g_spec_example_count == g_spec_example_cap) {
+        g_spec_example_cap = g_spec_example_cap ? g_spec_example_cap * 2 : 16;
+        g_spec_examples = (SpecExample *)spec_gc_array(g_spec_examples,
+            sizeof(SpecExample) * (size_t)g_spec_example_cap);
+    }
+    SpecExample *ex = &g_spec_examples[g_spec_example_count++];
+    ex->name = spec_dup_tash(name);
+    ex->group = g_spec_current_group;
+    ex->proc = proc;
+}
+
+static void spec_add_hook_for_current(int which, void *proc) {
+    g_spec_had_activity = 1;
+    spec_ensure_root();
+    SpecGroup *g = &g_spec_groups[g_spec_current_group];
+    if (which == 0) spec_push_hook(&g->before_all, &g->before_all_count, &g->before_all_cap, proc);
+    else if (which == 1) spec_push_hook(&g->after_all, &g->after_all_count, &g->after_all_cap, proc);
+    else if (which == 2) spec_push_hook(&g->before_each, &g->before_each_count, &g->before_each_cap, proc);
+    else spec_push_hook(&g->after_each, &g->after_each_count, &g->after_each_cap, proc);
+}
+
+void tash_spec_before_each(void *proc) { spec_add_hook_for_current(2, proc); }
+void tash_spec_after_each(void *proc) { spec_add_hook_for_current(3, proc); }
+void tash_spec_before_all(void *proc) { spec_add_hook_for_current(0, proc); }
+void tash_spec_after_all(void *proc) { spec_add_hook_for_current(1, proc); }
+
+static void tash_spec_raise_marked(const char *prefix, const char *msg, int64_t msg_len) {
+    size_t plen = strlen(prefix);
+    char *buf = (char *)malloc(plen + (size_t)msg_len + 1);
+    if (buf == NULL) abort();
+    memcpy(buf, prefix, plen);
+    if (msg_len > 0) memcpy(buf + plen, msg, (size_t)msg_len);
+    buf[plen + (size_t)msg_len] = '\0';
+    tash_exc_raise(tash_str_new(buf, (int64_t)(plen + (size_t)msg_len)));
+    free(buf);
+}
+
+void tash_spec_fail(void *message) {
+    g_spec_had_activity = 1;
+    tash_spec_raise_marked(SPEC_FAIL_PREFIX, str_data(message), str_len(message));
+}
+
+void tash_spec_pending(void *message) {
+    g_spec_had_activity = 1;
+    tash_spec_raise_marked(SPEC_PENDING_PREFIX, str_data(message), str_len(message));
+}
+
+static void spec_record_issue(SpecIssue **arr, int *count, int *cap, const char *name, const char *message) {
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *arr = (SpecIssue *)realloc(*arr, sizeof(SpecIssue) * (size_t)*cap);
+        if (*arr == NULL) abort();
+    }
+    (*arr)[*count].name = spec_dup_bytes(name, strlen(name));
+    (*arr)[*count].message = spec_dup_bytes(message, strlen(message));
+    (*count)++;
+}
+
+static void spec_append(char **buf, size_t *len, size_t *cap, const char *s) {
+    size_t sl = strlen(s);
+    if (*len + sl + 1 > *cap) {
+        size_t ncap = *cap ? *cap : 64;
+        while (ncap < *len + sl + 1) ncap *= 2;
+        char *nb = (char *)realloc(*buf, ncap);
+        if (nb == NULL) abort();
+        *buf = nb;
+        *cap = ncap;
+    }
+    if (sl > 0) memcpy(*buf + *len, s, sl);
+    *len += sl;
+    (*buf)[*len] = '\0';
+}
+
+static char *spec_full_name(int group, const char *suffix) {
+    int chain[128];
+    int depth = 0;
+    for (int g = group; g >= 0 && depth < 128; g = g_spec_groups[g].parent) {
+        if (g_spec_groups[g].name != NULL && g_spec_groups[g].name[0] != '\0') chain[depth++] = g;
+    }
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    for (int i = depth - 1; i >= 0; i--) {
+        if (len > 0) spec_append(&buf, &len, &cap, " ");
+        spec_append(&buf, &len, &cap, g_spec_groups[chain[i]].name);
+    }
+    if (suffix != NULL && suffix[0] != '\0') {
+        if (len > 0) spec_append(&buf, &len, &cap, " ");
+        spec_append(&buf, &len, &cap, suffix);
+    }
+    if (buf == NULL) buf = spec_dup_bytes("", 0);
+    return buf;
+}
+
+/* kind: 0 = ok, 1 = spec failure, 2 = pending, 3 = error */
+static int spec_invoke_guarded(void *proc, int *kind, char **message) {
+    *kind = 0;
+    *message = NULL;
+    if (proc == NULL) return 0;
+    void *env = tash_try_begin();
+    if (setjmp(*(jmp_buf *)env) == 0) {
+        tash_proc_call_void(proc);
+        tash_try_end(env);
+        return 0;
+    }
+    void *exc = tash_exc_take();
+    tash_exc_pop();
+    const char *d = str_data(exc);
+    int64_t n = str_len(exc);
+    size_t plen = strlen(SPEC_FAIL_PREFIX);
+    if ((int64_t)plen <= n && memcmp(d, SPEC_FAIL_PREFIX, plen) == 0) {
+        *kind = 1;
+        *message = spec_dup_bytes(d + plen, (size_t)(n - (int64_t)plen));
+    } else if ((int64_t)(plen = strlen(SPEC_PENDING_PREFIX)) <= n &&
+               memcmp(d, SPEC_PENDING_PREFIX, plen) == 0) {
+        *kind = 2;
+        *message = spec_dup_bytes(d + plen, (size_t)(n - (int64_t)plen));
+    } else {
+        *kind = 3;
+        *message = spec_dup_bytes(d, n > 0 ? (size_t)n : 0);
+    }
+    return 1;
+}
+
+static int spec_example_matches(SpecExample *ex, const char *filter, char **out_name) {
+    char *name = spec_full_name(ex->group, ex->name);
+    if (filter != NULL && filter[0] != '\0' && strstr(name, filter) == NULL) {
+        free(name);
+        return 0;
+    }
+    if (out_name != NULL) *out_name = name;
+    else free(name);
+    return 1;
+}
+
+static int spec_group_has_active_examples(int gid, const char *filter) {
+    for (int i = 0; i < g_spec_example_count; i++) {
+        if (!spec_example_matches(&g_spec_examples[i], filter, NULL)) continue;
+        for (int g = g_spec_examples[i].group; g >= 0; g = g_spec_groups[g].parent) {
+            if (g == gid) return 1;
+        }
+    }
+    return 0;
+}
+
+static void spec_print_char(char ch, int verbose, const char *name) {
+    fputc(ch, stdout);
+    fflush(stdout);
+    if (verbose) printf(" %s\n", name);
+}
+
+int tash_spec_finish(void) {
+    if (g_spec_finished) return 0;
+    g_spec_finished = 1;
+    if (!g_spec_had_activity) return 0;
+    spec_ensure_root();
+    const char *filter_env = getenv("TASH_SPEC_FILTER");
+    const char *filter = (filter_env != NULL && filter_env[0] != '\0') ? filter_env : NULL;
+    int verbose = spec_env_enabled("TASH_SPEC_VERBOSE");
+    int fail_fast = spec_env_enabled("TASH_SPEC_FAIL_FAST");
+
+    struct timespec start_ts, end_ts;
+    clock_gettime(CLOCK_MONOTONIC, &start_ts);
+    int before_ran_count = g_spec_group_count;
+    unsigned char *before_ran = (unsigned char *)calloc((size_t)(before_ran_count > 0 ? before_ran_count : 1), 1);
+    int stop = 0;
+
+    for (int g = 0; g < g_spec_group_count && !stop; g++) {
+        if (!spec_group_has_active_examples(g, filter)) continue;
+        before_ran[g] = 1;
+        SpecGroup *grp = &g_spec_groups[g];
+        for (int h = 0; h < grp->before_all_count && !stop; h++) {
+            int kind = 0;
+            char *msg = NULL;
+            spec_invoke_guarded(grp->before_all[h], &kind, &msg);
+            if (kind != 0) {
+                char *name = spec_full_name(g, "before_all");
+                const char *text = msg != NULL && msg[0] != '\0' ? msg : "before_all hook failed";
+                if (kind == 1) spec_record_issue(&g_spec_failures, &g_spec_failure_count, &g_spec_failure_cap, name, text);
+                else spec_record_issue(&g_spec_errors, &g_spec_error_count, &g_spec_error_cap, name, text);
+                free(name);
+                free(msg);
+                if (fail_fast) stop = 1;
+            }
+        }
+    }
+
+    int ran = 0;
+    int passed = 0;
+    int failed = 0;
+    int errored = 0;
+    int pending_count = 0;
+
+    for (int i = 0; i < g_spec_example_count && !stop; i++) {
+        SpecExample *ex = &g_spec_examples[i];
+        char *name = NULL;
+        if (!spec_example_matches(ex, filter, &name)) continue;
+        ran++;
+        int kind = 0;
+        char *msg = NULL;
+
+        int chain[128];
+        int depth = 0;
+        for (int g = ex->group; g >= 0 && depth < 128; g = g_spec_groups[g].parent) {
+            chain[depth++] = g;
+        }
+        for (int c = depth - 1; c >= 0 && kind == 0; c--) {
+            SpecGroup *grp = &g_spec_groups[chain[c]];
+            for (int h = 0; h < grp->before_each_count && kind == 0; h++) {
+                spec_invoke_guarded(grp->before_each[h], &kind, &msg);
+            }
+        }
+
+        if (kind == 0) {
+            spec_invoke_guarded(ex->proc, &kind, &msg);
+        }
+
+        for (int c = 0; c < depth; c++) {
+            SpecGroup *grp = &g_spec_groups[chain[c]];
+            for (int h = grp->after_each_count - 1; h >= 0; h--) {
+                int hkind = 0;
+                char *hmsg = NULL;
+                spec_invoke_guarded(grp->after_each[h], &hkind, &hmsg);
+                if (hkind != 0) {
+                    if (kind == 0) {
+                        kind = hkind;
+                        msg = hmsg;
+                    } else {
+                        free(hmsg);
+                    }
+                }
+            }
+        }
+
+        if (kind == 0) {
+            passed++;
+            spec_print_char('.', verbose, name);
+        } else if (kind == 2) {
+            pending_count++;
+            spec_print_char('*', verbose, name);
+            free(msg);
+        } else if (kind == 1) {
+            failed++;
+            const char *text = msg != NULL && msg[0] != '\0' ? msg : "expectation failed";
+            spec_record_issue(&g_spec_failures, &g_spec_failure_count, &g_spec_failure_cap, name, text);
+            spec_print_char('F', verbose, name);
+            free(msg);
+            if (fail_fast) stop = 1;
+        } else {
+            errored++;
+            const char *text = msg != NULL && msg[0] != '\0' ? msg : "unhandled exception";
+            spec_record_issue(&g_spec_errors, &g_spec_error_count, &g_spec_error_cap, name, text);
+            spec_print_char('E', verbose, name);
+            free(msg);
+            if (fail_fast) stop = 1;
+        }
+        free(name);
+    }
+    if (ran > 0) fputc('\n', stdout);
+
+    for (int g = g_spec_group_count - 1; g >= 0; g--) {
+        if (!before_ran[g]) continue;
+        SpecGroup *grp = &g_spec_groups[g];
+        for (int h = 0; h < grp->after_all_count; h++) {
+            int kind = 0;
+            char *msg = NULL;
+            spec_invoke_guarded(grp->after_all[h], &kind, &msg);
+            if (kind != 0) {
+                char *name = spec_full_name(g, "after_all");
+                const char *text = msg != NULL && msg[0] != '\0' ? msg : "after_all hook failed";
+                if (kind == 1) spec_record_issue(&g_spec_failures, &g_spec_failure_count, &g_spec_failure_cap, name, text);
+                else spec_record_issue(&g_spec_errors, &g_spec_error_count, &g_spec_error_cap, name, text);
+                free(name);
+                free(msg);
+            }
+        }
+    }
+    free(before_ran);
+    (void)passed;
+    (void)failed;
+    (void)errored;
+
+    if (g_spec_failure_count > 0) {
+        printf("\nFailures:\n\n");
+        for (int i = 0; i < g_spec_failure_count; i++) {
+            printf("  %d) %s\n     %s\n\n", i + 1, g_spec_failures[i].name, g_spec_failures[i].message);
+        }
+    }
+    if (g_spec_error_count > 0) {
+        printf("\nErrors:\n\n");
+        for (int i = 0; i < g_spec_error_count; i++) {
+            printf("  %d) %s\n     %s\n\n", i + 1, g_spec_errors[i].name, g_spec_errors[i].message);
+        }
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &end_ts);
+    double elapsed = (double)(end_ts.tv_sec - start_ts.tv_sec) * 1000.0 +
+                     (double)(end_ts.tv_nsec - start_ts.tv_nsec) / 1000000.0;
+    printf("\nFinished in %.2f milliseconds\n", elapsed);
+    printf("%d example%s, %d failure%s",
+           ran, ran == 1 ? "" : "s",
+           g_spec_failure_count, g_spec_failure_count == 1 ? "" : "s");
+    if (g_spec_error_count > 0) {
+        printf(", %d error%s", g_spec_error_count, g_spec_error_count == 1 ? "" : "s");
+    }
+    if (pending_count > 0) {
+        printf(", %d pending", pending_count);
+    }
+    printf("\n");
+    fflush(stdout);
+    return (g_spec_failure_count + g_spec_error_count) > 0 ? 1 : 0;
+}

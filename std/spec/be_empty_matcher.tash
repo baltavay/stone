@@ -1,0 +1,18 @@
+require "./matcher"
+
+# Empty-string matcher: expect(string).to be_empty.
+module Spec::BeEmpty
+  include Spec::Matcher(String)
+
+  def matches(actual : String) : Bool
+    actual.length == 0
+  end
+
+  def failure_message(actual : String) : String
+    "expected string to be empty"
+  end
+
+  def negated_failure_message(actual : String) : String
+    "expected string not to be empty"
+  end
+end

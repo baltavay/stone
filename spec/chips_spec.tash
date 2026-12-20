@@ -1,0 +1,106 @@
+require "./support/spec_helper"
+
+describe "chips" do
+  it "installs transitive dependencies and uses them from tashc" do
+    SpecHelper.with_tmp do |tmp|
+      helper = tmp + "/helper"
+      greeter = tmp + "/greeter"
+      app = tmp + "/app"
+      SpecHelper.write(helper + "/chips.yml", "name: helper\nversion: 0.1.0\ndependencies:\n")
+      SpecHelper.write(helper + "/src/helper.tash", "module Helper\n  def self.message : String\n    \"helper\"\n  end\nend\n")
+      expect(SpecHelper.git_init_commit(helper, "init helper", "").ok?).to be_true
+
+      SpecHelper.write(greeter + "/chips.yml", "name: greeter\nversion: 0.1.0\ndependencies:\n  helper:\n    git: " + helper + "\n")
+      SpecHelper.write(greeter + "/src/greeter.tash", "require \"helper\"\n\nmodule Greeter\n  def self.message : String\n    \"hello from chip + \" + Helper.message\n  end\nend\n")
+      expect(SpecHelper.git_init_commit(greeter, "init greeter", "v0.1.0").ok?).to be_true
+
+      SpecHelper.write(app + "/chips.yml", "name: app\nversion: 0.1.0\ndependencies:\n  greeter:\n    git: " + greeter + "\n    version: 0.1.0\n")
+      SpecHelper.write(app + "/main.tash", "require \"greeter\"\nputs Greeter.message\n")
+
+      r = SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.chips_bin) + " install")
+      expect(r.ok?).to be_true
+      expect(SpecHelper.exists?(app + "/chips/greeter/src/greeter.tash")).to be_true
+      expect(SpecHelper.exists?(app + "/chips/helper/src/helper.tash")).to be_true
+      lock = SpecHelper.read(app + "/chips.lock")
+      expect(lock).to contain("commit:")
+      expect(lock).to contain("git:" + helper)
+
+      c = SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.tashc) + " main.tash -o app")
+      expect(c.ok?).to be_true
+      expect(SpecHelper.run_in(app, "./app").output).to eq("hello from chip + helper")
+    end
+  end
+
+  it "keeps locks reproducible until update and advances after update" do
+    SpecHelper.with_tmp do |tmp|
+      helper = tmp + "/helper"
+      greeter = tmp + "/greeter"
+      app = tmp + "/app"
+      SpecHelper.write(helper + "/chips.yml", "name: helper\nversion: 0.1.0\ndependencies:\n")
+      SpecHelper.write(helper + "/src/helper.tash", "module Helper\n  def self.message : String\n    \"helper\"\n  end\nend\n")
+      expect(SpecHelper.git_init_commit(helper, "init helper", "").ok?).to be_true
+      SpecHelper.write(greeter + "/chips.yml", "name: greeter\nversion: 0.1.0\ndependencies:\n  helper:\n    git: " + helper + "\n")
+      SpecHelper.write(greeter + "/src/greeter.tash", "require \"helper\"\n\nmodule Greeter\n  def self.message : String\n    \"hello from chip + \" + Helper.message\n  end\nend\n")
+      expect(SpecHelper.git_init_commit(greeter, "init greeter", "v0.1.0").ok?).to be_true
+      SpecHelper.write(app + "/chips.yml", "name: app\nversion: 0.1.0\ndependencies:\n  greeter:\n    git: " + greeter + "\n    version: 0.1.0\n")
+      SpecHelper.write(app + "/main.tash", "require \"greeter\"\nputs Greeter.message\n")
+      expect(SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.chips_bin) + " install").ok?).to be_true
+
+      lock_before = SpecHelper.read(app + "/chips.lock")
+      marker = "  greeter:\n"
+      idx = lock_before.index_of(marker)
+      expect(idx >= 0).to be_true
+      cpart = lock_before.substring(idx, lock_before.length - idx)
+      rel = cpart.index_of("commit:")
+      expect(rel >= 0).to be_true
+      cidx = idx + rel
+      commit_before = lock_before.substring(cidx + 7, 40).strip
+
+      SpecHelper.write(greeter + "/src/greeter.tash", "require \"helper\"\n\nmodule Greeter\n  def self.message : String\n    \"hello v2 + \" + Helper.message\n  end\nend\n")
+      expect(SpecHelper.git_commit(greeter, "v2", "v0.2.0").ok?).to be_true
+      expect(SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.chips_bin) + " install").ok?).to be_true
+      c = SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.tashc) + " main.tash -o app")
+      expect(c.ok?).to be_true
+      expect(SpecHelper.run_in(app, "./app").output).to eq("hello from chip + helper")
+      lock_after_plain = SpecHelper.read(app + "/chips.lock")
+      cpart2 = lock_after_plain.substring(idx, lock_after_plain.length - idx)
+      cidx2 = idx + cpart2.index_of("commit:")
+      expect(lock_after_plain.substring(cidx2 + 7, 40).strip).to eq(commit_before)
+
+      SpecHelper.write(app + "/chips.yml", "name: app\nversion: 0.1.0\ndependencies:\n  greeter:\n    git: " + greeter + "\n    version: 0.2.0\n")
+      u = SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.chips_bin) + " update")
+      expect(u.ok?).to be_true
+      c2 = SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.tashc) + " main.tash -o app")
+      expect(c2.ok?).to be_true
+      expect(SpecHelper.run_in(app, "./app").output).to eq("hello v2 + helper")
+      lock_after_update = SpecHelper.read(app + "/chips.lock")
+      cpart3 = lock_after_update.substring(idx, lock_after_update.length - idx)
+      cidx3 = idx + cpart3.index_of("commit:")
+      expect(lock_after_update.substring(cidx3 + 7, 40).strip != commit_before).to be_true
+    end
+  end
+
+  it "lists installed dependencies" do
+    SpecHelper.with_tmp do |tmp|
+      helper = tmp + "/helper"
+      app = tmp + "/app"
+      SpecHelper.write(helper + "/chips.yml", "name: helper\nversion: 0.1.0\ndependencies:\n")
+      SpecHelper.write(helper + "/src/helper.tash", "module Helper\n  def self.message : String\n    \"helper\"\n  end\nend\n")
+      expect(SpecHelper.git_init_commit(helper, "init helper", "").ok?).to be_true
+      SpecHelper.write(app + "/chips.yml", "name: app\nversion: 0.1.0\ndependencies:\n  helper:\n    git: " + helper + "\n")
+      expect(SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.chips_bin) + " install").ok?).to be_true
+      r = SpecHelper.run_in(app, SpecHelper.quote(SpecHelper.chips_bin) + " list")
+      expect(r.ok?).to be_true
+      expect(r.output).to contain("helper")
+    end
+  end
+
+  it "initializes a chips.yml manifest" do
+    SpecHelper.with_tmp do |tmp|
+      SpecHelper.mkdirs(tmp + "/initapp")
+      r = SpecHelper.run_in(tmp + "/initapp", SpecHelper.quote(SpecHelper.chips_bin) + " init")
+      expect(r.ok?).to be_true
+      expect(SpecHelper.exists?(tmp + "/initapp/chips.yml")).to be_true
+    end
+  end
+end

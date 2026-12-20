@@ -1,0 +1,8 @@
+module A
+  def one : Int
+    1
+  end
+  def two : Int
+    2
+  end
+end

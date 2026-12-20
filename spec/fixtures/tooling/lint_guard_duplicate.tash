@@ -1,0 +1,15 @@
+def value(x : Int) : Int
+  return 1 if x > 0
+  x + 1
+end
+
+def copy(x : Int) : Int
+  helper(x)
+  helper(x)
+  helper(x)
+  H.raw(x, "<div>")
+  H.raw(x, "<div>")
+  yield
+  yield
+  x
+end

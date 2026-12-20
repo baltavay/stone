@@ -1,0 +1,18 @@
+require "./matcher"
+
+# Truth matcher: expect(bool).to be_true.
+module Spec::BeTrue
+  include Spec::Matcher(Bool)
+
+  def matches(actual : Bool) : Bool
+    actual
+  end
+
+  def failure_message(actual : Bool) : String
+    "expected #{actual} to be true"
+  end
+
+  def negated_failure_message(actual : Bool) : String
+    "expected #{actual} not to be true"
+  end
+end

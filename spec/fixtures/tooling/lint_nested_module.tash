@@ -1,0 +1,5 @@
+module Outer::bad_name
+  def self.value : Int
+    1
+  end
+end

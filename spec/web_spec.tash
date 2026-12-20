@@ -1,0 +1,218 @@
+require "./support/spec_helper"
+require "./support/web_state"
+
+state = WebSpecState.new
+
+describe "web" do
+  before_all do
+    state.tmp = SpecHelper.tmpdir
+    tmp = state.tmp
+    state.base = "http://127.0.0.1:18044"
+    SpecHelper.write(tmp + "/public/css/probe.css", "body { color: red; }\n")
+    SpecHelper.write(tmp + "/multi.txt", "hello")
+    rdb = SpecHelper.run("sqlite3 " + SpecHelper.quote(tmp + "/mvc.db") + " \"create table widgets (id integer primary key, name text); insert into widgets (name) values ('a'), ('b');\"")
+    if !rdb.ok?
+      SpecHelper.fail_with("web db setup", rdb.output)
+    end
+    bin = SpecHelper.compile_ok(tmp, "web_app", SpecHelper.fixture("spec/fixtures/web_app.tash"), true)
+    state.bin = bin
+    inner = "echo $$ > " + SpecHelper.quote(tmp + "/server.pid") + "; exec env TASH_SPEC_WEB_TMP=" + SpecHelper.quote(tmp) + " " + SpecHelper.quote(bin) + " > " + SpecHelper.quote(tmp + "/server.log") + " 2>&1 < /dev/null"
+    start = "setsid -f sh -c " + SpecHelper.quote(inner)
+    rs = SpecHelper.run(start)
+    if !rs.ok?
+      SpecHelper.fail_with("web server start", rs.output)
+    end
+    ready = false
+    i = 0
+    while i < 100 && !ready
+      probe = SpecHelper.run("curl -s --max-time 1 " + SpecHelper.quote(state.base + "/"))
+      if probe.output == "home"
+        ready = true
+      else
+        SpecHelper.run("sleep 0.05")
+      end
+      i = i + 1
+    end
+    if !ready
+      SpecHelper.fail_with("web server ready", SpecHelper.read(tmp + "/server.log"))
+    end
+  end
+
+  after_all do
+    if state.tmp != ""
+      SpecHelper.run("cd " + SpecHelper.quote(state.tmp) + " && if [ -f server.pid ]; then kill $(cat server.pid) 2>/dev/null || true; fi")
+      SpecHelper.run("sleep 0.1")
+      SpecHelper.rm_rf(state.tmp)
+    end
+  end
+
+  it "serves the root route" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/"))
+    expect(r.output).to eq("home")
+  end
+
+  it "renders controller and view" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/mvc?name=Bob"))
+    expect(r.output).to eq("<p>Bob</p>")
+  end
+
+  it "uses the model with SQLite" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/mvc/model"))
+    expect(r.output).to eq("widgets=2")
+  end
+
+  it "reads query params and cookies" do
+    r = SpecHelper.run("curl -s --max-time 3 -H " + SpecHelper.quote("Cookie: a=hello") + " " + SpecHelper.quote(state.base + "/users/42?q=hello+world"))
+    expect(r.output).to eq("user 42 q=hello world cookie=hello")
+  end
+
+  it "prefers static routes over params" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/users/new"))
+    expect(r.output).to eq("new user")
+  end
+
+  it "matches wildcard paths" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/files/a/b/c"))
+    expect(r.output).to eq("file=a/b/c")
+  end
+
+  it "parses form params" do
+    r = SpecHelper.run("curl -s --max-time 3 -X POST -d 'name=Alice+B' " + SpecHelper.quote(state.base + "/form"))
+    expect(r.output).to eq("name=Alice B")
+  end
+
+  it "parses multipart form params and files" do
+    file_part = "file=@" + state.tmp + "/multi.txt;filename=note.txt"
+    r = SpecHelper.run("curl -s --max-time 3 -X POST -F 'name=Multi' -F 'tag=a' -F 'tag=b' -F " + SpecHelper.quote(file_part) + " " + SpecHelper.quote(state.base + "/form/multi"))
+    expect(r.output).to eq("name=Multi|tags=2:a|file=note.txt|data=hello")
+  end
+
+  it "normalizes trailing slashes" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/pathnorm/9/"))
+    expect(r.output).to eq("path=/pathnorm/9")
+  end
+
+  it "returns 405 with Allow for method mismatch" do
+    body = state.tmp + "/405.body"
+    hdr = state.tmp + "/405.hdr"
+    r = SpecHelper.run("curl -s --max-time 3 -o " + SpecHelper.quote(body) + " -D " + SpecHelper.quote(hdr) + " -w '%{http_code}' " + SpecHelper.quote(state.base + "/form"))
+    expect(r.output).to eq("405")
+    expect(SpecHelper.read(body)).to eq("Method Not Allowed")
+    expect(SpecHelper.read(hdr).downcase).to contain("allow: post")
+  end
+
+  it "supports any-method routes" do
+    r = SpecHelper.run("curl -s --max-time 3 -X POST " + SpecHelper.quote(state.base + "/any"))
+    expect(r.output).to eq("any POST POST")
+  end
+
+  it "allows method override from query" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/users/42?override=patch"))
+    expect(r.output).to eq("patched 42")
+  end
+
+  it "allows method override on POST" do
+    r = SpecHelper.run("curl -s --max-time 3 -X POST " + SpecHelper.quote(state.base + "/users/42?override=patch"))
+    expect(r.output).to eq("patched 42")
+  end
+
+  it "allows _method form override" do
+    r = SpecHelper.run("curl -s --max-time 3 -X POST -d '_method=delete' " + SpecHelper.quote(state.base + "/method-form"))
+    expect(r.output).to eq("override DELETE POST")
+  end
+
+  it "allows _method multipart override" do
+    r = SpecHelper.run("curl -s --max-time 3 -X POST -F '_method=put' " + SpecHelper.quote(state.base + "/method-multi"))
+    expect(r.output).to eq("override PUT POST")
+  end
+
+  it "redirects and sets cookies" do
+    hdr = state.tmp + "/redir.hdr"
+    SpecHelper.run("curl -s --max-time 3 -D " + SpecHelper.quote(hdr) + " -o /dev/null " + SpecHelper.quote(state.base + "/redir"))
+    h = SpecHelper.read(hdr)
+    expect(h).to contain("HTTP/1.1 303")
+    expect(h).to contain("Location: /")
+    expect(h.downcase).to contain("set-cookie: sid=abc")
+  end
+
+  it "returns JSON" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/json"))
+    expect(r.output).to eq("{\"ok\":true}")
+  end
+
+  it "handles request and response headers" do
+    hdr = state.tmp + "/headers.hdr"
+    body = state.tmp + "/headers.body"
+    cmd = "curl -s --max-time 3 -H 'X-Test: abc' -H 'X-Multi: one' -H 'X-Multi: two' -H 'X-Gone: bye' -D " + SpecHelper.quote(hdr) + " -o " + SpecHelper.quote(body) + " " + SpecHelper.quote(state.base + "/headers")
+    SpecHelper.run(cmd)
+    expect(SpecHelper.read(body)).to eq("x=abc|m=one|n=2|has=yes")
+    h = SpecHelper.read(hdr).downcase
+    expect(h).to contain("x-replaced: two")
+    expect(SpecHelper.count_occurrences(h, "x-replaced:")).to eq(1)
+    expect(SpecHelper.count_occurrences(h, "x-multi-out: ")).to eq(2)
+    expect(h).to contain("x-append: c")
+    expect(h.contains("x-gone:")).to be_false
+  end
+
+  it "serializes cookie options" do
+    hdr = state.tmp + "/cookies.hdr"
+    body = state.tmp + "/cookies.body"
+    cmd = "curl -s --max-time 3 -H 'Cookie: lang=en' -D " + SpecHelper.quote(hdr) + " -o " + SpecHelper.quote(body) + " " + SpecHelper.quote(state.base + "/cookies")
+    SpecHelper.run(cmd)
+    expect(SpecHelper.read(body)).to eq("lang=en|jar=en|has=yes")
+    h = SpecHelper.read(hdr).downcase
+    expect(h).to contain("set-cookie: pref=dark%20mode; path=/; domain=example.test; max-age=3600; httponly; secure; samesite=strict")
+    expect(h).to contain("set-cookie: opt=a%20b; path=/app; secure; samesite=lax")
+    expect(h).to contain("set-cookie: old=; path=/; max-age=0; httponly; samesite=lax")
+  end
+
+  it "returns 500 on unhandled errors" do
+    body = state.tmp + "/500.body"
+    r = SpecHelper.run("curl -s --max-time 3 -o " + SpecHelper.quote(body) + " -w '%{http_code}' " + SpecHelper.quote(state.base + "/boom"))
+    expect(r.output).to eq("500")
+    expect(SpecHelper.read(body)).to eq("Internal Server Error")
+  end
+
+  it "halts in before_routing" do
+    body = state.tmp + "/403.body"
+    r = SpecHelper.run("curl -s --max-time 3 -o " + SpecHelper.quote(body) + " -w '%{http_code}' " + SpecHelper.quote(state.base + "/?halt=1"))
+    expect(r.output).to eq("403")
+    expect(SpecHelper.read(body)).to eq("stopped")
+  end
+
+  it "renders custom 404" do
+    body = state.tmp + "/404.body"
+    r = SpecHelper.run("curl -s --max-time 3 -o " + SpecHelper.quote(body) + " -w '%{http_code}' " + SpecHelper.quote(state.base + "/missing"))
+    expect(r.output).to eq("404")
+    expect(SpecHelper.read(body)).to eq("custom-404")
+  end
+
+  it "halts in scoped middleware" do
+    body = state.tmp + "/api401.body"
+    r = SpecHelper.run("curl -s --max-time 3 -o " + SpecHelper.quote(body) + " -w '%{http_code}' " + SpecHelper.quote(state.base + "/api/items/1"))
+    expect(r.output).to eq("401")
+    expect(SpecHelper.read(body)).to eq("unauthorized")
+  end
+
+  it "runs global and scoped middleware in order" do
+    hdr = state.tmp + "/api.hdr"
+    body = state.tmp + "/api.body"
+    cmd = "curl -s --max-time 3 -H 'X-MW: x' -D " + SpecHelper.quote(hdr) + " -o " + SpecHelper.quote(body) + " " + SpecHelper.quote(state.base + "/api/items/7?token=ok")
+    SpecHelper.run(cmd)
+    expect(SpecHelper.read(body)).to eq("{\"id\":\"7\"}")
+    h = SpecHelper.read(hdr).downcase
+    expect(h).to contain("x-mw: outer")
+    expect(h).to contain("x-after: done")
+    expect(h).to contain("x-api: 1")
+  end
+
+  it "serves static files" do
+    r = SpecHelper.run("curl -s --max-time 3 " + SpecHelper.quote(state.base + "/css/probe.css"))
+    expect(r.output).to eq("body { color: red; }")
+  end
+
+  it "answers HEAD routes" do
+    r = SpecHelper.run("curl -s --max-time 3 -I " + SpecHelper.quote(state.base + "/users/1") + " | head -1 | awk '{print $2}'")
+    expect(r.output.strip).to eq("200")
+  end
+end

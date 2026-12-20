@@ -1,0 +1,12 @@
+# Shared state between web spec hooks and examples.
+module WebSpecState
+  tmp : String
+  base : String
+  bin : String
+
+  def initialize
+    @tmp = ""
+    @base = ""
+    @bin = ""
+  end
+end

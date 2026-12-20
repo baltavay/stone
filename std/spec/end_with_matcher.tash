@@ -1,0 +1,23 @@
+require "./matcher"
+
+# Suffix matcher: expect(string).to end_with(suffix).
+module Spec::EndWith
+  include Spec::Matcher(String)
+
+  expected : String
+
+  def initialize(@expected : String)
+  end
+
+  def matches(actual : String) : Bool
+    actual.ends_with(@expected)
+  end
+
+  def failure_message(actual : String) : String
+    "expected #{actual} to end with #{@expected}"
+  end
+
+  def negated_failure_message(actual : String) : String
+    "expected #{actual} not to end with #{@expected}"
+  end
+end

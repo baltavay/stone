@@ -1,0 +1,23 @@
+require "./matcher"
+
+# Substring matcher: expect(string).to contain(part).
+module Spec::Contain
+  include Spec::Matcher(String)
+
+  expected : String
+
+  def initialize(@expected : String)
+  end
+
+  def matches(actual : String) : Bool
+    actual.contains(@expected)
+  end
+
+  def failure_message(actual : String) : String
+    "expected #{actual} to contain #{@expected}"
+  end
+
+  def negated_failure_message(actual : String) : String
+    "expected #{actual} not to contain #{@expected}"
+  end
+end

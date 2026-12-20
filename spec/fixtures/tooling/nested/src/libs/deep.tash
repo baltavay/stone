@@ -1,0 +1,10 @@
+module Outer
+  module Inner
+    def self.value : Int
+      42
+    end
+    private def helper : Int
+      1
+    end
+  end
+end

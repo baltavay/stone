@@ -1,0 +1,7 @@
+def  main : Int
+    x=1+2  
+  if x>2
+    puts   "hi"   
+  end
+  x
+end

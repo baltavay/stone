@@ -1,0 +1,9 @@
+# Base trait implemented by all expectation matchers.
+module Spec::Matcher(T)
+
+  abstract def matches(actual : T) : Bool
+
+  abstract def failure_message(actual : T) : String
+
+  abstract def negated_failure_message(actual : T) : String
+end

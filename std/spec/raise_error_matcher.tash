@@ -1,0 +1,41 @@
+require "./matcher"
+
+# Exception matcher for Proc(Void) values.
+module Spec::RaiseError
+  include Spec::Matcher(Proc(Void))
+
+  expected : String
+
+  def initialize(@expected : String = "")
+  end
+
+  def matches(actual : Proc(Void)) : Bool
+    got = false
+    message = ""
+    begin
+      actual.call
+    rescue => e
+      got = true
+      message = e
+    end
+    return false unless got
+
+    @expected == "" || message == @expected
+  end
+
+  def failure_message(actual : Proc(Void)) : String
+    if @expected == ""
+      "expected proc to raise an error"
+    else
+      "expected proc to raise error #{@expected}"
+    end
+  end
+
+  def negated_failure_message(actual : Proc(Void)) : String
+    if @expected == ""
+      "expected proc not to raise an error"
+    else
+      "expected proc not to raise error #{@expected}"
+    end
+  end
+end

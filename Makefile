@@ -3,7 +3,7 @@ CFLAGS ?= -O2 -std=c11 -Wall -Wextra
 
 COMPILER_SRCS := compiler/tashc_main.c compiler/parser.c compiler/lexer.c compiler/util.c compiler/codegen.c
 
-all: build/tashc build/chips build/tash-lsp build/tashfmt build/runtime.o build/std_runtime.o
+all: build/tashc build/tash build/chips build/tash-lsp build/tashfmt build/runtime.o build/std_runtime.o
 
 build:
 	mkdir -p build
@@ -13,6 +13,9 @@ build/tinygen.o: vendor/tinygen/src/tinygen.c vendor/tinygen/include/tinygen.h |
 
 build/tashc: $(COMPILER_SRCS) compiler/tashc.h build/tinygen.o | build
 	$(CC) $(CFLAGS) -Icompiler -Ivendor/tinygen/include $(COMPILER_SRCS) build/tinygen.o -o $@ -lm
+
+build/tash: build/tashc
+	ln -sf tashc build/tash
 
 build/chips: tools/chips.c | build
 	$(CC) $(CFLAGS) tools/chips.c -o $@
@@ -30,12 +33,7 @@ build/std_runtime.o: runtime/std_runtime.c runtime/runtime.h | build
 	$(CC) $(CFLAGS) -pthread -Iruntime -c runtime/std_runtime.c -o $@
 
 test: all
-	bash tests/run_tests.sh
-	bash tests/run_chips_tests.sh
-	bash tests/run_std_tests.sh
-	bash tests/run_extended_std_tests.sh
-	bash tests/run_tooling_tests.sh
-	bash tests/run_web_tests.sh
+	./build/tash spec
 
 clean:
 	rm -rf build

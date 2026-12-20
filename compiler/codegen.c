@@ -1101,11 +1101,11 @@ static ModuleDecl *instantiate_generic_module(Compiler *c, ModuleDecl *tmpl,
     }
     for (int i = 0; i < tmpl->include_count; i++) {
         cg_module_add_string(&inst->includes, &inst->include_count, &inst->include_cap,
-                             xstrdup(tmpl->includes[i]));
+                             subst_type_name_str(tmpl->includes[i], tmpl, inst));
     }
     for (int i = 0; i < tmpl->extend_count; i++) {
         cg_module_add_string(&inst->extends, &inst->extend_count, &inst->extend_cap,
-                             xstrdup(tmpl->extends[i]));
+                             subst_type_name_str(tmpl->extends[i], tmpl, inst));
     }
     program_add_module(c->prog, inst);
     resolve_module(c, inst);
@@ -1274,6 +1274,15 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_cache_set", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
     { "tash_cache_clear", TYG_VOID, 0, { 0 } },
     { "tash_gzip_compress", TYG_PTR, 1, { TYG_PTR } },
+    { "tash_spec_begin_group", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_spec_end_group", TYG_VOID, 0, { 0 } },
+    { "tash_spec_add_example", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
+    { "tash_spec_before_each", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_spec_after_each", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_spec_before_all", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_spec_after_all", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_spec_fail", TYG_VOID, 1, { TYG_PTR } },
+    { "tash_spec_pending", TYG_VOID, 1, { TYG_PTR } },
     { "tash_bcrypt_verify", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
     { "tash_bcrypt_hash", TYG_PTR, 1, { TYG_PTR } },
     { "tash_session_create", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
@@ -1382,6 +1391,15 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Http.close", "tash_http_close", "Void", 1, { "Int" } },
     { "Std::Http.serve_static", "tash_http_serve_static", "Bool", 3, { "Std::Http::Context", "String", "String" } },
     { "Std::Compression.gzip", "tash_gzip_compress", "String", 1, { "String" } },
+    { "Std::SpecRunner.begin_group", "tash_spec_begin_group", "Void", 1, { "String" } },
+    { "Std::SpecRunner.end_group", "tash_spec_end_group", "Void", 0, { 0 } },
+    { "Std::SpecRunner.add_example", "tash_spec_add_example", "Void", 2, { "String", "Proc(Void)" } },
+    { "Std::SpecRunner.before_each", "tash_spec_before_each", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.after_each", "tash_spec_after_each", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.before_all", "tash_spec_before_all", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.after_all", "tash_spec_after_all", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.fail", "tash_spec_fail", "Void", 1, { "String" } },
+    { "Std::SpecRunner.pending", "tash_spec_pending", "Void", 1, { "String" } },
     { "Std::Buf.new", "tash_buf_new", "Int", 0, { 0 } },
     { "Std::Buf.reserve", "tash_buf_reserve", "Void", 2, { "Int", "Int" } },
     { "Std::Buf.append", "tash_buf_append", "Void", 2, { "Int", "String" } },

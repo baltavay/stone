@@ -1,0 +1,3 @@
+def helper_def : Int
+  7
+end

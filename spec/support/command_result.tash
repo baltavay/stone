@@ -1,0 +1,12 @@
+# Captured result of a shell command run by the spec helper suite.
+module SpecCommandResult
+  status : Int
+  output : String
+
+  def initialize(@status : Int, @output : String)
+  end
+
+  def ok? : Bool
+    @status == 0
+  end
+end

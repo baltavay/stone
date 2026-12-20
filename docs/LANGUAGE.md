@@ -55,8 +55,10 @@ Compiler modes:
 | `tashc --check --override path source input.tash` | type-check only | use `source` instead of disk contents for required file `path` (editor unsaved buffers) |
 
 Rich diagnostics report `file:line:column`, the offending source line, and a caret span;
-see §15. `make test` builds everything and runs `tests/run_tests.sh`,
-`tests/run_chips_tests.sh`, `tests/run_std_tests.sh`, and `tests/run_tooling_tests.sh`.
+see §15. `make test` builds everything and runs `./build/tash spec`, which discovers
+`spec/**/*_spec.tash` and executes the Crystal-style spec suite. Run specific files with
+`./build/tash spec spec/compiler_spec.tash`; `--release`, `--verbose`, `--fail-fast`, and
+`-e <pattern>` are supported.
 
 The compiler itself is written in C11 (`compiler/`), vendored tinygen
 (`vendor/tinygen/`), runtime in C (`runtime/`). No Python or Crystal is required.
@@ -1417,19 +1419,28 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - `build/tash-lsp`: stdio JSON-RPC language server with full-text sync, diagnostics pushed
   on open/change, hover, go-to-definition, document symbols, and keyword/builtin completion.
 - Tree-sitter grammar plus highlight queries under `editors/tree-sitter-tash/`.
-- Positive tests for hello, polymorphism (native + release), control flow, required files,
+- Crystal-style spec framework (`require "spec"`, `tash spec`): `describe`/`context`,
+  `it`, `before_all`/`after_all`/`before_each`/`after_each`, `pending`/`skip`,
+  `expect(x).to` / `.not_to` matchers (`eq`, `be_true`, `be_false`, `contain`,
+  `start_with`, `end_with`, `be_empty`, `be_close`, `raise_error`), `expect_raises`,
+  filtering (`-e`), `--fail-fast`, `--verbose`, Crystal-like failure/error reporting and
+  nonzero exit status. The suite lives in `spec/**/*_spec.tash` and runs via `make test`
+  (`./build/tash spec`, alias of `./build/tashc spec`).
+  Positive tests for hello, polymorphism (native + release), control flow, required files,
   primitives/features (Int32, Float, Bool, fields, compound assignment, interpolation,
   comparisons), all Ruby-style loops (native + release), conditionals/ternary/expression
   if/case/switches (native + release), union switches (native + release), error handling
   (native + release), namespace/qualified-name tests (native + release), panic/unwrap
-  runtime failures, and explicit-main exit status; `tests/run_chips_tests.sh` covers
-  install/transitive/lock/update/list/init via local git repos; `tests/run_std_tests.sh`
-  covers the core std modules in native/release modes, individual submodule loading,
-  assertion and negative-exponent panics, and missing std module diagnostics;
-  `tests/run_extended_std_tests.sh` covers String methods, JSON parse/build/stringify/errors
-  (including release), SQLite, Redis (when reachable), and the Crystal-style HTTP context
-  handler (dynamic path/query/status/print, bind_tcp output, clean max-request shutdown);
-  negative tests for
+  runtime failures, explicit-main exit status, generic module include substitution;
+  `spec/chips_spec.tash` covers install/transitive/lock/update/list/init via local git
+  repos; `spec/std_spec.tash` covers the core std modules in native/release modes,
+  individual submodule loading, assertion and negative-exponent panics, and missing std
+  module diagnostics; `spec/extended_std_spec.tash` covers String methods, JSON
+  parse/build/stringify/errors (including release), SQLite, Redis (when reachable), and
+  the Crystal-style HTTP context handler (dynamic path/query/status/print, bind_tcp
+  output, clean max-request shutdown); `spec/tooling_spec.tash` covers diagnostics, LSP,
+  formatter, linter and tree-sitter; `spec/web_spec.tash` covers the web framework and
+  `spec/spec_spec.tash` covers the spec runner itself; negative tests for
   constraint violation, missing mixin field, conflicting mixin methods, bad union member,
   `break`/`redo` outside a loop, non-integer `for` range, non-integer `.times` receiver,
   missing expression-else, zero step, `unless elsif`, unsupported module value-case subject,

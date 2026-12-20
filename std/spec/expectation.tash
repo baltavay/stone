@@ -1,0 +1,22 @@
+require "./matcher"
+require "../system/spec_runner"
+
+# Expectation wrapper returned by top-level `expect(value)`.
+module Spec::Expectation(T)
+  actual : T
+
+  def initialize(@actual : T)
+  end
+
+  def to(matcher : Spec::Matcher(T)) : Void
+    Std::SpecRunner.fail(matcher.failure_message(@actual)) unless matcher.matches(@actual)
+  end
+
+  def not_to(matcher : Spec::Matcher(T)) : Void
+    Std::SpecRunner.fail(matcher.negated_failure_message(@actual)) if matcher.matches(@actual)
+  end
+
+  def to_not(matcher : Spec::Matcher(T)) : Void
+    not_to(matcher)
+  end
+end

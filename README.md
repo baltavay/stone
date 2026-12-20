@@ -201,6 +201,7 @@ make                     # build/tashc, build/chips, build/tash-lsp, runtime obj
 ./build/tashc --emit-c examples/hello.tash -o hello.c        # C only
 ./build/tashc --check examples/hello.tash                    # type-check only, no link
 ./build/tashc --check --json-diagnostics bad.tash            # machine-readable diagnostics
+./build/tash spec                                            # run the spec suite (like `crystal spec`)
 make test
 bash bench/hello_web.sh                                      # release hello world + oha benchmark
 bash bench/algorithms/run.sh                                 # algorithms vs C/C++/Rust/Crystal/Zig
@@ -212,6 +213,35 @@ Successful `tashc` builds print a Cargo-style status line to stderr, for example
 Top-level statements are the script entry point (exit 0), like Crystal/Ruby. If a program
 has no top-level statements, an explicit `def main : Int` is used and its return value is
 the process exit status.
+
+## Spec tests
+
+Tash ships a Crystal-style spec framework (`require "spec"`):
+
+```tash
+require "spec"
+
+describe "Math" do
+  it "adds" do
+    expect(1 + 1).to eq(2)
+  end
+
+  it "handles errors" do
+    expect_raises("boom") do
+      raise "boom"
+    end
+  end
+end
+```
+
+Run all `spec/**/*_spec.tash` files with `./build/tash spec` (equivalently
+`./build/tashc spec`), or pass explicit files/directories. Options: `--release`,
+`--verbose`, `--fail-fast`, and `-e <pattern>` to filter examples. Spec binaries
+exit nonzero on failures/errors and print a Crystal-like summary
+(`N examples, N failures, N errors`). Matchers include `eq`, `be_true`,
+`be_false`, `contain`, `start_with`, `end_with`, `be_empty`, `be_close`, and
+`raise_error`, plus `not_to`/`to_not`. Hooks: `before_all`, `after_all`,
+`before_each`, `after_each`; `pending`/`skip` mark pending examples.
 
 ## Diagnostics and editor tooling
 
@@ -230,7 +260,7 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 
 - `compiler/` — C11 compiler: lexer, parser, AST, type checker + tinygen codegen
 - `runtime/` — C runtime with Boehm GC, strings, union boxes, `puts` helpers
-- `std/` — minimal standard library (`Math`, `String`, `Assert`, `Json`, `Sqlite`, `Redis`, `Http`)
+- `std/` — minimal standard library (`Math`, `String`, `Assert`, `Json`, `Sqlite`, `Redis`, `Http`, `Spec`)
 - `runtime/std_runtime.c` — C runtime backing JSON, SQLite, Redis, epoll HTTP server
 - `bench/hello_web.sh` — reproducible release hello-world HTTP benchmark
 - `bench/algorithms/` — algorithmic benchmark against C, C++, Rust, Crystal, and Zig
@@ -241,4 +271,5 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 - `vendor/tinygen/` — vendored tinygen AOT backend (zlib license)
 - `docs/LANGUAGE.md` — full language reference, grammar, semantics, implementation status,
   tooling, and C-parity roadmap
-- `examples/`, `tests/` — runnable examples and test suite
+- `examples/`, `tests/` — runnable examples and language fixtures
+- `spec/` — real Tash spec suite run by `tash spec`

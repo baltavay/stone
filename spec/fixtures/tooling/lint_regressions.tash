@@ -1,0 +1,32 @@
+module LintRegression
+  def self.build : Int
+    1
+  end
+
+  def defaulted(x : Int = 1) : Int
+    x
+  end
+
+  def named(a : Int, *, b : Int = 2, c : Int) : Int
+    a + b + c
+  end
+
+  def apply(context : Ctx, value : String) : Int
+    context.response.body = value
+    if context.limit > value.length || value.length - context.limit > 10
+      return 2
+    end
+    if !context.enabled
+      return 3
+    else
+      return 4
+    end
+  end
+
+  def trailing(a : Int,
+               b : Int) : Int
+    a + b
+  end
+end
+
+alias Shape = LintRegression | String

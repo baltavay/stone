@@ -1,0 +1,23 @@
+require "./matcher"
+
+# Equality matcher: expect(value).to eq(expected).
+module Spec::Eq(T)
+  include Spec::Matcher(T)
+
+  expected : T
+
+  def initialize(@expected : T)
+  end
+
+  def matches(actual : T) : Bool
+    actual == @expected
+  end
+
+  def failure_message(actual : T) : String
+    "expected #{actual} to eq #{@expected}"
+  end
+
+  def negated_failure_message(actual : T) : String
+    "expected #{actual} not to eq #{@expected}"
+  end
+end

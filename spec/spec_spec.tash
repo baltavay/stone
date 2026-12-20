@@ -1,0 +1,82 @@
+require "./support/spec_helper"
+
+describe "spec framework" do
+  it "runs a passing spec with zero failures" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/pass_spec.tash"
+      text = "require \"spec\"\n\ndescribe \"passing\" do\n  it \"adds\" do\n    expect(1 + 1).to eq(2)\n    expect(\"hello\").to contain(\"ell\")\n  end\nend\n"
+      SpecHelper.write(path, text)
+      r = SpecHelper.run(SpecHelper.tashc + " spec " + SpecHelper.quote(path))
+      expect(r.status).to eq(0)
+      expect(r.output).to contain("1 example, 0 failures")
+      expect(r.output).to contain("Finished in ")
+    end
+  end
+
+  it "reports failures with example names and exits nonzero" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/fail_spec.tash"
+      text = "require \"spec\"\n\ndescribe \"math\" do\n  it \"adds\" do\n    expect(1 + 1).to eq(3)\n  end\nend\n"
+      SpecHelper.write(path, text)
+      r = SpecHelper.run(SpecHelper.tashc + " spec " + SpecHelper.quote(path))
+      expect(r.status).to eq(1)
+      expect(r.output).to contain("Failures:")
+      expect(r.output).to contain("math adds")
+      expect(r.output).to contain("expected 2 to eq 3")
+      expect(r.output).to contain("1 example, 1 failure")
+    end
+  end
+
+  it "reports unhandled exceptions as errors and supports pending examples" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/error_spec.tash"
+      text = "require \"spec\"\n\ndescribe \"runtime\" do\n  it \"raises\" do\n    raise \"boom\"\n  end\n\n  it \"is pending\" do\n    pending(\"not yet\")\n  end\nend\n"
+      SpecHelper.write(path, text)
+      r = SpecHelper.run(SpecHelper.tashc + " spec " + SpecHelper.quote(path))
+      expect(r.status).to eq(1)
+      expect(r.output).to contain("Errors:")
+      expect(r.output).to contain("boom")
+      expect(r.output).to contain("1 error")
+      expect(r.output).to contain("1 pending")
+    end
+  end
+
+  it "runs before/after hooks in Crystal order" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/hooks_spec.tash"
+      log = tmp + "/hooks.log"
+      text = "require \"spec\"\n\ndescribe \"outer\" do\n  before_all do\n    puts \"before_all\"\n  end\n\n  before_each do\n    puts \"before_outer\"\n  end\n\n  after_each do\n    puts \"after_outer\"\n  end\n\n  describe \"inner\" do\n    before_each do\n      puts \"before_inner\"\n    end\n\n    after_each do\n      puts \"after_inner\"\n    end\n\n    it \"works\" do\n      puts \"example\"\n      expect(1).to eq(1)\n    end\n  end\n\n  after_all do\n    puts \"after_all\"\n  end\nend\n"
+      SpecHelper.write(path, text)
+      r = SpecHelper.run(SpecHelper.tashc + " spec " + SpecHelper.quote(path))
+      expect(r.status).to eq(0)
+      expect(r.output).to contain("before_all\nbefore_outer\nbefore_inner\nexample\nafter_inner\nafter_outer")
+      expect(r.output).to contain("after_all")
+      expect(r.output).to contain("1 example, 0 failures")
+    end
+  end
+
+  it "filters examples with -e and stops early with --fail-fast" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/filter_spec.tash"
+      text = "require \"spec\"\n\ndescribe \"suite\" do\n  it \"first\" do\n    expect(1).to eq(1)\n  end\n\n  it \"second\" do\n    expect(1).to eq(2)\n  end\nend\n"
+      SpecHelper.write(path, text)
+      filtered = SpecHelper.run(SpecHelper.tashc + " spec -e first " + SpecHelper.quote(path))
+      expect(filtered.status).to eq(0)
+      expect(filtered.output).to contain("1 example, 0 failures")
+      failed = SpecHelper.run(SpecHelper.tashc + " spec --fail-fast " + SpecHelper.quote(path))
+      expect(failed.status).to eq(1)
+      expect(failed.output).to contain("2 examples, 1 failure")
+    end
+  end
+
+  it "matches errors through raise_error and expect_raises" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/raise_spec.tash"
+      text = "require \"spec\"\n\ndescribe \"errors\" do\n  it \"matches a proc\" do\n    p : Proc(Void) = proc do\n      raise \"boom\"\n    end\n    expect(p).to raise_error(\"boom\")\n  end\n\n  it \"uses expect_raises\" do\n    expect_raises(\"bang\") do\n      raise \"bang\"\n    end\n  end\nend\n"
+      SpecHelper.write(path, text)
+      r = SpecHelper.run(SpecHelper.tashc + " spec " + SpecHelper.quote(path))
+      expect(r.status).to eq(0)
+      expect(r.output).to contain("2 examples, 0 failures")
+    end
+  end
+end

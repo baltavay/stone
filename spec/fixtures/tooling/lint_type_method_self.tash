@@ -1,0 +1,10 @@
+module M
+
+  def self.first : Int
+    self.second
+  end
+
+  def self.second : Int
+    1
+  end
+end

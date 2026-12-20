@@ -1,0 +1,21 @@
+module Demo::Widget
+  name : String
+
+  def initialize(@name : String)
+    @name
+  end
+
+  def title : String
+    @name
+  end
+
+  def self.build : Demo::Widget
+    new("x")
+  end
+end
+
+module Demo::Runner
+  def self.run(w : Demo::Widget) : String
+    w.title
+  end
+end

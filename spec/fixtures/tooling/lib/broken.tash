@@ -1,0 +1,3 @@
+def broken : Int
+  missing_symbol
+end

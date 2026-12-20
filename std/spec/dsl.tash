@@ -1,0 +1,118 @@
+require "../system/spec_runner"
+require "./matcher"
+require "./expectation"
+require "./eq_matcher"
+require "./be_true_matcher"
+require "./be_false_matcher"
+require "./contain_matcher"
+require "./start_with_matcher"
+require "./end_with_matcher"
+require "./be_empty_matcher"
+require "./be_close_matcher"
+require "./raise_error_matcher"
+
+# Top-level Crystal-style Spec DSL: describe, context, it, expect and matchers.
+def describe(name : String, block : Proc(Void)) : Void
+  Std::SpecRunner.begin_group(name)
+  begin
+    block.call
+  ensure
+    Std::SpecRunner.end_group
+  end
+end
+
+def context(name : String, block : Proc(Void)) : Void
+  describe(name, block)
+end
+
+def it(name : String, block : Proc(Void)) : Void
+  Std::SpecRunner.add_example(name, block)
+end
+
+def before_each(block : Proc(Void)) : Void
+  Std::SpecRunner.before_each(block)
+end
+
+def after_each(block : Proc(Void)) : Void
+  Std::SpecRunner.after_each(block)
+end
+
+def before_all(block : Proc(Void)) : Void
+  Std::SpecRunner.before_all(block)
+end
+
+def after_all(block : Proc(Void)) : Void
+  Std::SpecRunner.after_all(block)
+end
+
+def expect(value : T) : Spec::Expectation(T) forall T
+  Spec::Expectation(T).new(value)
+end
+
+def eq(expected : T) : Spec::Eq(T) forall T
+  Spec::Eq(T).new(expected)
+end
+
+def be_true : Spec::BeTrue
+  Spec::BeTrue.new
+end
+
+def be_false : Spec::BeFalse
+  Spec::BeFalse.new
+end
+
+def be_truthy : Spec::BeTrue
+  Spec::BeTrue.new
+end
+
+def be_falsey : Spec::BeFalse
+  Spec::BeFalse.new
+end
+
+def contain(expected : String) : Spec::Contain
+  Spec::Contain.new(expected)
+end
+
+def start_with(expected : String) : Spec::StartWith
+  Spec::StartWith.new(expected)
+end
+
+def end_with(expected : String) : Spec::EndWith
+  Spec::EndWith.new(expected)
+end
+
+def be_empty : Spec::BeEmpty
+  Spec::BeEmpty.new
+end
+
+def be_close(expected : Float, delta : Float) : Spec::BeClose
+  Spec::BeClose.new(expected, delta)
+end
+
+def raise_error(message : String = "") : Spec::RaiseError
+  Spec::RaiseError.new(message)
+end
+
+def pending(message : String = "") : Void
+  Std::SpecRunner.pending(message)
+end
+
+def skip(message : String = "") : Void
+  pending(message)
+end
+
+def expect_raises(message : String, block : Proc(Void)) : Void
+  got = false
+  actual = ""
+  begin
+    block.call
+  rescue => e
+    got = true
+    actual = e
+  end
+  unless got
+    Std::SpecRunner.fail("expected an exception to be raised")
+    return
+  end
+  Std::SpecRunner.fail("expected exception #{message}, got #{actual}") if actual != message
+end

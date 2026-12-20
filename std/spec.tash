@@ -1,0 +1,3 @@
+# Crystal-style spec framework: describe/it/expect + matchers.
+# Usage: require "spec" in spec files, run with `tashc spec`.
+require "./spec"

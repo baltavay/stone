@@ -1,0 +1,4 @@
+def main : Int
+  puts unknown_var
+  0
+end

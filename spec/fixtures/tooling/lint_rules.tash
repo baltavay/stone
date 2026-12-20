@@ -1,0 +1,25 @@
+module foo
+  def Bad() : Void
+    X=1
+    x  = 1
+    x = x
+    if !x
+      while true
+        break
+      end
+      while(x)
+        break
+      end
+      puts x == x
+      foo( x , y:Int)
+      foo do|x|
+        puts x
+      end
+      puts 100000
+      foo()
+      self.bad
+    end
+    #comment
+    #
+  end
+end

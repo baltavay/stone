@@ -1,0 +1,5 @@
+module App::Factory
+  def build : App::Widget
+    App::Widget.name
+  end
+end

@@ -1,0 +1,3 @@
+def call_helper : Int
+  helper_def()
+end

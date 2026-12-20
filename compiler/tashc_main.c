@@ -119,6 +119,18 @@ static char *find_project_root_for(const char *input) {
 }
 
 static char *resolve_std_require(const char *req) {
+    if (strcmp(req, "spec") == 0) {
+        char *root = find_repo_root();
+        char *base = xasprintf("%s/std/spec", root);
+        char *found = try_tash_path(base);
+        if (!found) {
+            struct stat st;
+            if (stat(base, &st) == 0 && S_ISDIR(st.st_mode)) found = xstrdup(base);
+        }
+        free(base);
+        free(root);
+        return found;
+    }
     if (strcmp(req, "std") != 0 && strncmp(req, "std/", 4) != 0) return NULL;
     char *root = find_repo_root();
     char *base = NULL;
@@ -309,11 +321,198 @@ static int run_command(char *const argv[]) {
     return 0;
 }
 
+typedef struct {
+    char **items;
+    int count;
+    int cap;
+} SpecPathList;
+
+static void spec_path_add(SpecPathList *list, const char *path) {
+    if (list->count == list->cap) {
+        list->cap = list->cap ? list->cap * 2 : 16;
+        list->items = xrealloc(list->items, sizeof(char *) * (size_t)list->cap);
+    }
+    list->items[list->count++] = xstrdup(path);
+}
+
+static void spec_collect_dir(SpecPathList *list, const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    char **names = NULL;
+    int count = 0, cap = 0;
+    struct dirent *ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        if (count == cap) {
+            cap = cap ? cap * 2 : 16;
+            names = xrealloc(names, sizeof(char *) * (size_t)cap);
+        }
+        names[count++] = xstrdup(ent->d_name);
+    }
+    closedir(d);
+    if (count > 1) qsort(names, (size_t)count, sizeof(char *), cmp_entry_names);
+    for (int i = 0; i < count; i++) {
+        char *full = xasprintf("%s/%s", dir, names[i]);
+        struct stat st;
+        if (stat(full, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                spec_collect_dir(list, full);
+            } else if (S_ISREG(st.st_mode) && ends_with(full, "_spec.tash")) {
+                spec_path_add(list, full);
+            }
+        }
+        free(full);
+        free(names[i]);
+    }
+    free(names);
+}
+
+static int run_command_status(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid < 0) fatal("fork failed: %s", strerror(errno));
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        fprintf(stderr, "tashc: cannot run %s: %s\n", argv[0], strerror(errno));
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) fatal("waitpid failed");
+    if (!WIFEXITED(status)) return 1;
+    return WEXITSTATUS(status);
+}
+
+static int run_spec_command(int argc, char **argv) {
+    bool release = false;
+    bool verbose = false;
+    bool fail_fast = false;
+    const char *filter = NULL;
+    SpecPathList paths;
+    memset(&paths, 0, sizeof(paths));
+    int argi = 2;
+    while (argi < argc) {
+        const char *a = argv[argi++];
+        if (strcmp(a, "--release") == 0) {
+            release = true;
+        } else if (strcmp(a, "--verbose") == 0 || strcmp(a, "-v") == 0) {
+            verbose = true;
+        } else if (strcmp(a, "--fail-fast") == 0) {
+            fail_fast = true;
+        } else if (strcmp(a, "-e") == 0 || strcmp(a, "--example") == 0) {
+            if (argi >= argc) fatal("%s requires a pattern", a);
+            filter = argv[argi++];
+        } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+            fprintf(stderr, "usage: tashc spec [--release] [--verbose] [--fail-fast] [-e pattern] [spec files or directories...]\n");
+            return 0;
+        } else if (a[0] == '-') {
+            fprintf(stderr, "tashc spec: unknown option '%s'\n", a);
+            return 2;
+        } else {
+            spec_path_add(&paths, a);
+        }
+    }
+    if (paths.count == 0) {
+        struct stat st;
+        if (stat("spec", &st) != 0 || !S_ISDIR(st.st_mode)) {
+            fatal("no spec files found (expected spec/**/*_spec.tash)");
+        }
+        spec_collect_dir(&paths, "spec");
+    } else {
+        SpecPathList expanded;
+        memset(&expanded, 0, sizeof(expanded));
+        for (int i = 0; i < paths.count; i++) {
+            struct stat st;
+            if (stat(paths.items[i], &st) != 0) {
+                fatal("cannot find spec path '%s': %s", paths.items[i], strerror(errno));
+            }
+            if (S_ISDIR(st.st_mode)) {
+                spec_collect_dir(&expanded, paths.items[i]);
+            } else {
+                spec_path_add(&expanded, paths.items[i]);
+            }
+        }
+        for (int i = 0; i < paths.count; i++) free(paths.items[i]);
+        free(paths.items);
+        paths = expanded;
+    }
+    if (paths.count == 0) {
+        fatal("no spec files found");
+    }
+    if (paths.count > 1) qsort(paths.items, (size_t)paths.count, sizeof(char *), cmp_entry_names);
+
+    char cwd[PATH_MAX];
+    if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), ".");
+    setenv("TASH_SPEC_ROOT", cwd, 1);
+    setenv("TASH_SPEC_VERBOSE", verbose ? "1" : "0", 1);
+    setenv("TASH_SPEC_FAIL_FAST", fail_fast ? "1" : "0", 1);
+    setenv("TASH_SPEC_FILTER", filter != NULL ? filter : "", 1);
+
+    Program prog;
+    memset(&prog, 0, sizeof(prog));
+    char *probe = xasprintf("%s/x", cwd);
+    g_project_root = find_project_root_for(probe);
+    free(probe);
+    char *spec_std = resolve_std_require("spec");
+    if (!spec_std) fatal("cannot locate std/spec");
+    load_file(&prog, spec_std);
+    free(spec_std);
+    for (int i = 0; i < paths.count; i++) {
+        load_file(&prog, paths.items[i]);
+    }
+    free(g_project_root);
+    g_project_root = NULL;
+
+    char output[PATH_MAX];
+    snprintf(output, sizeof(output), "/tmp/tash_spec_%ld", (long)getpid());
+    char *root = find_repo_root();
+    if (release) {
+        char c_path[PATH_MAX];
+        snprintf(c_path, sizeof(c_path), "/tmp/tash_spec_%ld.c", (long)getpid());
+        compile_program(&prog, c_path, true, false);
+        char *runtime_c = xasprintf("%s/runtime/runtime.c", root);
+        char *std_runtime_c = xasprintf("%s/runtime/std_runtime.c", root);
+        char *runtime_inc = xasprintf("%s/runtime", root);
+        char *cc_args[] = {
+            "cc", "-O2", "-std=c11", "-pthread", "-I", runtime_inc, c_path, runtime_c, std_runtime_c,
+            "-lgc", "-lsqlite3", "-lz", "-lm", "-lcrypt", "-o", output, NULL
+        };
+        if (run_command(cc_args) != 0) fatal("C compiler failed");
+        unlink(c_path);
+        free(runtime_c);
+        free(std_runtime_c);
+        free(runtime_inc);
+    } else {
+        char obj_path[PATH_MAX];
+        snprintf(obj_path, sizeof(obj_path), "/tmp/tash_spec_%ld.o", (long)getpid());
+        compile_program(&prog, obj_path, false, false);
+        char *runtime_o = xasprintf("%s/build/runtime.o", root);
+        char *std_runtime_o = xasprintf("%s/build/std_runtime.o", root);
+        if (access(runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", runtime_o);
+        if (access(std_runtime_o, F_OK) != 0) fatal("missing runtime object '%s' (run make first)", std_runtime_o);
+        char *link_args[] = { "cc", "-pthread", obj_path, runtime_o, std_runtime_o,
+            "-lgc", "-lsqlite3", "-lz", "-lm", "-lcrypt", "-o", output, NULL };
+        if (run_command(link_args) != 0) fatal("linker failed");
+        unlink(obj_path);
+        free(runtime_o);
+        free(std_runtime_o);
+    }
+    free(root);
+    char *run_args[] = { output, NULL };
+    int status = run_command_status(run_args);
+    unlink(output);
+    for (int i = 0; i < paths.count; i++) free(paths.items[i]);
+    free(paths.items);
+    return status;
+}
+
 static void usage(void) {
     fprintf(stderr, "usage: tashc [build] [--check] [--library] [--json-diagnostics] [--release] [--emit-c] [--override path source] [-o output] input.tash\n");
+    fprintf(stderr, "       tashc spec [--release] [--verbose] [--fail-fast] [-e pattern] [spec files or directories...]\n");
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "spec") == 0) {
+        return run_spec_command(argc, argv);
+    }
     int argi = 1;
     if (argi < argc && strcmp(argv[argi], "build") == 0) argi++;
     const char *input = NULL;

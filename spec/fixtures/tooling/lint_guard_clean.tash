@@ -1,0 +1,5 @@
+def value(x : Int) : Int
+  return 1 if x > 0
+
+  x + 1
+end

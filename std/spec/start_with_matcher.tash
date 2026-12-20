@@ -1,0 +1,23 @@
+require "./matcher"
+
+# Prefix matcher: expect(string).to start_with(prefix).
+module Spec::StartWith
+  include Spec::Matcher(String)
+
+  expected : String
+
+  def initialize(@expected : String)
+  end
+
+  def matches(actual : String) : Bool
+    actual.starts_with(@expected)
+  end
+
+  def failure_message(actual : String) : String
+    "expected #{actual} to start with #{@expected}"
+  end
+
+  def negated_failure_message(actual : String) : String
+    "expected #{actual} not to start with #{@expected}"
+  end
+end

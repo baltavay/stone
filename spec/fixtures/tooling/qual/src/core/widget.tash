@@ -1,0 +1,5 @@
+module App::Widget
+  def self.name : String
+    "widget"
+  end
+end

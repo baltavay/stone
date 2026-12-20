@@ -1,0 +1,9 @@
+require "./lib"
+
+module Demo::App
+  def self.main
+    w = Demo::Widget.new("hi")
+    w.title
+    Demo::Widget.build.title
+  end
+end

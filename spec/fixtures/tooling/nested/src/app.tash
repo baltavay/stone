@@ -1,0 +1,2 @@
+require "./libs"
+puts Outer::Inner.value()

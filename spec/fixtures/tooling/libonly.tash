@@ -1,0 +1,5 @@
+module LibOnly
+  def self.value : Int
+    3
+  end
+end

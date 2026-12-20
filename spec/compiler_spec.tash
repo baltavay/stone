@@ -1,0 +1,293 @@
+require "./support/spec_helper"
+
+describe "compiler" do
+  it "runs hello" do
+    SpecHelper.with_tmp do |tmp|
+      SpecHelper.check_both(tmp, "hello", SpecHelper.fixture("examples/hello.tash"), "Hello, world!")
+    end
+  end
+
+  it "runs polymorphism" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "name=disk\nname=disk\n42\n0\n12.56636\n12"
+      SpecHelper.check_both(tmp, "polymorphism", SpecHelper.fixture("examples/polymorphism.tash"), expected)
+    end
+  end
+
+  it "runs control flow" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "55\nnegative\nzero\npositive\n12\nab\ntrue\nsum=10, ok=true"
+      SpecHelper.check_both(tmp, "control_flow", SpecHelper.fixture("examples/control_flow.tash"), expected)
+    end
+  end
+
+  it "runs required modules" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "Hello from required module!"
+      SpecHelper.check_program(tmp, "require_demo", SpecHelper.fixture("examples/require_demo.tash"), expected, false)
+    end
+  end
+
+  it "runs features" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "12\n6\n5\n11\n22\n41\nfloat=3.75, bool=false, eq=true, neq=true"
+      SpecHelper.check_program(tmp, "features", SpecHelper.fixture("tests/cases/features.tash"), expected, false)
+    end
+  end
+
+  it "runs loops" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "0\n1\n2\n1\n3\nafter loop\n12\n0\n1\n3\n3\n3\n1\nlast-continue\nempty\ndo0\ndo1"
+      SpecHelper.check_both(tmp, "loops", SpecHelper.fixture("examples/loops.tash"), expected)
+    end
+  end
+
+  it "runs times" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "2\nt0\nt1\n6\nb0\nb1\n0\n1\n2\ndone"
+      SpecHelper.check_both(tmp, "times", SpecHelper.fixture("tests/cases/times.tash"), expected)
+    end
+  end
+
+  it "runs conditionals" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "unless-true\nunless-else\npost-if\npost-unless\n4\nt\nf\nbig\n7\n9\nnegative\nzero\npositive\nlow\nlow\nthree\nother\nletters\n100\ntwo-three"
+      SpecHelper.check_both(tmp, "conditionals", SpecHelper.fixture("tests/cases/conditionals_full.tash"), expected)
+    end
+  end
+
+  it "runs full loops" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "dw1\ndw2\nafter2\ndw3\nafter3\ndu1\ndu2\nk1\nk3\n8\nd3\nd2\nd1\ns1\ns3\ns5\ns7\ns9\nneg10\nneg7\nneg4\ndone\nt0\nt2\ni1\ni2\nredo\nn1\nn2\nloop-break\nfalse"
+      SpecHelper.check_both(tmp, "loops_full", SpecHelper.fixture("tests/cases/loops_full.tash"), expected)
+    end
+  end
+
+  it "runs case union" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "a=10\nbc\nbc\nA\nyes"
+      SpecHelper.check_both(tmp, "case_union", SpecHelper.fixture("tests/cases/case_union_full.tash"), expected)
+    end
+  end
+
+  it "runs error handling" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "true\n42\ntrue\nempty\nempty\nerror branch\ntrue:2.5\ntrue:false\n7\nbad-int\n17\ntrue:empty\ntrue:failed:5\ntrue\nfalse\n7\nfalse\ntrue\nnone branch\n8\ntrue"
+      SpecHelper.check_both(tmp, "error_handling", SpecHelper.fixture("tests/cases/error_handling_full.tash"), expected)
+    end
+  end
+
+  it "runs namespaces" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "outer-x\nThing\nouter-from-factory\nother\nnested\nnested\nouter-typed"
+      SpecHelper.check_both(tmp, "namespaces", SpecHelper.fixture("tests/cases/namespaces.tash"), expected)
+    end
+  end
+
+  it "runs extend dsl" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "hi Bob\nhi Bob\n42\nhi Ann\nshout hey"
+      SpecHelper.check_both(tmp, "extend_dsl", SpecHelper.fixture("tests/cases/extend_dsl.tash"), expected)
+    end
+  end
+
+  it "runs blocks" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "6\n7\n12\nbegin Hello\ninside\nend Hello\n4\n15\n6\n12"
+      SpecHelper.check_both(tmp, "blocks", SpecHelper.fixture("tests/cases/blocks.tash"), expected)
+    end
+  end
+
+  it "runs collections" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "5\n33\n5\n4\n2\n20\n99\neven=4\n0\n3\n11\ntrue\nfalse\ntrue\nfalse\na=11\nc=3\nfalse"
+      SpecHelper.check_both(tmp, "collections", SpecHelper.fixture("tests/cases/collections.tash"), expected)
+    end
+  end
+
+  it "runs array new" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "5\n0\n7\n0\n3\n0\nx\n0\n4\n5"
+      SpecHelper.check_both(tmp, "array_new", SpecHelper.fixture("tests/cases/array_new.tash"), expected)
+    end
+  end
+
+  it "runs loop bounds" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "23\n12\n0\n0\n0\n45\n3"
+      SpecHelper.check_both(tmp, "loop_bounds", SpecHelper.fixture("tests/cases/loop_bounds.tash"), expected)
+    end
+  end
+
+  it "runs procs" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "42\n14\n6\n5\n1\n3\n6\nHi Bob\n115\n15"
+      SpecHelper.check_both(tmp, "procs", SpecHelper.fixture("tests/cases/procs.tash"), expected)
+    end
+  end
+
+  it "runs modules and generics" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "5\nbox\n10\nhi\nbox\n7\nok\ntrue\nlocalhost:8080\n30\nguest\n8\n1\n2"
+      SpecHelper.check_both(tmp, "modules_generics", SpecHelper.fixture("tests/cases/modules_generics.tash"), expected)
+    end
+  end
+
+  it "runs args" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "16\n13\n26\n12\n8\n10\n9\n7\n14\n13\n1\n4\n5"
+      SpecHelper.check_both(tmp, "args", SpecHelper.fixture("tests/cases/args.tash"), expected)
+    end
+  end
+
+  it "runs exceptions" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "6\ncaught: negative\nafter\nrescued negative\nensure\nensure inner\nouter caught inner\nin rescue first\nensure runs\nouter: second\ninner again\nouter again\nensure return\n10\ndone"
+      SpecHelper.check_both(tmp, "exceptions", SpecHelper.fixture("tests/cases/exceptions.tash"), expected)
+    end
+  end
+
+  it "runs traits" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "circle\nhi circle\nrect\ncircle\nhi circle\ntrue\nfalse\ntrue\ncase circle circle\nhi Ann\n30\ntrue\ntrue\ntrue\nAnn\ntrue\nmixin\nhi mixin\nheld rect\n3\ncircle\nrect\ncircle\ncircle\nrect\nrect\nrect\nT:circle\nT:circle\n10\n0\nrect\n42\n1\n2\n3\ntouch one"
+      SpecHelper.check_both(tmp, "traits", SpecHelper.fixture("tests/cases/traits.tash"), expected)
+    end
+  end
+
+  it "loads required directories recursively" do
+    SpecHelper.with_tmp do |tmp|
+      app = tmp + "/reqapp"
+      SpecHelper.write(app + "/models/README.md", "not source\n")
+      SpecHelper.write(app + "/models/user.tash", "module ReqApp::Models::User\n  def self.name : String\n    \"user\"\n  end\nend\n")
+      SpecHelper.write(app + "/models/deep/role.tash", "module ReqApp::Models::Deep::Role\n  def self.label : String\n    \"admin\"\n  end\nend\n")
+      SpecHelper.write(app + "/controllers/users.tash", "module ReqApp::Controllers::Users\n  def self.show : String\n    ReqApp::Models::User.name() + \" \" + ReqApp::Models::Deep::Role.label()\n  end\nend\n")
+      SpecHelper.write(app + "/app.tash", "require \"./models\"\nrequire \"./controllers\"\nputs ReqApp::Controllers::Users.show()\n")
+      SpecHelper.check_program(tmp, "require_directory", app + "/app.tash", "user admin", false)
+    end
+  end
+
+  it "substitutes type parameters in included generic modules" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/generic_include.tash"
+      text = "module Named(T)\n  abstract def value : T\nend\n\n"
+      text = text + "module Box(T)\n  include Named(T)\n  x : T\n"
+      text = text + "  def initialize(@x : T)\n  end\n"
+      text = text + "  def value : T\n    @x\n  end\nend\n\n"
+      text = text + "b : Box(Int) = Box(Int).new(7)\nputs b.value\n"
+      SpecHelper.write(src, text)
+      SpecHelper.check_both(tmp, "generic_include", src, "7")
+    end
+  end
+
+  it "emits C output" do
+    SpecHelper.with_tmp do |tmp|
+      out = tmp + "/hello.c"
+      r = SpecHelper.run(SpecHelper.tashc + " --emit-c " + SpecHelper.quote(SpecHelper.fixture("examples/hello.tash")) + " -o " + SpecHelper.quote(out))
+      expect(r.ok?).to be_true
+      expect(SpecHelper.exists?(out)).to be_true
+      expect(SpecHelper.read(out).length > 0).to be_true
+    end
+  end
+
+  it "propagates explicit main exit status" do
+    SpecHelper.with_tmp do |tmp|
+      bin = SpecHelper.compile_ok(tmp, "main_exit", SpecHelper.fixture("tests/cases/main_exit.tash"), false)
+      r = SpecHelper.run_bin(bin)
+      expect(r.status).to eq(7)
+    end
+  end
+
+  describe "compile errors" do
+    it "rejects private access" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_private.tash"), "private method 'Safe.internal' is not accessible", tmp, "bad_private")
+      end
+    end
+
+    it "rejects missing keyword arguments" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_keyword.tash"), "missing keyword argument 'b' for 'k'", tmp, "bad_keyword")
+      end
+    end
+
+    it "rejects invalid trait implementations" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_trait_missing.tash"), "trait method 'Named#label' must be implemented by 'Bad'", tmp, "bad_trait_missing")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_trait_signature.tash"), "method 'Bad#label' does not match trait method 'Named#label' signature", tmp, "bad_trait_signature")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_trait_fields.tash"), "trait module 'Named' cannot declare fields", tmp, "bad_trait_fields")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_trait_new.tash"), "trait module 'Named' cannot be instantiated", tmp, "bad_trait_new")
+      end
+    end
+
+    it "rejects invalid type constraints and mixins" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_constraint.tash"), "constraint violation: Int64 does not include Named", tmp, "bad_constraint")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_mixin.tash"), "module 'Bad' has no field '@name'", tmp, "bad_mixin")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_union.tash"), "type 'C' is not a member of union 'U'", tmp, "bad_union")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_mixin_conflict.tash"), "conflicting mixin method 'same' in module 'C'", tmp, "bad_mixin_conflict")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_extend.tash"), "top-level extend refers to unknown module 'MissingModule'", tmp, "bad_extend")
+      end
+    end
+
+    it "rejects invalid control flow" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_break.tash"), "'break' outside a loop", tmp, "bad_break")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_for_range.tash"), "for range start must be integer, got Float64", tmp, "bad_for_range")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_times.tash"), "times requires an integer receiver, got String", tmp, "bad_times")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_if_expr_no_else.tash"), "if/unless expression requires an else branch", tmp, "bad_if_expr")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_case_expr_no_else.tash"), "case expression requires an else branch", tmp, "bad_case_expr")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_step_zero.tash"), "step cannot be 0", tmp, "bad_step_zero")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_unless_elsif.tash"), "'unless' does not support 'elsif'", tmp, "bad_unless_elsif")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_redo.tash"), "'redo' outside a loop", tmp, "bad_redo")
+      end
+    end
+
+    it "rejects invalid blocks and result helpers" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_case_value_subject.tash"), "case subject type M is not supported for value patterns", tmp, "bad_case_value_subject")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_do_block.tash"), "each requires Array, Slice, or Hash, got Int64", tmp, "bad_do_block")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_yield_outside.tash"), "'yield' outside a block call", tmp, "bad_yield_outside")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_block_missing.tash"), "uses 'yield' but was called without a block", tmp, "bad_block_missing")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_block_params.tash"), "block expects 3 parameter(s), but yield passes 2", tmp, "bad_block_params")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_ok_context.tash"), "Ok requires an expected Result(T, E) type context", tmp, "bad_ok_context")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_some_context.tash"), "Some requires an expected Option(T) type context", tmp, "bad_some_context")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_none_context.tash"), "None requires an expected Option(T) type context", tmp, "bad_none_context")
+      end
+    end
+
+    it "rejects invalid try expressions" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_try_nonresult.tash"), "try requires a Result(T, E) expression", tmp, "bad_try_nonresult")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_try_return_type.tash"), "try requires the enclosing function to return Result(T, E)", tmp, "bad_try_return_type")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_try_error_type.tash"), "try error type mismatch: expected Int64, got String", tmp, "bad_try_error_type")
+      end
+    end
+  end
+
+  describe "runtime panics" do
+    it "panics on unwrap and explicit panic" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.check_panic(tmp, "panic_unwrap", SpecHelper.fixture("tests/cases/panic_unwrap.tash"), "panic: unwrap on Err", false)
+        SpecHelper.check_panic(tmp, "panic_builtin", SpecHelper.fixture("tests/cases/panic_builtin.tash"), "panic: fatal error", false)
+      end
+    end
+
+    it "panics on invalid array length" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.check_panic(tmp, "panic_array_new_1", SpecHelper.fixture("tests/cases/panic_array_new.tash"), "panic: Array.new length must be non-negative", false)
+        SpecHelper.check_panic(tmp, "panic_array_new_2", SpecHelper.fixture("tests/cases/panic_array_new.tash"), "panic: Array.new length must be non-negative", true)
+      end
+    end
+
+    it "panics on loop array bounds" do
+      SpecHelper.with_tmp do |tmp|
+        SpecHelper.check_panic(tmp, "panic_loop_bounds_1", SpecHelper.fixture("tests/cases/panic_loop_bounds.tash"), "panic: Array index out of bounds", false)
+        SpecHelper.check_panic(tmp, "panic_loop_bounds_2", SpecHelper.fixture("tests/cases/panic_loop_bounds.tash"), "panic: Array index out of bounds", true)
+        SpecHelper.check_panic(tmp, "panic_loop_mutated_1", SpecHelper.fixture("tests/cases/panic_loop_mutated.tash"), "panic: Array index out of bounds", false)
+        SpecHelper.check_panic(tmp, "panic_loop_mutated_2", SpecHelper.fixture("tests/cases/panic_loop_mutated.tash"), "panic: Array index out of bounds", true)
+        SpecHelper.check_panic(tmp, "panic_loop_negative_1", SpecHelper.fixture("tests/cases/panic_loop_negative.tash"), "panic: Array index out of bounds", false)
+        SpecHelper.check_panic(tmp, "panic_loop_negative_2", SpecHelper.fixture("tests/cases/panic_loop_negative.tash"), "panic: Array index out of bounds", true)
+      end
+    end
+  end
+end
