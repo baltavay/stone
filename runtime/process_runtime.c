@@ -19,12 +19,18 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-/* A first-generation BEAM-inspired actor runtime.
+/* BEAM-inspired actor runtime.
  *
  * Tash processes are stackful green processes scheduled onto a pool of
  * pthread scheduler workers. Each process has its own stack and mailbox;
  * messages are copied. A process parks on receive/sleep/yield and a scheduler
  * worker switches to the next runnable process with swapcontext.
+ *
+ * Failure handling mirrors the core Erlang process model: panics and uncaught
+ * exceptions terminate only the current worker process, monitors receive
+ * DOWN messages, links propagate abnormal exits (or deliver EXIT messages
+ * when trap_exit is enabled), and process-local try/rescue state travels with
+ * the process across scheduler threads.
  *
  * The Boehm collector is shared and conservative. Suspended process stacks are
  * registered as GC roots, and the worker's GC stack bottom is switched while
@@ -67,10 +73,14 @@ typedef struct TashProcess {
     int64_t deadline_ms;
     int reductions;
     int has_deadline;
+    int failed;
+    int pending_fail;
+    int trap_exit;
+    int in_run_queue;
     void *start_proc;
     void *exc_state;
     void *exit_reason;
-    int failed;
+    void *pending_fail_reason;
     void *stack_base;
     size_t stack_size;
     size_t stack_map_len;
@@ -93,6 +103,12 @@ typedef struct TashMonitor {
     struct TashMonitor *next;
 } TashMonitor;
 
+typedef struct TashLink {
+    int64_t a;
+    int64_t b;
+    struct TashLink *next;
+} TashLink;
+
 static pthread_mutex_t g_conc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
 
@@ -102,6 +118,7 @@ static TashProcess *g_processes = NULL;
 static TashProcess *g_run_head = NULL;
 static TashProcess *g_run_tail = NULL;
 static TashMonitor *g_monitors = NULL;
+static TashLink *g_links = NULL;
 static TashProcess g_main_process;
 static pthread_t g_main_thread;
 static int g_main_thread_set = 0;
@@ -112,8 +129,13 @@ static int g_timer_started = 0;
 static _Thread_local TashProcess *tls_process = NULL;
 static _Thread_local TashScheduler *tls_scheduler = NULL;
 
-static void notify_monitors_locked(TashProcess *target, const char *reason, int64_t reason_len);
+static void *worker_loop(void *arg);
+static void *timer_loop(void *arg);
 static int enqueue_message_locked(TashProcess *target, void *message);
+static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t reason_len,
+                                    int failed, int current_thread);
+static void notify_links_locked(TashProcess *dying, const char *reason, int64_t reason_len, int failed);
+void tash_process_exit_self_raw(void *reason);
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -133,6 +155,14 @@ static void *copy_string_value(void *s) {
     const char *data = str_data_safe(s);
     int64_t len = str_len_safe(s);
     return tash_str_new(data, len);
+}
+
+static int reason_is_normal(const char *reason, int64_t len) {
+    return len == 6 && memcmp(reason, "normal", 6) == 0;
+}
+
+static int reason_is_kill(const char *reason, int64_t len) {
+    return len == 4 && memcmp(reason, "kill", 4) == 0;
 }
 
 static TashProcess *find_process_locked(int64_t pid) {
@@ -156,6 +186,8 @@ static TashProcess *find_name_locked(const char *name) {
 }
 
 static void enqueue_run_locked(TashProcess *p) {
+    if (p == NULL || p->in_run_queue) return;
+    p->in_run_queue = 1;
     p->next_run = NULL;
     if (g_run_tail == NULL) {
         g_run_head = p;
@@ -172,6 +204,7 @@ static TashProcess *dequeue_run_locked(void) {
     g_run_head = p->next_run;
     if (g_run_head == NULL) g_run_tail = NULL;
     p->next_run = NULL;
+    p->in_run_queue = 0;
     return p;
 }
 
@@ -213,6 +246,217 @@ static void mailbox_prepend_list_locked(TashProcess *p, TashMessage *head, TashM
     if (p->mail_tail == NULL) p->mail_tail = tail;
 }
 
+static void *make_prefixed_message(const char *prefix, const char *reason, int64_t reason_len) {
+    int64_t plen = (int64_t)strlen(prefix);
+    int64_t total = plen + reason_len;
+    char *buf = (char *)malloc((size_t)total + 1);
+    if (buf == NULL) return tash_str_empty();
+    memcpy(buf, prefix, (size_t)plen);
+    if (reason_len > 0) memcpy(buf + plen, reason, (size_t)reason_len);
+    buf[total] = '\0';
+    void *message = tash_str_new(buf, total);
+    free(buf);
+    return message;
+}
+
+static int enqueue_message_locked(TashProcess *target, void *message) {
+    if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
+    void *copy = copy_string_value(message);
+    mailbox_append_locked(target, copy);
+    if (target->is_main) {
+        pthread_cond_broadcast(&g_conc_cond);
+    } else if (target->state == PST_WAITING) {
+        target->state = PST_RUNNABLE;
+        enqueue_run_locked(target);
+        pthread_cond_broadcast(&g_conc_cond);
+    } else if (target->state == PST_PARKING) {
+        target->wake_pending = 1;
+        pthread_cond_broadcast(&g_conc_cond);
+    } else {
+        pthread_cond_broadcast(&g_conc_cond);
+    }
+    return 1;
+}
+
+static void enqueue_prefixed_message_locked(TashProcess *target, const char *prefix,
+                                            const char *reason, int64_t reason_len) {
+    if (target == NULL || !target->active || target->state == PST_DEAD) return;
+    void *message = make_prefixed_message(prefix, reason, reason_len);
+    (void)enqueue_message_locked(target, message);
+}
+
+static void notify_monitors_locked(TashProcess *target, const char *reason, int64_t reason_len) {
+    if (target == NULL) return;
+    if (reason == NULL || reason_len <= 0) {
+        reason = "error";
+        reason_len = 5;
+    }
+    char prefix[64];
+    int plen = snprintf(prefix, sizeof(prefix), "DOWN:%" PRId64 ":", target->pid);
+    if (plen < 0) plen = 0;
+    void *message = make_prefixed_message(prefix, reason, reason_len);
+    TashMonitor **pp = &g_monitors;
+    while (*pp != NULL) {
+        TashMonitor *m = *pp;
+        if (m->target_pid == target->pid) {
+            *pp = m->next;
+            TashProcess *watcher = find_process_locked(m->watcher_pid);
+            if (watcher != NULL) (void)enqueue_message_locked(watcher, message);
+            m->next = NULL;
+        } else {
+            pp = &m->next;
+        }
+    }
+}
+
+static int links_has_locked(int64_t a, int64_t b) {
+    TashLink *l = g_links;
+    while (l != NULL) {
+        if ((l->a == a && l->b == b) || (l->a == b && l->b == a)) return 1;
+        l = l->next;
+    }
+    return 0;
+}
+
+static int links_add_locked(int64_t a, int64_t b) {
+    if (a == b || links_has_locked(a, b)) return 1;
+    TashLink *l = (TashLink *)GC_MALLOC(sizeof(TashLink));
+    if (l == NULL) return 0;
+    l->a = a;
+    l->b = b;
+    l->next = g_links;
+    g_links = l;
+    return 1;
+}
+
+static int links_remove_locked(int64_t a, int64_t b) {
+    int removed = 0;
+    TashLink **pp = &g_links;
+    while (*pp != NULL) {
+        TashLink *l = *pp;
+        if ((l->a == a && l->b == b) || (l->a == b && l->b == a)) {
+            *pp = l->next;
+            l->next = NULL;
+            removed = 1;
+        } else {
+            pp = &l->next;
+        }
+    }
+    return removed;
+}
+
+static void set_pending_fail_locked(TashProcess *p, const char *reason, int64_t reason_len) {
+    if (p == NULL || p->state == PST_DEAD) return;
+    p->pending_fail = 1;
+    p->pending_fail_reason = tash_str_new(reason, reason_len);
+}
+
+static void cleanup_dead_process_locked(TashProcess *p) {
+    if (p == NULL) return;
+    if (p->stack_base != NULL) {
+        void *stack_low = (char *)p->stack_base + 4096;
+        void *stack_high = (char *)stack_low + p->stack_size;
+        GC_remove_roots(stack_low, stack_high);
+        munmap(p->stack_base, p->stack_map_len);
+        p->stack_base = NULL;
+    }
+    p->active = 0;
+    p->start_proc = NULL;
+    p->exc_state = NULL;
+    p->mail_head = NULL;
+    p->mail_tail = NULL;
+    if (p->name != NULL) {
+        free(p->name);
+        p->name = NULL;
+    }
+    if (!p->failed) {
+        TashProcess **pp = &g_processes;
+        while (*pp != NULL) {
+            if (*pp == p) {
+                *pp = p->next_all;
+                p->next_all = NULL;
+                break;
+            }
+            pp = &(*pp)->next_all;
+        }
+    }
+}
+
+static void notify_links_locked(TashProcess *dying, const char *reason, int64_t reason_len, int failed) {
+    if (dying == NULL) return;
+    TashProcess **targets = NULL;
+    int count = 0;
+    int cap = 0;
+    TashLink **pp = &g_links;
+    while (*pp != NULL) {
+        TashLink *l = *pp;
+        if (l->a == dying->pid || l->b == dying->pid) {
+            int64_t other_pid = l->a == dying->pid ? l->b : l->a;
+            *pp = l->next;
+            l->next = NULL;
+            TashProcess *other = find_process_locked(other_pid);
+            if (other != NULL && other != dying && other->active && other->state != PST_DEAD) {
+                if (count == cap) {
+                    cap = cap == 0 ? 8 : cap * 2;
+                    TashProcess **next = (TashProcess **)realloc(targets, sizeof(TashProcess *) * (size_t)cap);
+                    if (next == NULL) break;
+                    targets = next;
+                }
+                targets[count++] = other;
+            }
+        } else {
+            pp = &l->next;
+        }
+    }
+    char prefix[64];
+    int plen = snprintf(prefix, sizeof(prefix), "EXIT:%" PRId64 ":", dying->pid);
+    if (plen < 0) plen = 0;
+    for (int i = 0; i < count; i++) {
+        TashProcess *other = targets[i];
+        if (other == NULL || !other->active || other->state == PST_DEAD) continue;
+        if (other->trap_exit) {
+            enqueue_prefixed_message_locked(other, prefix, reason, reason_len);
+        } else if (failed) {
+            mark_process_dead_locked(other, reason, reason_len, 1, 0);
+        }
+    }
+    free(targets);
+}
+
+static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t reason_len,
+                                     int failed, int current_thread) {
+    if (p == NULL || p->state == PST_DEAD) return;
+    if (reason == NULL || reason_len < 0) {
+        reason = "error";
+        reason_len = 5;
+    }
+    if (!current_thread && (p->state == PST_RUNNING || p->state == PST_PARKING ||
+                            p->state == PST_YIELDING)) {
+        set_pending_fail_locked(p, reason, reason_len);
+        if (p->state == PST_PARKING || p->state == PST_YIELDING) {
+            p->wake_pending = 1;
+        }
+        pthread_cond_broadcast(&g_conc_cond);
+        return;
+    }
+    if (!current_thread && p->is_main) {
+        set_pending_fail_locked(p, reason, reason_len);
+        pthread_cond_broadcast(&g_conc_cond);
+        return;
+    }
+    p->state = PST_DEAD;
+    p->failed = failed ? 1 : 0;
+    p->exit_reason = failed ? tash_str_new(reason, reason_len) : NULL;
+    p->has_deadline = 0;
+    p->wake_pending = 0;
+    p->wait_kind = WAIT_NONE;
+    notify_monitors_locked(p, reason, reason_len);
+    notify_links_locked(p, reason, reason_len, failed);
+    if (!current_thread && !p->is_main) {
+        enqueue_run_locked(p);
+    }
+}
+
 /* Boehm stack-bottom switch. */
 typedef struct StackBaseArg {
     void *base;
@@ -238,14 +482,9 @@ static void process_trampoline(void) {
     if (p != NULL && p->start_proc != NULL) {
         tash_proc_call_void(p->start_proc);
     }
-    /* Tash runs until it returns or calls receive/sleep; bootstrap processes
-     * simply exit when their closure returns. */
     pthread_mutex_lock(&g_conc_lock);
-    if (p != NULL) {
-        p->state = PST_DEAD;
-        p->failed = 0;
-        p->exit_reason = NULL;
-        notify_monitors_locked(p, "normal", 6);
+    if (p != NULL && p->state != PST_DEAD) {
+        mark_process_dead_locked(p, "normal", 6, 0, 1);
     }
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
@@ -303,17 +542,6 @@ static void register_process_locked(TashProcess *p) {
     g_processes = p;
 }
 
-static void maybe_register_name_locked(TashProcess *p, const char *name, int64_t *out_pid, int *out_ok) {
-    if (name == NULL) return;
-    TashProcess *existing = find_name_locked(name);
-    if (existing != NULL && existing != p && existing->active && existing->state != PST_DEAD) {
-        *out_ok = 0;
-        return;
-    }
-    *out_pid = p->pid;
-    *out_ok = 1;
-}
-
 static void ensure_main_locked(void) {
     if (!g_main_initialized) {
         g_main_thread = pthread_self();
@@ -329,9 +557,6 @@ static void ensure_main_locked(void) {
         g_main_initialized = 1;
     }
 }
-
-static void *worker_loop(void *arg);
-static void *timer_loop(void *arg);
 
 static void ensure_conc_init(void) {
     pthread_mutex_lock(&g_conc_lock);
@@ -378,24 +603,10 @@ static void ensure_conc_init(void) {
     }
 }
 
-static void handle_process_after_switch(TashProcess *p) {
+static void handle_process_after_switch_locked(TashProcess *p) {
+    if (p == NULL) return;
     if (p->state == PST_DEAD) {
-        if (p->stack_base != NULL) {
-            void *stack_low = (char *)p->stack_base + 4096;
-            void *stack_high = (char *)stack_low + p->stack_size;
-            GC_remove_roots(stack_low, stack_high);
-            munmap(p->stack_base, p->stack_map_len);
-            p->stack_base = NULL;
-        }
-        p->active = 0;
-        p->start_proc = NULL;
-        p->exc_state = NULL;
-        p->mail_head = NULL;
-        p->mail_tail = NULL;
-        if (p->name != NULL) {
-            free(p->name);
-            p->name = NULL;
-        }
+        cleanup_dead_process_locked(p);
         return;
     }
     if (p->state == PST_PARKING) {
@@ -440,6 +651,12 @@ static void *worker_loop(void *arg) {
             pthread_mutex_unlock(&g_conc_lock);
             continue;
         }
+        if (p->state == PST_DEAD) {
+            cleanup_dead_process_locked(p);
+            pthread_cond_broadcast(&g_conc_cond);
+            pthread_mutex_unlock(&g_conc_lock);
+            continue;
+        }
         p->state = PST_RUNNING;
         pthread_mutex_unlock(&g_conc_lock);
 
@@ -453,7 +670,7 @@ static void *worker_loop(void *arg) {
         tls_process = NULL;
 
         pthread_mutex_lock(&g_conc_lock);
-        handle_process_after_switch(p);
+        handle_process_after_switch_locked(p);
         pthread_cond_broadcast(&g_conc_cond);
         pthread_mutex_unlock(&g_conc_lock);
     }
@@ -538,10 +755,8 @@ int64_t tash_process_spawn_named_raw(void *name, void *proc) {
     TashProcess *p = create_process(proc, cname);
     if (p == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
-    int ok = 1;
-    int64_t existing_pid = 0;
-    maybe_register_name_locked(p, cname, &existing_pid, &ok);
-    if (!ok) {
+    TashProcess *existing = find_name_locked(cname);
+    if (existing != NULL && existing != p && existing->active && existing->state != PST_DEAD) {
         pthread_mutex_unlock(&g_conc_lock);
         void *stack_low = (char *)p->stack_base + 4096;
         void *stack_high = (char *)stack_low + p->stack_size;
@@ -561,60 +776,25 @@ int64_t tash_process_spawn_named_raw(void *name, void *proc) {
     return p->pid;
 }
 
+int64_t tash_process_spawn_link_raw(void *proc) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    TashProcess *p = create_process(proc, NULL);
+    if (p == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    p->pid = g_next_pid++;
+    register_process_locked(p);
+    if (self != NULL) (void)links_add_locked(self->pid, p->pid);
+    p->state = PST_RUNNABLE;
+    enqueue_run_locked(p);
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+    return p->pid;
+}
+
 int64_t tash_process_self(void) {
     ensure_conc_init();
     return tls_process != NULL ? tls_process->pid : 1;
-}
-
-static int enqueue_message_locked(TashProcess *target, void *message) {
-    if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
-    void *copy = copy_string_value(message);
-    mailbox_append_locked(target, copy);
-    if (target->is_main) {
-        pthread_cond_broadcast(&g_conc_cond);
-    } else if (target->state == PST_WAITING) {
-        target->state = PST_RUNNABLE;
-        enqueue_run_locked(target);
-        pthread_cond_broadcast(&g_conc_cond);
-    } else if (target->state == PST_PARKING) {
-        target->wake_pending = 1;
-        pthread_cond_broadcast(&g_conc_cond);
-    } else {
-        /* RUNNING or RUNNABLE will observe the mailbox on its next receive. */
-        pthread_cond_broadcast(&g_conc_cond);
-    }
-    return 1;
-}
-
-static void notify_monitors_locked(TashProcess *target, const char *reason, int64_t reason_len) {
-    if (target == NULL) return;
-    if (reason == NULL || reason_len <= 0) {
-        reason = "error";
-        reason_len = 5;
-    }
-    char prefix[64];
-    int plen = snprintf(prefix, sizeof(prefix), "DOWN:%" PRId64 ":", target->pid);
-    if (plen < 0) plen = 0;
-    int64_t total = (int64_t)plen + reason_len;
-    char *buf = (char *)malloc((size_t)total + 1);
-    if (buf == NULL) return;
-    memcpy(buf, prefix, (size_t)plen);
-    memcpy(buf + plen, reason, (size_t)reason_len);
-    buf[total] = '\0';
-    void *message = tash_str_new(buf, total);
-    free(buf);
-    TashMonitor **pp = &g_monitors;
-    while (*pp != NULL) {
-        TashMonitor *m = *pp;
-        if (m->target_pid == target->pid) {
-            *pp = m->next;
-            TashProcess *watcher = find_process_locked(m->watcher_pid);
-            if (watcher != NULL) enqueue_message_locked(watcher, message);
-            m->next = NULL;
-        } else {
-            pp = &m->next;
-        }
-    }
 }
 
 int8_t tash_process_send_raw(int64_t pid, void *message) {
@@ -636,10 +816,18 @@ int8_t tash_process_send_named_raw(void *name, void *message) {
     return ok ? 1 : 0;
 }
 
+static void check_pending_fail(TashProcess *p) {
+    if (p == NULL || !p->pending_fail) return;
+    void *reason = p->pending_fail_reason;
+    p->pending_fail = 0;
+    tash_process_fail_current(reason);
+}
+
 static void *main_receive(TashProcess *p, int64_t timeout_ms, int *timed_out) {
     int64_t deadline = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
-    pthread_mutex_lock(&g_conc_lock);
     for (;;) {
+        check_pending_fail(p);
+        pthread_mutex_lock(&g_conc_lock);
         void *msg = mailbox_pop_locked(p);
         if (msg != NULL) {
             pthread_mutex_unlock(&g_conc_lock);
@@ -669,13 +857,14 @@ static void *main_receive(TashProcess *p, int64_t timeout_ms, int *timed_out) {
             pthread_cond_wait(&g_conc_cond, &g_conc_lock);
             p->state = PST_RUNNING;
         }
+        pthread_mutex_unlock(&g_conc_lock);
     }
-    pthread_mutex_unlock(&g_conc_lock);
     return NULL;
 }
 
 void *tash_process_receive_raw(void) {
     ensure_conc_init();
+    check_pending_fail(tls_process);
     if (tls_process == NULL || tls_process->is_main) {
         TashProcess *mp = tls_process != NULL ? tls_process : &g_main_process;
         return main_receive(mp, 0, NULL);
@@ -694,11 +883,13 @@ void *tash_process_receive_raw(void) {
         p->has_deadline = 0;
         pthread_mutex_unlock(&g_conc_lock);
         swapcontext(&p->ctx, &tls_scheduler->ctx);
+        check_pending_fail(p);
     }
 }
 
 void *tash_process_try_receive_raw(void) {
     ensure_conc_init();
+    check_pending_fail(tls_process);
     TashProcess *p = tls_process;
     void *msg = NULL;
     pthread_mutex_lock(&g_conc_lock);
@@ -710,6 +901,7 @@ void *tash_process_try_receive_raw(void) {
 
 void *tash_process_receive_timeout_raw(int64_t ms) {
     ensure_conc_init();
+    check_pending_fail(tls_process);
     TashProcess *p = tls_process;
     if (p == NULL || p->is_main) {
         int timed_out = 0;
@@ -739,11 +931,13 @@ void *tash_process_receive_timeout_raw(int64_t ms) {
         pthread_cond_broadcast(&g_conc_cond);
         pthread_mutex_unlock(&g_conc_lock);
         swapcontext(&p->ctx, &tls_scheduler->ctx);
+        check_pending_fail(p);
     }
 }
 
 void tash_process_sleep_raw(int64_t ms) {
     ensure_conc_init();
+    check_pending_fail(tls_process);
     if (ms <= 0) return;
     TashProcess *p = tls_process;
     if (p == NULL || p->is_main) {
@@ -770,11 +964,13 @@ void tash_process_sleep_raw(int64_t ms) {
         pthread_cond_broadcast(&g_conc_cond);
         pthread_mutex_unlock(&g_conc_lock);
         swapcontext(&p->ctx, &tls_scheduler->ctx);
+        check_pending_fail(p);
     }
 }
 
 void tash_process_yield_raw(void) {
     ensure_conc_init();
+    check_pending_fail(tls_process);
     TashProcess *p = tls_process;
     if (p == NULL || p->is_main) {
         sched_yield();
@@ -786,6 +982,113 @@ void tash_process_yield_raw(void) {
     p->has_deadline = 0;
     pthread_mutex_unlock(&g_conc_lock);
     swapcontext(&p->ctx, &tls_scheduler->ctx);
+    check_pending_fail(p);
+}
+
+static int send_exit_signal_locked(TashProcess *target, int64_t from_pid,
+                                   const char *reason, int64_t reason_len) {
+    if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
+    int kill = reason_is_kill(reason, reason_len);
+    const char *use_reason = kill ? "killed" : reason;
+    int64_t use_len = kill ? 6 : reason_len;
+    if (!kill && target->trap_exit) {
+        char prefix[64];
+        int plen = snprintf(prefix, sizeof(prefix), "EXIT:%" PRId64 ":", from_pid);
+        if (plen < 0) plen = 0;
+        enqueue_prefixed_message_locked(target, prefix, reason, reason_len);
+        return 1;
+    }
+    if (!kill && reason_is_normal(reason, reason_len)) {
+        return 1;
+    }
+    if (target->state == PST_RUNNING) {
+        set_pending_fail_locked(target, use_reason, use_len);
+        pthread_cond_broadcast(&g_conc_cond);
+        return 1;
+    }
+    mark_process_dead_locked(target, use_reason, use_len, 1, 0);
+    return 1;
+}
+
+int8_t tash_process_exit_raw(int64_t pid, void *reason) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    const char *rdata = str_data_safe(reason);
+    int64_t rlen = str_len_safe(reason);
+    if (pid == self->pid) {
+        if (reason_is_normal(rdata, rlen)) {
+            tash_process_exit_self_raw(reason);
+        } else {
+            tash_process_fail_current(reason);
+        }
+        return 1;
+    }
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *target = find_process_locked(pid);
+    int ok = send_exit_signal_locked(target, self->pid, rdata, rlen);
+    pthread_mutex_unlock(&g_conc_lock);
+    return ok ? 1 : 0;
+}
+
+void tash_process_exit_self_raw(void *reason) {
+    ensure_conc_init();
+    TashProcess *p = tls_process;
+    const char *rdata = str_data_safe(reason);
+    int64_t rlen = str_len_safe(reason);
+    int failed = reason_is_normal(rdata, rlen) ? 0 : 1;
+    if (p == NULL) {
+        exit(failed ? 1 : 0);
+    }
+    if (p->is_main || tls_scheduler == NULL) {
+        exit(failed ? 1 : 0);
+    }
+    pthread_mutex_lock(&g_conc_lock);
+    mark_process_dead_locked(p, rdata, rlen, failed, 1);
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    _exit(failed ? 1 : 0);
+}
+
+int8_t tash_process_link_raw(int64_t pid) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    if (pid == self->pid) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 1;
+    }
+    TashProcess *target = find_process_locked(pid);
+    if (target == NULL || !target->active || target->state == PST_DEAD) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 0;
+    }
+    int ok = links_add_locked(self->pid, pid);
+    pthread_mutex_unlock(&g_conc_lock);
+    return ok ? 1 : 0;
+}
+
+int8_t tash_process_unlink_raw(int64_t pid) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    int removed = links_remove_locked(self->pid, pid);
+    pthread_mutex_unlock(&g_conc_lock);
+    return removed ? 1 : 0;
+}
+
+int8_t tash_process_trap_exit_raw(int8_t enabled) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    int old = self->trap_exit;
+    self->trap_exit = enabled ? 1 : 0;
+    pthread_mutex_unlock(&g_conc_lock);
+    return old ? 1 : 0;
 }
 
 int8_t tash_process_alive_raw(int64_t pid) {
@@ -813,9 +1116,10 @@ int8_t tash_process_monitor_raw(int64_t pid) {
     pthread_mutex_lock(&g_conc_lock);
     TashProcess *target = find_process_locked(pid);
     if (target == NULL || !target->active || target->state == PST_DEAD) {
-        char buf[64];
-        int n = snprintf(buf, sizeof(buf), "DOWN:%" PRId64 ":noproc", pid);
-        void *msg = tash_str_new(buf, n);
+        char prefix[64];
+        int n = snprintf(prefix, sizeof(prefix), "DOWN:%" PRId64 ":", pid);
+        if (n < 0) n = 0;
+        void *msg = make_prefixed_message(prefix, "noproc", 6);
         int ok = enqueue_message_locked(self, msg);
         pthread_cond_broadcast(&g_conc_cond);
         pthread_mutex_unlock(&g_conc_lock);
@@ -868,13 +1172,11 @@ void tash_process_fail_current(void *reason) {
     if (p == NULL || p->is_main || tls_scheduler == NULL) {
         exit(1);
     }
+    const char *rdata = str_data_safe(reason);
+    int64_t rlen = str_len_safe(reason);
     pthread_mutex_lock(&g_conc_lock);
-    p->failed = 1;
-    p->exit_reason = reason;
-    p->state = PST_DEAD;
-    p->has_deadline = 0;
-    const char *msg = str_data_safe(reason);
-    notify_monitors_locked(p, msg, str_len_safe(reason));
+    p->pending_fail = 0;
+    mark_process_dead_locked(p, rdata, rlen, 1, 1);
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     swapcontext(&p->ctx, &tls_scheduler->ctx);
@@ -883,7 +1185,9 @@ void tash_process_fail_current(void *reason) {
 
 void tash_process_tick(void) {
     TashProcess *p = tls_process;
-    if (p == NULL || p->is_main || tls_scheduler == NULL) return;
+    if (p == NULL) return;
+    check_pending_fail(p);
+    if (p->is_main || tls_scheduler == NULL) return;
     if (p->state != PST_RUNNING) return;
     p->reductions--;
     if (p->reductions > 0) return;
@@ -898,6 +1202,7 @@ void tash_process_tick(void) {
 
 void *tash_process_receive_if_raw(void *predicate) {
     ensure_conc_init();
+    check_pending_fail(tls_process);
     TashProcess *p = tls_process;
     if (p == NULL) p = &g_main_process;
     void *fn = tash_proc_fn(predicate);
@@ -925,6 +1230,7 @@ void *tash_process_receive_if_raw(void *predicate) {
                 skipped_tail->next = node;
                 skipped_tail = node;
             }
+            check_pending_fail(p);
         }
         pthread_mutex_lock(&g_conc_lock);
         TashMessage *new_head = p->mail_head;
@@ -938,6 +1244,7 @@ void *tash_process_receive_if_raw(void *predicate) {
             pthread_cond_wait(&g_conc_cond, &g_conc_lock);
             p->state = PST_RUNNING;
             pthread_mutex_unlock(&g_conc_lock);
+            check_pending_fail(p);
             continue;
         }
         p->state = PST_PARKING;
@@ -946,5 +1253,6 @@ void *tash_process_receive_if_raw(void *predicate) {
         p->has_deadline = 0;
         pthread_mutex_unlock(&g_conc_lock);
         swapcontext(&p->ctx, &tls_scheduler->ctx);
+        check_pending_fail(p);
     }
 }

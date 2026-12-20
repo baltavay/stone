@@ -1,4 +1,5 @@
 require "std/process"
+require "std/supervisor"
 require "./support/spec_helper"
 
 module ProcessSpecSupport
@@ -218,6 +219,129 @@ describe "processes" do
     expect(Std::Process.send(pid2, "done")).to be_true
     Std::Process.sleep(20)
     expect(Std::Process.try_receive.none?).to be_true
+  end
+
+  it "delivers EXIT signals to trapping linked processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.trap_exit(true)).to be_false
+
+    child = Std::Process.spawn_link do
+      Std::Process.send(main, "ready")
+      Std::Process.receive
+      panic("boom")
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("ready")
+    expect(Std::Process.send(child, "go")).to be_true
+    exit_msg = Std::Process.receive_timeout(2000)
+    expect(exit_msg.some?).to be_true
+    expect(exit_msg.value).to eq("EXIT:#{child}:boom")
+    Std::Process.sleep(20)
+    expect(Std::Process.failed?(child)).to be_true
+
+    normal = Std::Process.spawn_link do
+      Std::Process.send(main, "normal_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("normal_ready")
+    expect(Std::Process.send(normal, "go")).to be_true
+    normal_msg = Std::Process.receive_timeout(2000)
+    expect(normal_msg.some?).to be_true
+    expect(normal_msg.value).to eq("EXIT:#{normal}:normal")
+
+    linked = Std::Process.spawn do
+      Std::Process.send(main, "link_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("link_ready")
+    expect(Std::Process.link(linked)).to be_true
+    expect(Std::Process.send(linked, "go")).to be_true
+    linked_msg = Std::Process.receive_timeout(2000)
+    expect(linked_msg.some?).to be_true
+    expect(linked_msg.value).to eq("EXIT:#{linked}:normal")
+
+    unlinked = Std::Process.spawn_link do
+      Std::Process.send(main, "unlinked_ready")
+      Std::Process.receive
+      panic("ignored")
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("unlinked_ready")
+    expect(Std::Process.unlink(unlinked)).to be_true
+    expect(Std::Process.send(unlinked, "go")).to be_true
+    Std::Process.sleep(30)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(Std::Process.trap_exit(false)).to be_true
+  end
+
+  it "propagates linked failures and supports exit, kill and exit_current" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.trap_exit(true)).to be_false
+
+    parent = Std::Process.spawn_link do
+      Std::Process.spawn_link(proc do
+        panic("child_boom")
+      end)
+      Std::Process.sleep(1000)
+    end
+    parent_msg = Std::Process.receive_timeout(2000)
+    expect(parent_msg.some?).to be_true
+    expect(parent_msg.value).to eq("EXIT:#{parent}:child_boom")
+
+    victim = Std::Process.spawn_link do
+      Std::Process.send(main, "victim_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("victim_ready")
+    expect(Std::Process.exit(victim, "shutdown")).to be_true
+    victim_msg = Std::Process.receive_timeout(2000)
+    expect(victim_msg.some?).to be_true
+    expect(victim_msg.value).to eq("EXIT:#{victim}:shutdown")
+
+    trapper = Std::Process.spawn do
+      Std::Process.trap_exit(true)
+      Std::Process.send(main, "trapper_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("trapper_ready")
+    expect(Std::Process.monitor(trapper)).to be_true
+    expect(Std::Process.exit(trapper, "kill")).to be_true
+    down = Std::Process.receive_timeout(2000)
+    expect(down.some?).to be_true
+    expect(down.value).to eq("DOWN:#{trapper}:killed")
+    expect(Std::Process.trap_exit(false)).to be_true
+
+    selfexit = Std::Process.spawn do
+      Std::Process.send(main, "self_ready")
+      Std::Process.receive
+      Std::Process.exit_current("quit")
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("self_ready")
+    expect(Std::Process.monitor(selfexit)).to be_true
+    expect(Std::Process.send(selfexit, "go")).to be_true
+    quit = Std::Process.receive_timeout(2000)
+    expect(quit.some?).to be_true
+    expect(quit.value).to eq("DOWN:#{selfexit}:quit")
+  end
+
+  it "supervises children and enforces restart limits" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.trap_exit(true)).to be_false
+    sup = Std::Supervisor.start_link(proc do
+      panic("child_fail")
+    end, 1)
+    msg = Std::Process.receive_timeout(3000)
+    expect(msg.some?).to be_true
+    expect(msg.value).to eq("EXIT:#{sup}:restart_limit")
+    expect(Std::Process.trap_exit(false)).to be_true
+
+    clean = Std::Supervisor.start_link(proc do
+      Std::Process.receive
+    end, 2)
+    expect(Std::Supervisor.stop(clean)).to be_true
+    Std::Process.sleep(30)
+    expect(Std::Process.alive?(clean)).to be_false
   end
 
   it "runs timer sleep and yield without blocking other processes" do

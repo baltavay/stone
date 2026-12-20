@@ -1,0 +1,48 @@
+# Minimal single-child permanent supervisor built on links and trap_exit.
+require "./process.tash"
+
+module Std::Supervisor
+
+  # Runs the supervisor loop in the current process.
+  def self.run(child : Proc(Void), max_restarts : Int) : Void
+    Std::Process.trap_exit(true)
+    running = Std::Process.spawn_link(child)
+    restarts = 0
+    loop do
+      msg = Std::Process.receive
+      if msg == "stop"
+        Std::Process.exit(running, "kill")
+        Std::Process.exit_current("normal")
+      end
+      prefix = "EXIT:#{running}:"
+      if msg.starts_with(prefix)
+        restarts = restarts + 1
+        Std::Process.exit_current("restart_limit") if restarts > max_restarts
+
+        running = Std::Process.spawn_link(child)
+      elsif msg.starts_with("EXIT:")
+        Std::Process.exit(running, "kill")
+        Std::Process.exit_current("linked_exit")
+      end
+    end
+  end
+
+  # Starts a supervisor linked to the caller.
+  def self.start_link(child : Proc(Void), max_restarts : Int = 5) : Int
+    Std::Process.spawn_link do
+      Std::Supervisor.run(child, max_restarts)
+    end
+  end
+
+  # Starts an unlinked supervisor.
+  def self.start(child : Proc(Void), max_restarts : Int = 5) : Int
+    Std::Process.spawn do
+      Std::Supervisor.run(child, max_restarts)
+    end
+  end
+
+  # Stops a supervisor and its current child.
+  def self.stop(sup : Int) : Bool
+    Std::Process.send(sup, "stop")
+  end
+end

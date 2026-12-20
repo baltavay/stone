@@ -85,6 +85,12 @@ void tash_proc_call_int(void *proc, int64_t arg);
 /* BEAM-inspired process runtime (runtime/process_runtime.c). */
 int64_t tash_process_spawn_raw(void *proc);
 int64_t tash_process_spawn_named_raw(void *name, void *proc);
+int64_t tash_process_spawn_link_raw(void *proc);
+int8_t tash_process_link_raw(int64_t pid);
+int8_t tash_process_unlink_raw(int64_t pid);
+int8_t tash_process_trap_exit_raw(int8_t enabled);
+int8_t tash_process_exit_raw(int64_t pid, void *reason);
+void tash_process_exit_self_raw(void *reason);
 int64_t tash_process_self(void);
 int8_t tash_process_send_raw(int64_t pid, void *message);
 int8_t tash_process_send_named_raw(void *name, void *message);

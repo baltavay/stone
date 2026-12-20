@@ -294,7 +294,7 @@ directory. It is organized by nested module domain:
 - `std/data/` — `Std::Json`, `Std::Sqlite`, `Std::Redis`
 - `std/system/` — `Std::App`, `Std::Auth`, `Std::Buf`, `Std::Cache`, `Std::Crypto`,
   `Std::Env`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Process`, `Std::Session`,
-  `Std::Time`, `Std::Url`
+  `Std::Supervisor`, `Std::Time`, `Std::Url`
 - `std/http/` — `Std::Http::Headers`, `Std::Http::Cookie`, `Std::Http::CookieOptions`,
   `Std::Http::CookieJar`, `Std::Http::Status`, `Std::Http::Mime`,
   `Std::Http::Upload`, `Std::Http::Form`, `Std::Http::Multipart`,
@@ -329,7 +329,8 @@ Available modules:
 | `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape`, `merge` |
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
-| `Std::Process` | `spawn`, `spawn_named`, `current`, `send`, `send_named`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?`, `failed?`, `monitor`, `demonitor` |
+| `Std::Process` | `spawn`, `spawn_named`, `spawn_link`, `current`, `send`, `send_named`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?`, `failed?`, `monitor`, `demonitor`, `link`, `unlink`, `trap_exit`, `exit`, `exit_current` |
+| `Std::Supervisor` | `start_link(child, max_restarts = 5)`, `start(child, max_restarts = 5)`, `stop(pid)` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`, `raw_headers`, `headers`, `header`, `header_values`, `has_header?`, `cookie`, `cookie_jar`) and `response` (`status`, `content_type`, `body`, `headers`, `print`, `header`, `set_header`, `add_header`, `remove_header`, `headers_obj`); `Headers` (`parse`, `get`, `all`, `has?`, `set`, `add`, `remove`, `clear`, `length`, `to_s`), `Cookie` (`parse`, `build`, `expire`, `encode_value`, `decode_value`), `CookieOptions` (`render`), `CookieJar` (`get`, `set`, `delete`, `has?`, `names`), `Status` classes/reasons, `Mime.for_path` |
 | `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; automatic `_method` overrides via `MethodOverride`; `Context` params/query/form/cookies/attributes + `path_under?`/`mutating?` + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
@@ -490,13 +491,24 @@ end
   process across scheduler thread switches. `monitor(pid)` delivers
   `DOWN:<pid>:<reason>` on normal exit (`normal`) or failure (the panic/exception message)
   and `DOWN:<pid>:noproc` when the target is already gone; `demonitor(pid)` removes it.
+- `spawn_link(f)` and `link(pid)` create bidirectional links. An abnormal exit propagates
+  to linked processes that are not trapping exits; with `trap_exit(true)` a linked exit is
+  delivered as `EXIT:<pid>:<reason>` instead. `unlink(pid)` removes the link.
+  `exit(pid, reason)` sends an exit signal (`kill` cannot be trapped and becomes `killed`),
+  and `exit_current(reason)` terminates the calling process with `normal` or abnormal status.
+- `Std::Supervisor.start_link(child)` / `start(child)` run a single permanent
+  supervised child and restart it after an abnormal exit; exceeding `max_restarts` fails the
+  supervisor with `restart_limit`. `Std::Supervisor.stop(pid)` kills the child and stops
+  the supervisor normally.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB).
 
 Implementation limits: messages are currently copied `String`s (no tagged term/type
 system yet); Boehm GC and Tash objects are shared rather than per-process isolated, so native
-crashes/segfaults and capabilities that escape the process heap are not containable; links,
-supervision, and a dirty-scheduler pool for blocking C calls are not yet implemented.
+crashes/segfaults and capabilities that escape the process heap are not containable;
+a full OTP supervisor hierarchy, per-process heaps/copyable terms, and a dirty-scheduler
+pool for blocking C calls are not yet implemented (links, trap_exit, monitors and a
+minimal single-child supervisor provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
 need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for
 parked processes are also future work; the current HTTP server uses its own pthread worker

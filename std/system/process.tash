@@ -11,6 +11,11 @@ module Std::Process
     Std::Process.spawn_named_raw(name, f)
   end
 
+  # Spawns a process linked to the caller.
+  def self.spawn_link(f : Proc(Void)) : Int
+    Std::Process.spawn_link_raw(f)
+  end
+
   # Returns the current process pid.
   def self.current : Int
     Std::Process.current_raw
@@ -76,5 +81,31 @@ module Std::Process
   # Removes a monitor previously installed on `pid`.
   def self.demonitor(pid : Int) : Bool
     Std::Process.demonitor_raw(pid)
+  end
+
+  # Links the current process to `pid` (bidirectional failure signal).
+  def self.link(pid : Int) : Bool
+    Std::Process.link_raw(pid)
+  end
+
+  # Removes the link between the current process and `pid`.
+  def self.unlink(pid : Int) : Bool
+    Std::Process.unlink_raw(pid)
+  end
+
+  # Enables or disables receipt of EXIT messages for linked process exits;
+  # returns the previous setting.
+  def self.trap_exit(enabled : Bool) : Bool
+    Std::Process.trap_exit_raw(enabled)
+  end
+
+  # Sends an exit signal (`normal`, `kill`, or an abnormal reason) to `pid`.
+  def self.exit(pid : Int, reason : String) : Bool
+    Std::Process.exit_raw(pid, reason)
+  end
+
+  # Terminates the current process with `reason` (`normal` or abnormal).
+  def self.exit_current(reason : String) : Void
+    Std::Process.exit_self_raw(reason)
   end
 end

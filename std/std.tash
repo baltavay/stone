@@ -11,6 +11,7 @@ require "./redis"
 
 # Concurrency
 require "./process"
+require "./supervisor"
 
 # HTTP server and web framework
 require "./http"
