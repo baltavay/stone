@@ -105,6 +105,44 @@ TokenList *lex_source(const char *src, int base_line) {
             i++;
         } else if (c == '#') {
             while (i < n && src[i] != '\n') i++;
+        } else if (c == '\'') {
+            int start_line = line;
+            int start_col = lexer_col_at(src, i);
+            i++;
+            StrBuf buf;
+            sb_init(&buf);
+            bool closed = false;
+            while (i < n) {
+                char ch = src[i];
+                if (ch == '\'') {
+                    i++;
+                    closed = true;
+                    break;
+                } else if (ch == '\\' && i + 1 < n && (src[i + 1] == '\\' || src[i + 1] == '\'')) {
+                    sb_putc(&buf, src[i + 1]);
+                    i += 2;
+                } else {
+                    if (ch == '\n') line++;
+                    sb_putc(&buf, ch);
+                    i++;
+                }
+            }
+            if (!closed) {
+                fatal_line(start_line, "unterminated string literal");
+            }
+            RawStringPart *parts = NULL;
+            int part_count = 0, part_cap = 0;
+            parts_push(&parts, &part_count, &part_cap,
+                       (RawStringPart){ sb_take(&buf), NULL, false });
+            Token t;
+            t.kind = TK_STRING;
+            t.text = xstrdup("'...'");
+            t.line = start_line;
+            t.col = start_col;
+            t.parts = parts;
+            t.part_count = part_count;
+            tl_push(tl, t);
+            last_kind = TK_STRING;
         } else if (c == '"') {
             int start_line = line;
             int start_col = lexer_col_at(src, i);
@@ -131,10 +169,23 @@ TokenList *lex_source(const char *src, int base_line) {
                         case 't': sb_putc(&buf, '\t'); break;
                         case 'r': sb_putc(&buf, '\r'); break;
                         case '"': sb_putc(&buf, '"'); break;
+                        case '\'': sb_putc(&buf, '\''); break;
                         case '\\': sb_putc(&buf, '\\'); break;
                         case '#': sb_putc(&buf, '#'); break;
                         default: sb_putc(&buf, e); break;
                     }
+                } else if (ch == '#' && i + 2 < n && src[i + 1] == '@' &&
+                           (isalpha((unsigned char)src[i + 2]) || src[i + 2] == '_')) {
+                    if (buf.len > 0) {
+                        parts_push(&parts, &part_count, &part_cap,
+                                   (RawStringPart){ sb_take(&buf), NULL, false });
+                    }
+                    size_t start = i + 1;
+                    i += 2;
+                    while (i < n && (isalnum((unsigned char)src[i]) || src[i] == '_')) i++;
+                    char *expr_src = xstrndup(src + start, i - start);
+                    parts_push(&parts, &part_count, &part_cap,
+                               (RawStringPart){ NULL, expr_src, true });
                 } else if (ch == '#' && i + 1 < n && src[i + 1] == '{') {
                     if (buf.len > 0) {
                         parts_push(&parts, &part_count, &part_cap,
@@ -143,19 +194,19 @@ TokenList *lex_source(const char *src, int base_line) {
                     i += 2;
                     size_t start = i;
                     int depth = 1;
-                    bool in_quote = false;
+                    char in_quote = '\0';
                     while (i < n && depth > 0) {
                         char q = src[i];
-                        if (in_quote) {
+                        if (in_quote != '\0') {
                             if (q == '\\') {
                                 i += 2;
                                 continue;
-                            } else if (q == '"') {
-                                in_quote = false;
+                            } else if (q == in_quote) {
+                                in_quote = '\0';
                             }
                         } else {
-                            if (q == '"') {
-                                in_quote = true;
+                            if (q == '"' || q == '\'') {
+                                in_quote = q;
                             } else if (q == '{') {
                                 depth++;
                             } else if (q == '}') {

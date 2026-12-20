@@ -18,6 +18,7 @@ typedef enum TypeKind {
     TY_FLOAT64,
     TY_BOOL,
     TY_STRING,
+    TY_SYMBOL,
     TY_MODULE,
     TY_UNION,
     TY_RESULT,
@@ -53,6 +54,7 @@ static Type ty_int32(void) { Type t = { TY_INT32, "Int32", NULL, 0 }; return t; 
 static Type ty_float64(void) { Type t = { TY_FLOAT64, "Float64", NULL, 0 }; return t; }
 static Type ty_bool(void) { Type t = { TY_BOOL, "Bool", NULL, 0 }; return t; }
 static Type ty_string(void) { Type t = { TY_STRING, "String", NULL, 0 }; return t; }
+static Type ty_symbol(void) { Type t = { TY_SYMBOL, "Symbol", NULL, 0 }; return t; }
 static Type ty_module(const char *name) { Type t = { TY_MODULE, name, NULL, 0 }; return t; }
 static Type ty_trait(const char *name) { Type t = { TY_TRAIT, name, NULL, 0 }; return t; }
 static Type ty_union(const char *name) { Type t = { TY_UNION, name, NULL, 0 }; return t; }
@@ -141,6 +143,7 @@ static void type_render(Type t, StrBuf *sb) {
         case TY_FLOAT64: sb_puts(sb, "Float64"); break;
         case TY_BOOL: sb_puts(sb, "Bool"); break;
         case TY_STRING: sb_puts(sb, "String"); break;
+        case TY_SYMBOL: sb_puts(sb, "Symbol"); break;
         case TY_MODULE: sb_puts(sb, t.name); break;
         case TY_TRAIT: sb_puts(sb, t.name); break;
         case TY_UNION: sb_puts(sb, t.name); break;
@@ -314,6 +317,7 @@ static int scalar_for_type(Type t) {
         case TY_FLOAT64: return TYG_F64;
         case TY_BOOL: return TYG_I8;
         case TY_STRING:
+        case TY_SYMBOL:
         case TY_MODULE:
         case TY_TRAIT:
         case TY_UNION:
@@ -513,6 +517,7 @@ static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst
     if (strcmp(name, "Float") == 0 || strcmp(name, "Float64") == 0) return ty_float64();
     if (strcmp(name, "Bool") == 0) return ty_bool();
     if (strcmp(name, "String") == 0) return ty_string();
+    if (strcmp(name, "Symbol") == 0) return ty_symbol();
     if (strcmp(name, "Void") == 0 || strcmp(name, "Unit") == 0) return ty_void();
     AliasDecl *a = find_alias_scoped(c->prog, c->scope, name);
     if (a != NULL) return resolve_alias(c, a, depth, line);
@@ -691,6 +696,8 @@ static void ivar_walk_expr(ModuleDecl *m, Expr *e, bool allow_fields) {
             for (int i = 0; i < e->u.str_lit.count; i++) {
                 if (e->u.str_lit.parts[i].is_expr) ivar_walk_expr(m, e->u.str_lit.parts[i].expr, allow_fields);
             }
+            break;
+        case EX_SYMBOL:
             break;
         case EX_UNARY:
             ivar_walk_expr(m, e->u.unary.expr, allow_fields);
@@ -1711,6 +1718,7 @@ static tyg_val encode_payload(Ctx *ctx, CVal v) {
         case TY_BOOL: return convert(ctx, TYG_ZEXT, TYG_I64, v.val);
         case TY_FLOAT64: return convert(ctx, TYG_BITCAST, TYG_I64, v.val);
         case TY_STRING:
+        case TY_SYMBOL:
         case TY_MODULE:
         case TY_TRAIT:
         case TY_UNION:
@@ -1733,6 +1741,7 @@ static CVal decode_payload(Ctx *ctx, tyg_val bits, Type t) {
         case TY_BOOL: return cval(convert(ctx, TYG_TRUNC, TYG_I8, bits), t);
         case TY_FLOAT64: return cval(convert(ctx, TYG_BITCAST, TYG_F64, bits), t);
         case TY_STRING:
+        case TY_SYMBOL:
         case TY_MODULE:
         case TY_TRAIT:
         case TY_UNION:
@@ -1966,7 +1975,7 @@ static tyg_val emit_string_constant(Ctx *ctx, const char *text, size_t len) {
 }
 
 static tyg_val emit_to_string(Ctx *ctx, CVal v, int line) {
-    if (v.type.kind == TY_STRING) return v.val;
+    if (v.type.kind == TY_STRING || v.type.kind == TY_SYMBOL) return v.val;
     tyg_val args[1];
     if (v.type.kind == TY_INT64) {
         args[0] = v.val;
@@ -2058,7 +2067,7 @@ static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected) {
         vt = v.type;
         tyg_val kb = encode_payload(ctx, k);
         tyg_val vb = encode_payload(ctx, v);
-        tyg_val kk = iconst(ctx, TYG_I64, kt.kind == TY_STRING ? 1 : 0);
+        tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
         tyg_val args[4] = { load_local(ctx, hloc, TYG_PTR), kb, vb, kk };
         runtime_call(ctx, "tash_hash_set", args, 4);
         start = 1;
@@ -2068,7 +2077,7 @@ static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected) {
         CVal v = compile_expr(ctx, e->u.hash_lit.values[i], &vt);
         tyg_val kb = encode_payload(ctx, k);
         tyg_val vb = encode_payload(ctx, v);
-        tyg_val kk = iconst(ctx, TYG_I64, kt.kind == TY_STRING ? 1 : 0);
+        tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
         tyg_val args[4] = { load_local(ctx, hloc, TYG_PTR), kb, vb, kk };
         runtime_call(ctx, "tash_hash_set", args, 4);
     }
@@ -2105,7 +2114,7 @@ static CVal compile_index(Ctx *ctx, Expr *e) {
         Type kt = base.type.args[0];
         CVal key = compile_expr(ctx, ie->u.index_expr.index, &kt);
         tyg_val kb = encode_payload(ctx, key);
-        tyg_val kk = iconst(ctx, TYG_I64, kt.kind == TY_STRING ? 1 : 0);
+        tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
         tyg_val args[3] = { base.val, kb, kk };
         tyg_val bits = runtime_call(ctx, "tash_hash_get", args, 3);
         return decode_payload(ctx, bits, base.type.args[1]);
@@ -2166,7 +2175,7 @@ static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
              strcmp(name, "key?") == 0) && argc == 1) {
             CVal key = compile_expr(ctx, args[0], &kt);
             tyg_val kb = encode_payload(ctx, key);
-            tyg_val kk = iconst(ctx, TYG_I64, kt.kind == TY_STRING ? 1 : 0);
+            tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
             tyg_val args2[3] = { base.val, kb, kk };
             tyg_val v = runtime_call(ctx, "tash_hash_has", args2, 3);
             return cval(v, ty_bool());
@@ -2174,7 +2183,7 @@ static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
         if (strcmp(name, "delete") == 0 && argc == 1) {
             CVal key = compile_expr(ctx, args[0], &kt);
             tyg_val kb = encode_payload(ctx, key);
-            tyg_val kk = iconst(ctx, TYG_I64, kt.kind == TY_STRING ? 1 : 0);
+            tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
             tyg_val args2[3] = { base.val, kb, kk };
             tyg_val v = runtime_call(ctx, "tash_hash_delete", args2, 3);
             return cval(v, ty_bool());
@@ -2695,7 +2704,7 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
         if (argc != 1) fatal_line(e->line, "puts expects exactly one argument");
         CVal v = compile_expr_raw(ctx, args[0]);
         tyg_val cargs[1];
-        if (v.type.kind == TY_STRING) {
+        if (v.type.kind == TY_STRING || v.type.kind == TY_SYMBOL) {
             cargs[0] = v.val;
             (void)runtime_call(ctx, "tash_puts_str", cargs, 1);
         } else if (v.type.kind == TY_INT64) {
@@ -2766,6 +2775,12 @@ static CVal apply_binary_values(Ctx *ctx, const char *op, CVal l, CVal r, int li
     }
     if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
         if (l.type.kind == TY_STRING && r.type.kind == TY_STRING) {
+            tyg_val args[2] = { l.val, r.val };
+            tyg_val eq = runtime_call(ctx, "tash_str_eq", args, 2);
+            if (strcmp(op, "!=") == 0) eq = cmp(ctx, TYG_EQ, eq, iconst(ctx, TYG_I8, 0));
+            return cval(eq, ty_bool());
+        }
+        if (l.type.kind == TY_SYMBOL && r.type.kind == TY_SYMBOL) {
             tyg_val args[2] = { l.val, r.val };
             tyg_val eq = runtime_call(ctx, "tash_str_eq", args, 2);
             if (strcmp(op, "!=") == 0) eq = cmp(ctx, TYG_EQ, eq, iconst(ctx, TYG_I8, 0));
@@ -3087,7 +3102,7 @@ static CVal compile_array_constructor(Ctx *ctx, Expr *type_call, Expr **args, in
         fill = cval(tyg_fconst(ctx->p, TYG_F64, 0.0), elem);
     } else if (elem.kind == TY_BOOL) {
         fill = cval(iconst(ctx, TYG_I8, 0), elem);
-    } else if (elem.kind == TY_STRING) {
+    } else if (elem.kind == TY_STRING || elem.kind == TY_SYMBOL) {
         tyg_val empty = runtime_call(ctx, "tash_str_empty", NULL, 0);
         fill = cval(empty, elem);
     } else {
@@ -3284,6 +3299,12 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     if (base.type.kind == TY_STRING) {
         return compile_string_method(ctx, base, name, args, argc, e->line);
     }
+    if (base.type.kind == TY_SYMBOL) {
+        if ((strcmp(name, "to_s") == 0 || strcmp(name, "to_string") == 0) && argc == 0) {
+            return cval(base.val, ty_string());
+        }
+        fatal_line(e->line, "Symbol has no method '%s'", name);
+    }
     if (base.type.kind == TY_ARRAY || base.type.kind == TY_SLICE || base.type.kind == TY_HASH) {
         return compile_collection_method(ctx, base, name, args, argc, e->line);
     }
@@ -3438,6 +3459,8 @@ static void collect_names_expr(NameList *nl, Expr *e) {
             for (int i = 0; i < e->u.str_lit.count; i++) {
                 if (e->u.str_lit.parts[i].is_expr) collect_names_expr(nl, e->u.str_lit.parts[i].expr);
             }
+            break;
+        case EX_SYMBOL:
             break;
         case EX_UNARY: collect_names_expr(nl, e->u.unary.expr); break;
         case EX_BINARY:
@@ -3748,6 +3771,7 @@ static bool expr_has_yield(Expr *e) {
                 if (e->u.str_lit.parts[i].is_expr && expr_has_yield(e->u.str_lit.parts[i].expr)) return true;
             }
             return false;
+        case EX_SYMBOL: return false;
         case EX_UNARY: return expr_has_yield(e->u.unary.expr);
         case EX_BINARY: return expr_has_yield(e->u.binary.left) || expr_has_yield(e->u.binary.right);
         case EX_CALL:
@@ -4078,6 +4102,11 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
             return cval(iconst(ctx, TYG_I8, e->u.bool_lit.value ? 1 : 0), ty_bool());
         case EX_STRING:
             return compile_string_lit(ctx, e);
+        case EX_SYMBOL: {
+            char *name = e->u.symbol.name;
+            tyg_val lit = emit_string_constant(ctx, name, strlen(name));
+            return cval(lit, ty_symbol());
+        }
         case EX_IDENT:
             return compile_ident(ctx, e);
         case EX_SELF:
@@ -4151,7 +4180,7 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             Type vt = base.type.args[1];
             CVal key = compile_expr(ctx, t->u.index_expr.index, &kt);
             tyg_val kb = encode_payload(ctx, key);
-            tyg_val kk = iconst(ctx, TYG_I64, kt.kind == TY_STRING ? 1 : 0);
+            tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
             CVal val;
             if (strcmp(op, "=") != 0) {
                 tyg_val ga[3] = { base.val, kb, kk };
@@ -4684,6 +4713,7 @@ static bool scan_expr_mods(Ctx *ctx, Expr *e, ModSet *mods) {
         case EX_INT:
         case EX_FLOAT:
         case EX_BOOL:
+        case EX_SYMBOL:
         case EX_SELF:
             return false;
         case EX_STRING:
@@ -4828,6 +4858,7 @@ static void collect_access_expr(Expr *e, AccessList *out) {
         case EX_INT:
         case EX_FLOAT:
         case EX_BOOL:
+        case EX_SYMBOL:
         case EX_SELF:
         case EX_IDENT:
         case EX_FIELD:
@@ -5059,6 +5090,7 @@ static void aux_scan_expr(Expr *e, const char *name, int depth, int *inc, bool *
         case EX_INT:
         case EX_FLOAT:
         case EX_BOOL:
+        case EX_SYMBOL:
         case EX_IDENT:
         case EX_SELF:
         case EX_FIELD:
@@ -5446,6 +5478,7 @@ static bool unroll_expr_safe(Expr *e) {
         case EX_INT:
         case EX_FLOAT:
         case EX_BOOL:
+        case EX_SYMBOL:
         case EX_IDENT:
         case EX_SELF:
         case EX_FIELD:
@@ -5833,7 +5866,7 @@ static void compile_iter(Ctx *ctx, Stmt *s) {
 }
 
 static bool case_value_type_supported(Type t) {
-    return t.kind == TY_STRING || t.kind == TY_INT64 || t.kind == TY_INT32 ||
+    return t.kind == TY_STRING || t.kind == TY_SYMBOL || t.kind == TY_INT64 || t.kind == TY_INT32 ||
            t.kind == TY_FLOAT64 || t.kind == TY_BOOL;
 }
 

@@ -553,6 +553,10 @@
         {
           "type": "string",
           "named": true
+        },
+        {
+          "type": "symbol",
+          "named": true
         }
       ]
     }
@@ -1660,6 +1664,10 @@
           "named": true
         },
         {
+          "type": "symbol",
+          "named": true
+        },
+        {
           "type": "unless_expression",
           "named": true
         }
@@ -1803,6 +1811,10 @@
         {
           "type": "string",
           "named": true
+        },
+        {
+          "type": "symbol",
+          "named": true
         }
       ]
     }
@@ -1898,6 +1910,11 @@
         }
       ]
     }
+  },
+  {
+    "type": "string",
+    "named": true,
+    "fields": {}
   },
   {
     "type": "ternary_expression",
@@ -2628,7 +2645,7 @@
     "named": false
   },
   {
-    "type": "string",
+    "type": "symbol",
     "named": true
   },
   {

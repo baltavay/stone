@@ -1,0 +1,25 @@
+def status_code(sym : Symbol) : Int
+  case sym
+  when :ok
+    200
+  when :created
+    201
+  when :see_other
+    303
+  else
+    500
+  end
+end
+
+puts :see_other
+puts (true ? :yes : :no)
+puts :see_other.to_s
+puts :see_other == :see_other
+puts :see_other != :ok
+puts "status=#{:see_other}"
+
+m : Hash(Symbol, Int) = {:ok => 200, :see_other => 303}
+puts m[:ok]
+puts m[:see_other]
+puts status_code(:created)
+puts status_code(:see_other)

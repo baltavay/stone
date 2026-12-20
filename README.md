@@ -99,6 +99,9 @@ Std::Core::Assert.eq_int(4, 4, "math")
 
 It also includes runtime-backed modules for real programs:
 
+- Language literals: double-quoted Strings with Ruby-style `#{}` / `#@field`
+  interpolation, single-quoted non-interpolated Strings, and `:symbol` literals
+  (`Symbol` type, equality, `case`, `Hash(Symbol, V)` keys, interpolation).
 - `Std::Json` — strict parser, builder, typed fast accessors, stringify, escape
 - `Std::Sqlite` — open/exec/query with materialized rows and typed accessors
 - `Std::Cache` — in-process full-page cache with TTL and explicit clear

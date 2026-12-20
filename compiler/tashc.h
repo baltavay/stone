@@ -147,6 +147,7 @@ typedef enum ExprKind {
     EX_FLOAT,
     EX_BOOL,
     EX_STRING,
+    EX_SYMBOL,
     EX_IDENT,
     EX_SELF,
     EX_FIELD,
@@ -174,6 +175,7 @@ struct Expr {
         struct { double value; } float_lit;
         struct { bool value; } bool_lit;
         struct { StrLitPart *parts; int count; } str_lit;
+        struct { char *name; } symbol;
         struct { char *name; } ident;
         struct { char *name; } field;
         struct { char *op; Expr *expr; } unary;

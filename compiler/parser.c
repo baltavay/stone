@@ -12,6 +12,7 @@ typedef struct Parser {
     int pos;
     const char *file;
     bool no_do_block;
+    bool no_bare_symbol;
 } Parser;
 
 static Token *cur(Parser *p) { return &p->tokens[p->pos]; }
@@ -217,6 +218,7 @@ static Expr *make_not(Expr *inner) {
 static bool can_start_bare_arg(Parser *p) {
     Token *t = cur(p);
     if (t->kind == TK_STRING || t->kind == TK_INT || t->kind == TK_FLOAT || t->kind == TK_AT) return true;
+    if (t->kind == TK_COLON && !p->no_bare_symbol && peek(p, 1)->kind == TK_IDENT && peek(p, 1)->line == t->line) return true;
     return t->kind == TK_IDENT && !is_parser_keyword(t->text) && strcmp(t->text, "yield") != 0;
 }
 
@@ -362,6 +364,7 @@ static Expr *parse_string_token(Parser *p, Token *t) {
             sp.pos = 0;
             sp.file = p->file;
             sp.no_do_block = false;
+            sp.no_bare_symbol = false;
             skip_newlines(&sp);
             Expr *inner = parse_expression(&sp);
             skip_newlines(&sp);
@@ -411,6 +414,18 @@ static Expr *parse_primary(Parser *p) {
         case TK_STRING:
             advance(p);
             return parse_string_token(p, t);
+        case TK_COLON: {
+            Token *name = peek(p, 1);
+            if (name->kind == TK_IDENT && name->line == t->line) {
+                advance(p);
+                advance(p);
+                Expr *e = new_expr(EX_SYMBOL, t->line);
+                e->u.symbol.name = name->text;
+                return e;
+            }
+            perr(p, "unexpected ':' in expression");
+            return NULL;
+        }
         case TK_IDENT: {
             if (strcmp(t->text, "if") == 0) return parse_if_expr(p, false);
             if (strcmp(t->text, "unless") == 0) return parse_if_expr(p, true);
@@ -737,7 +752,10 @@ static Expr *parse_expression(Parser *p) {
     if (cur(p)->kind == TK_QUESTION) {
         int line = cur(p)->line;
         advance(p);
+        bool saved_no_bare_symbol = p->no_bare_symbol;
+        p->no_bare_symbol = true;
         Expr *then_e = parse_expression(p);
+        p->no_bare_symbol = saved_no_bare_symbol;
         expect(p, TK_COLON, "':' in conditional expression");
         Expr *else_e = parse_expression(p);
         Expr *e = new_expr(EX_TERNARY, line);
@@ -1520,6 +1538,7 @@ ParsedUnit *parse_source(const char *source, const char *file) {
     p.pos = 0;
     p.file = file;
     p.no_do_block = false;
+    p.no_bare_symbol = false;
     ParsedUnit *unit = xcalloc(1, sizeof(ParsedUnit));
     skip_newlines(&p);
     while (!at_eof(&p)) {

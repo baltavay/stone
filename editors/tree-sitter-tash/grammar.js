@@ -283,6 +283,7 @@ module.exports = grammar({
     command_argument: $ => seq(
       choice(
         $.string,
+        $.symbol,
         $.integer,
         $.float,
         $.boolean,
@@ -379,6 +380,7 @@ module.exports = grammar({
       $.integer,
       $.float,
       $.string,
+      $.symbol,
       $.boolean,
       $.none_literal,
       'self',
@@ -517,6 +519,7 @@ module.exports = grammar({
       $.integer,
       $.float,
       $.string,
+      $.symbol,
       $.boolean,
       $.none_literal,
       'self',
@@ -600,6 +603,7 @@ module.exports = grammar({
     integer: $ => /[0-9][0-9_]*/,
     float: $ => /[0-9][0-9_]*\.[0-9][0-9_]*/,
     boolean: $ => choice('true', 'false'),
-    string: $ => /"([^"\\]|\\.)*"/,
+    string: $ => choice(/"([^"\\]|\\.)*"/, /'([^'\\]|\\.)*'/),
+    symbol: $ => token(seq(':', /[A-Za-z_][A-Za-z0-9_]*\??/)),
   },
 });

@@ -148,6 +148,7 @@ static void scan_string(const char *s, size_t *pi, int *pline, int *pcol, bool *
     size_t i = *pi;
     int line = *pline;
     int col = *pcol;
+    char quote = s[i];
     i++; /* opening quote */
     col++;
     bool closed = false;
@@ -161,17 +162,17 @@ static void scan_string(const char *s, size_t *pi, int *pline, int *pcol, bool *
                 col += 2;
             }
             i += 2;
-        } else if (c == '"') {
+        } else if (c == quote) {
             i++;
             col++;
             closed = true;
             break;
-        } else if (c == '#' && s[i + 1] == '{') {
+        } else if (quote == '"' && c == '#' && s[i + 1] == '{') {
             i += 2;
             col += 2;
             int depth = 1;
             while (s[i] && depth > 0) {
-                if (s[i] == '"') {
+                if (s[i] == '"' || s[i] == '\'') {
                     scan_string(s, &i, &line, &col, bad);
                 } else if (s[i] == '\\' && s[i + 1]) {
                     if (s[i + 1] == '\n') { line++; col = 0; }
@@ -195,6 +196,11 @@ static void scan_string(const char *s, size_t *pi, int *pline, int *pcol, bool *
                 }
             }
             if (depth != 0) *bad = true;
+        } else if (quote == '"' && c == '#' && s[i + 1] == '@' &&
+                   (isalpha((unsigned char)s[i + 2]) || s[i + 2] == '_')) {
+            i += 2;
+            col += 2;
+            while (isalnum((unsigned char)s[i]) || s[i] == '_') { i++; col++; }
         } else if (c == '\n') {
             line++;
             col = 0;
@@ -240,12 +246,27 @@ static TokList tokenize(const char *src) {
             tok_push(&tl, t);
             continue;
         }
-        if (c == '"') {
+        if (c == '"' || c == '\'') {
             size_t start = i;
             int start_line = line, start_col = col;
             scan_string(src, &i, &line, &col, &tl.bad);
             char *txt = strndup(src + start, i - start);
             Tok t = { TK_STRING, txt, start_line, start_col, col };
+            tok_push(&tl, t);
+            continue;
+        }
+        if (c == ':' && (isalpha((unsigned char)src[i + 1]) || src[i + 1] == '_') &&
+            !(tl.count > 0 && tl.items[tl.count - 1].kind == TK_WORD &&
+              tl.items[tl.count - 1].line == line &&
+              tl.items[tl.count - 1].end_col == col)) {
+            size_t start = i;
+            int start_col = col;
+            i++;
+            col++;
+            while (isalnum((unsigned char)src[i]) || src[i] == '_') { i++; col++; }
+            if (src[i] == '?') { i++; col++; }
+            char *txt = strndup(src + start, i - start);
+            Tok t = { TK_STRING, txt, line, start_col, col };
             tok_push(&tl, t);
             continue;
         }
@@ -1182,7 +1203,7 @@ TashLintDiag *tash_lint_source(const char *source, int *out_count) {
             has_nonblank = true;
             last_nonblank = line_no;
         }
-        bool has_string_literal = memchr(line, '"', content_len) != NULL;
+        bool has_string_literal = memchr(line, '"', content_len) != NULL || memchr(line, '\'', content_len) != NULL;
         if (!has_string_literal) {
             int code_chars = line_code_chars(line, content_len);
             if (code_chars > 120) {

@@ -1,0 +1,16 @@
+module Person
+  name : String
+
+  def initialize(@name : String)
+  end
+
+  def greet : String
+    "Hi #@name / #{1 + 2}"
+  end
+end
+
+puts 'single #{1 + 1} \n \\ \' done'
+puts 'plain #@name'
+puts "double #{1 + 1} \t \"quoted\""
+puts "escaped \#{not interpolation}"
+puts Person.new("Bob").greet

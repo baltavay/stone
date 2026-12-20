@@ -72,8 +72,14 @@ The compiler itself is written in C11 (`compiler/`), vendored tinygen
 - Comments start with `#` and run to end of line.
 - Integer literals: decimal digits with optional `_` separators.
 - Float literals: digits with `.` and fractional digits.
-- String literals use `"..."`, escapes `\n`, `\t`, `\r`, `\"`, `\\`, `\#`, and interpolation
-  `#{expression}`. A string is a GC-managed `String`.
+- Double-quoted string literals use `"..."`, escapes `\n`, `\t`, `\r`, `\"`, `\'`, `\\`,
+  `\#`, interpolation `#{expression}`, and the field shorthand `#@field`. A string is a
+  GC-managed `String`.
+- Single-quoted string literals use `'...'` with Ruby-style semantics: no interpolation;
+  only `\\` and `\'` are escaped, other backslashes are literal.
+- Symbol literals use `:name` (for example `:ok`, `:see_other`) and have the builtin
+  `Symbol` type. Symbols support `==`, `!=`, `.to_s`/`.to_string`, interpolation, `puts`,
+  `case` value patterns, and `Hash(Symbol, V)` keys.
 - Boolean literals: `true`, `false`. `nil` is not supported.
 - Newline terminates a statement; `;` is equivalent to a newline. Multiple blank lines are
   ignored. Parentheses/argument lists may span lines.
@@ -106,6 +112,7 @@ Static types are checked before code generation. Current builtin types:
 | `Float`, `Float64` | unboxed IEEE double | canonical `Float64` |
 | `Bool` | unboxed 8-bit boolean | `true`/`false` |
 | `String` | GC pointer to immutable UTF-8 string object | `+`, `==`, `!=`, interpolation |
+| `Symbol` | GC pointer to immutable static symbol name | `:name` literals, `==`, `!=`, interpolation, `.to_s` |
 | `Void` (also `Unit`) | no value | function with omitted return type |
 | `Result(T, E)` | GC box `{tag, payload}` (`Ok`/`Err`) | error handling; generic builtin |
 | `Option(T)` | GC box `{tag, payload}` (`Some`/`None`) | optional values; generic builtin |
@@ -1294,6 +1301,8 @@ function_def := "def" IDENT ["(" params? ")"] [":" type_name] generic_clause? bo
 generic_clause := "forall" IDENT { "," IDENT }
                   [ "where" constraint { "," constraint } ]
 constraint   := IDENT "includes" IDENT
+string_lit   := '"' ... '"' | "'" ... "'"
+symbol_lit   := ":" IDENT
 params       := param { "," param }
 param        := ["@"] IDENT ":" type_name
 module_decl  := "module" qname NEWLINE { module_item } "end"
