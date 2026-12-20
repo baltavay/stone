@@ -626,15 +626,8 @@ static Expr *parse_postfix(Parser *p) {
         if (cur(p)->kind == TK_LPAREN) {
             parse_args_into(p, &m->u.member.args, &m->u.member.argc);
             m->u.member.parens = true;
-        } else if (cur(p)->line == name->line &&
-                   (cur(p)->kind == TK_STRING || cur(p)->kind == TK_INT ||
-                    cur(p)->kind == TK_FLOAT || cur(p)->kind == TK_AT ||
-                    cur(p)->kind == TK_LPAREN ||
-                    (cur(p)->kind == TK_IDENT && !is_parser_keyword(cur(p)->text) &&
-                     strcmp(cur(p)->text, "yield") != 0))) {
-            m->u.member.args = xcalloc(1, sizeof(Expr *));
-            m->u.member.args[0] = parse_expression(p);
-            m->u.member.argc = 1;
+        } else if (cur(p)->line == name->line && can_start_bare_arg(p)) {
+            parse_bare_args_into(p, &m->u.member.args, &m->u.member.argc);
             m->u.member.parens = true;
         } else {
             m->u.member.args = NULL;

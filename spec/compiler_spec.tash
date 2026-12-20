@@ -98,6 +98,13 @@ describe "compiler" do
     end
   end
 
+  it "binds optional and named arguments in block calls" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "top\n6\nmember\n:card\nmember2\na:b"
+      SpecHelper.check_both(tmp, "block_args", SpecHelper.fixture("tests/cases/block_args.tash"), expected)
+    end
+  end
+
   it "runs collections" do
     SpecHelper.with_tmp do |tmp|
       expected = "5\n33\n5\n4\n2\n20\n99\neven=4\n0\n3\n11\ntrue\nfalse\ntrue\nfalse\na=11\nc=3\nfalse"

@@ -765,6 +765,9 @@ x : Outer::Thing = t
   the call; multiple yields see each other’s mutations. Captured `self`/`@fields` work when
   the block is defined inside an instance method. Blocks compile inline into a specialized
   copy of the callee per call site.
+- Block-taking calls (`foo(...) do ... end`) accept optional, positional, and named
+  arguments, matching ordinary calls: `div class: "card" do ... end`. Parentheses-free
+  member calls also accept comma-separated positional and named arguments.
 - First-class closures: `proc do |x| ... end` produces a `Proc(Arg..., Ret)` value. Proc
   literals need an expected `Proc(...)` type (typed local, parameter, return, or collection
   callback context). Procs capture locals, `self`, and `@fields`; mutations to captured

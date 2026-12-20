@@ -3612,17 +3612,14 @@ static void finish_block_env(Ctx *ctx, BlockSpec *b, tyg_val envp) {
 
 static CVal invoke_block_spec(Ctx *ctx, FuncSpec *spec, tyg_val *prefix, int prefix_count,
                               Expr **args, int argc, BlockSpec *block, int line) {
-    if (argc != spec->param_count) {
-        fatal_line(line, "block call expects %d argument(s), got %d", spec->param_count, argc);
-    }
-    tyg_val *vals = xcalloc((size_t)(prefix_count + argc + 1), sizeof(tyg_val));
-    for (int i = 0; i < prefix_count; i++) vals[i] = prefix[i];
-    for (int i = 0; i < argc; i++) {
-        CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
-        vals[prefix_count + i] = v.val;
-    }
+    bool has_self = prefix_count > 0;
+    tyg_val self_val = iconst(ctx, TYG_I64, 0);
+    if (has_self) self_val = prefix[0];
+    int total = 0;
+    tyg_val *vals = bind_call_args(ctx, spec, spec->module, self_val, has_self,
+                                   args, argc, line, &total);
     tyg_val env = prepare_block_env(ctx, block);
-    CVal r = call_spec_env(ctx, spec, vals, prefix_count + argc, env);
+    CVal r = call_spec_env(ctx, spec, vals, total, env);
     finish_block_env(ctx, block, env);
     free(vals);
     return r;
