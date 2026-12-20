@@ -329,7 +329,7 @@ Available modules:
 | `Std::Json` | `parse`, `stringify`, `kind`, `is_*`, `as_*`, `array_len`, `array_get`, `object_len`, `object_key`, `object_value`, `get`, `get_str`, `get_int`, `get_bool`, `get_obj`, `get_arr`, `has`, `null`, `from_bool`, `from_int`, `from_float`, `from_string`, `array_new`, `array_push`, `object_new`, `object_set`, `escape`, `merge` |
 | `Std::Sqlite` | `open`, `close`, `exec`, `query`, `rows`, `cols`, `get`, `get_int`, `is_null`, `free_result` |
 | `Std::Redis` | `connect`, `close`, `cmd`, `get`, `set`, `del` |
-| `Std::Process` | `spawn`, `spawn_named`, `current`, `send`, `send_named`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?` |
+| `Std::Process` | `spawn`, `spawn_named`, `current`, `send`, `send_named`, `receive`, `try_receive`, `receive_timeout`, `receive_if`, `sleep`, `yield_now`, `alive?`, `failed?`, `monitor`, `demonitor` |
 | `Std::Http` | `Std::Http::Server.new` (handler block), `server.bind_tcp(port)` returning address, `server.listen`, `server.run(max_requests)`; context has `request` (`method`, `path`, `query`, `body`, `content_type`, `cookies`, `referer`, `user_agent`, `remote_addr`, `raw_headers`, `headers`, `header`, `header_values`, `has_header?`, `cookie`, `cookie_jar`) and `response` (`status`, `content_type`, `body`, `headers`, `print`, `header`, `set_header`, `add_header`, `remove_header`, `headers_obj`); `Headers` (`parse`, `get`, `all`, `has?`, `set`, `add`, `remove`, `clear`, `length`, `to_s`), `Cookie` (`parse`, `build`, `expire`, `encode_value`, `decode_value`), `CookieOptions` (`render`), `CookieJar` (`get`, `set`, `delete`, `has?`, `names`), `Status` classes/reasons, `Mime.for_path` |
 | `Std::Web` | Kemal-style application framework: `Application.new`, `get/post/put/patch/delete/options/any`, `scope(prefix)`, `before`/`after`/`before_routing`, `use(middleware)`, `static(root)`, `not_found`, `error`, `run(port)`; automatic `_method` overrides via `MethodOverride`; `Context` params/query/form/cookies/attributes + `path_under?`/`mutating?` + `text/html/json/redirect/set_cookie/halt`; `Router`, `Route`, `Middleware` trait, `Pipeline` |
 
@@ -483,12 +483,19 @@ end
   `try_receive : Option(String)` avoid blocking indefinitely. `receive_if(Proc(String, Bool))`
   scans the mailbox for the first matching message.
 - `sleep(ms)` parks the process (not the scheduler worker); `yield_now` requeues it;
-  `alive?(pid)` reports process state; `current` returns the current pid.
+  `alive?(pid)` reports process state; `failed?(pid)` reports an unhandled panic/exception;
+  `current` returns the current pid.
+- Worker process failures are contained: an unhandled panic/exception marks that process
+  dead and the scheduler/runtime continues. Exceptions caught by `try/rescue` follow the
+  process across scheduler thread switches. `monitor(pid)` delivers
+  `DOWN:<pid>:<reason>` on normal exit (`normal`) or failure (the panic/exception message)
+  and `DOWN:<pid>:noproc` when the target is already gone; `demonitor(pid)` removes it.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB).
 
 Implementation limits: messages are currently copied `String`s (no tagged term/type
-system yet); Boehm GC is shared and conservative rather than per-process; links, monitors,
+system yet); Boehm GC and Tash objects are shared rather than per-process isolated, so native
+crashes/segfaults and capabilities that escape the process heap are not containable; links,
 supervision, and a dirty-scheduler pool for blocking C calls are not yet implemented.
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
 need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for

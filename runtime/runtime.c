@@ -736,21 +736,43 @@ typedef struct TashHandler {
     struct TashHandler *prev;
 } TashHandler;
 
-static _Thread_local TashHandler *tash_handlers = NULL;
-static _Thread_local void *tash_exception = NULL;
-static _Thread_local void *tash_exc_stack[128];
-static _Thread_local int tash_exc_depth = 0;
+typedef struct TashExcState {
+    TashHandler *handlers;
+    void *exception;
+    void *exc_stack[128];
+    int exc_depth;
+} TashExcState;
+
+static _Thread_local TashExcState tash_default_exc_state;
+static _Thread_local TashExcState *tash_exc_current = NULL;
+
+static TashExcState *tash_exc_cur(void) {
+    return tash_exc_current != NULL ? tash_exc_current : &tash_default_exc_state;
+}
+
+void *tash_exc_state_new(void) {
+    TashExcState *s = (TashExcState *)GC_MALLOC(sizeof(TashExcState));
+    if (s == NULL) abort();
+    memset(s, 0, sizeof(*s));
+    return s;
+}
+
+void tash_exc_state_set(void *state) {
+    tash_exc_current = (TashExcState *)state;
+}
 
 void *tash_try_begin(void) {
+    TashExcState *cur = tash_exc_cur();
     TashHandler *h = (TashHandler *)tash_alloc((int64_t)sizeof(TashHandler));
-    h->prev = tash_handlers;
-    tash_handlers = h;
+    h->prev = cur->handlers;
+    cur->handlers = h;
     return (void *)&h->env;
 }
 
 void tash_try_end(void *env) {
     TashHandler *h = (TashHandler *)env;
-    TashHandler **p = &tash_handlers;
+    TashExcState *cur = tash_exc_cur();
+    TashHandler **p = &cur->handlers;
     while (*p != NULL) {
         if (*p == h) {
             *p = h->prev;
@@ -761,10 +783,11 @@ void tash_try_end(void *env) {
 }
 
 void tash_exc_raise(void *value) {
-    tash_exception = value;
-    if (tash_handlers != NULL) {
-        TashHandler *h = tash_handlers;
-        tash_handlers = h->prev;
+    TashExcState *cur = tash_exc_cur();
+    cur->exception = value;
+    if (cur->handlers != NULL) {
+        TashHandler *h = cur->handlers;
+        cur->handlers = h->prev;
         longjmp(h->env, 1);
     }
     TashString *s = (TashString *)value;
@@ -773,27 +796,31 @@ void tash_exc_raise(void *value) {
     } else {
         fprintf(stderr, "Unhandled exception\n");
     }
+    tash_process_fail_current(value);
     exit(1);
 }
 
 void *tash_exc_take(void) {
-    void *v = tash_exception;
-    tash_exception = NULL;
-    if (v != NULL && tash_exc_depth < 128) {
-        tash_exc_stack[tash_exc_depth++] = v;
+    TashExcState *cur = tash_exc_cur();
+    void *v = cur->exception;
+    cur->exception = NULL;
+    if (v != NULL && cur->exc_depth < 128) {
+        cur->exc_stack[cur->exc_depth++] = v;
     }
     return v;
 }
 
 void tash_exc_reraise(void) {
-    void *v = tash_exception != NULL ? tash_exception
-                                     : (tash_exc_depth > 0 ? tash_exc_stack[tash_exc_depth - 1] : NULL);
-    tash_exception = NULL;
+    TashExcState *cur = tash_exc_cur();
+    void *v = cur->exception != NULL ? cur->exception
+                                     : (cur->exc_depth > 0 ? cur->exc_stack[cur->exc_depth - 1] : NULL);
+    cur->exception = NULL;
     tash_exc_raise(v);
 }
 
 void tash_exc_pop(void) {
-    if (tash_exc_depth > 0) tash_exc_depth--;
+    TashExcState *cur = tash_exc_cur();
+    if (cur->exc_depth > 0) cur->exc_depth--;
 }
 
 void tash_panic(void *message) {
@@ -803,6 +830,7 @@ void tash_panic(void *message) {
         fwrite(str->data, 1, (size_t)str->len, stderr);
     }
     fputc('\n', stderr);
+    tash_process_fail_current(message);
     exit(1);
 }
 

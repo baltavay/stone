@@ -147,6 +147,79 @@ describe "processes" do
     expect(reply.value).to eq("value-keep-123:go")
   end
 
+  it "contains process failures and supports monitors" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      Std::Process.send(main, "ready")
+      Std::Process.receive
+      panic("boom")
+    end
+    ready = Std::Process.receive_timeout(2000)
+    expect(ready.some?).to be_true
+    expect(Std::Process.monitor(pid)).to be_true
+    expect(Std::Process.send(pid, "go")).to be_true
+    down = Std::Process.receive_timeout(2000)
+    expect(down.some?).to be_true
+    expect(down.value).to start_with("DOWN:")
+    expect(down.value).to contain("boom")
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(pid)).to be_false
+    expect(Std::Process.failed?(pid)).to be_true
+
+    # The runtime remains healthy after a worker panic.
+    survivor = Std::Process.spawn do
+      m = Std::Process.receive
+      Std::Process.send(main, "alive:" + m)
+    end
+    expect(Std::Process.send(survivor, "yes")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("alive:yes")
+
+    # Exception state follows a process across a scheduler yield.
+    caught = Std::Process.spawn do
+      begin
+        Std::Process.sleep(10)
+        raise "caught"
+      rescue => e
+        Std::Process.send(main, "rescued:" + e)
+      end
+    end
+    rescued = Std::Process.receive_timeout(2000)
+    expect(rescued.some?).to be_true
+    expect(rescued.value).to eq("rescued:caught")
+  end
+
+  it "delivers DOWN on normal exit and supports demonitor" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      Std::Process.send(main, "ready")
+      Std::Process.receive
+      Std::Process.send(main, "bye")
+    end
+    ready = Std::Process.receive_timeout(2000)
+    expect(ready.some?).to be_true
+    expect(Std::Process.monitor(pid)).to be_true
+    expect(Std::Process.send(pid, "go")).to be_true
+    first = Std::Process.receive_timeout(2000)
+    second = Std::Process.receive_timeout(2000)
+    expect(first.some?).to be_true
+    expect(second.some?).to be_true
+    expect(first.value).to eq("bye")
+    expect(second.value).to eq("DOWN:#{pid}:normal")
+
+    pid2 = Std::Process.spawn do
+      Std::Process.receive
+    end
+    expect(Std::Process.monitor(pid2)).to be_true
+    expect(Std::Process.demonitor(pid2)).to be_true
+    expect(Std::Process.send(pid2, "done")).to be_true
+    Std::Process.sleep(20)
+    expect(Std::Process.try_receive.none?).to be_true
+  end
+
   it "runs timer sleep and yield without blocking other processes" do
     ProcessSpecSupport.drain_mailbox
     main = Std::Process.current

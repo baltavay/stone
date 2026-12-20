@@ -61,4 +61,20 @@ module Std::Process
   def self.alive?(pid : Int) : Bool
     Std::Process.alive_raw(pid)
   end
+
+  # Returns true when the process terminated with an unhandled panic/exception.
+  def self.failed?(pid : Int) : Bool
+    Std::Process.failed_raw(pid)
+  end
+
+  # Monitors a process; a `DOWN:<pid>:<reason>` message is delivered to the
+  # caller when the target exits.
+  def self.monitor(pid : Int) : Bool
+    Std::Process.monitor_raw(pid)
+  end
+
+  # Removes a monitor previously installed on `pid`.
+  def self.demonitor(pid : Int) : Bool
+    Std::Process.demonitor_raw(pid)
+  end
 end

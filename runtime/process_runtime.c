@@ -6,6 +6,7 @@
 
 #include <gc.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
 #include <sched.h>
@@ -67,6 +68,9 @@ typedef struct TashProcess {
     int reductions;
     int has_deadline;
     void *start_proc;
+    void *exc_state;
+    void *exit_reason;
+    int failed;
     void *stack_base;
     size_t stack_size;
     size_t stack_map_len;
@@ -83,6 +87,12 @@ typedef struct TashScheduler {
     void *gc_stack_base;
 } TashScheduler;
 
+typedef struct TashMonitor {
+    int64_t watcher_pid;
+    int64_t target_pid;
+    struct TashMonitor *next;
+} TashMonitor;
+
 static pthread_mutex_t g_conc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
 
@@ -91,6 +101,7 @@ static int g_next_pid = 2;
 static TashProcess *g_processes = NULL;
 static TashProcess *g_run_head = NULL;
 static TashProcess *g_run_tail = NULL;
+static TashMonitor *g_monitors = NULL;
 static TashProcess g_main_process;
 static pthread_t g_main_thread;
 static int g_main_thread_set = 0;
@@ -100,6 +111,9 @@ static int g_timer_started = 0;
 
 static _Thread_local TashProcess *tls_process = NULL;
 static _Thread_local TashScheduler *tls_scheduler = NULL;
+
+static void notify_monitors_locked(TashProcess *target, const char *reason, int64_t reason_len);
+static int enqueue_message_locked(TashProcess *target, void *message);
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -227,7 +241,12 @@ static void process_trampoline(void) {
     /* Tash runs until it returns or calls receive/sleep; bootstrap processes
      * simply exit when their closure returns. */
     pthread_mutex_lock(&g_conc_lock);
-    if (p != NULL) p->state = PST_DEAD;
+    if (p != NULL) {
+        p->state = PST_DEAD;
+        p->failed = 0;
+        p->exit_reason = NULL;
+        notify_monitors_locked(p, "normal", 6);
+    }
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     if (tls_scheduler != NULL && p != NULL) {
@@ -260,6 +279,7 @@ static TashProcess *create_process(void *proc, const char *name) {
     p->stack_size = usable;
     p->stack_map_len = map_len;
     p->start_proc = proc;
+    p->exc_state = tash_exc_state_new();
     p->state = PST_NEW;
     p->active = 1;
     p->reductions = PROCESS_REDUCTIONS_DEFAULT;
@@ -369,6 +389,7 @@ static void handle_process_after_switch(TashProcess *p) {
         }
         p->active = 0;
         p->start_proc = NULL;
+        p->exc_state = NULL;
         p->mail_head = NULL;
         p->mail_tail = NULL;
         if (p->name != NULL) {
@@ -423,10 +444,12 @@ static void *worker_loop(void *arg) {
         pthread_mutex_unlock(&g_conc_lock);
 
         tls_process = p;
+        tash_exc_state_set(p->exc_state);
         void *stack_top = (char *)p->stack_base + 4096 + p->stack_size;
         gc_set_stack_bottom(stack_top);
         swapcontext(&sched.ctx, &p->ctx);
         gc_set_stack_bottom(sched.gc_stack_base);
+        tash_exc_state_set(NULL);
         tls_process = NULL;
 
         pthread_mutex_lock(&g_conc_lock);
@@ -561,6 +584,37 @@ static int enqueue_message_locked(TashProcess *target, void *message) {
         pthread_cond_broadcast(&g_conc_cond);
     }
     return 1;
+}
+
+static void notify_monitors_locked(TashProcess *target, const char *reason, int64_t reason_len) {
+    if (target == NULL) return;
+    if (reason == NULL || reason_len <= 0) {
+        reason = "error";
+        reason_len = 5;
+    }
+    char prefix[64];
+    int plen = snprintf(prefix, sizeof(prefix), "DOWN:%" PRId64 ":", target->pid);
+    if (plen < 0) plen = 0;
+    int64_t total = (int64_t)plen + reason_len;
+    char *buf = (char *)malloc((size_t)total + 1);
+    if (buf == NULL) return;
+    memcpy(buf, prefix, (size_t)plen);
+    memcpy(buf + plen, reason, (size_t)reason_len);
+    buf[total] = '\0';
+    void *message = tash_str_new(buf, total);
+    free(buf);
+    TashMonitor **pp = &g_monitors;
+    while (*pp != NULL) {
+        TashMonitor *m = *pp;
+        if (m->target_pid == target->pid) {
+            *pp = m->next;
+            TashProcess *watcher = find_process_locked(m->watcher_pid);
+            if (watcher != NULL) enqueue_message_locked(watcher, message);
+            m->next = NULL;
+        } else {
+            pp = &m->next;
+        }
+    }
 }
 
 int8_t tash_process_send_raw(int64_t pid, void *message) {
@@ -741,6 +795,90 @@ int8_t tash_process_alive_raw(int64_t pid) {
     int alive = p != NULL && p->active && p->state != PST_DEAD;
     pthread_mutex_unlock(&g_conc_lock);
     return alive ? 1 : 0;
+}
+
+int8_t tash_process_failed_raw(int64_t pid) {
+    ensure_conc_init();
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *p = find_process_locked(pid);
+    int failed = p != NULL && p->failed;
+    pthread_mutex_unlock(&g_conc_lock);
+    return failed ? 1 : 0;
+}
+
+int8_t tash_process_monitor_raw(int64_t pid) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *target = find_process_locked(pid);
+    if (target == NULL || !target->active || target->state == PST_DEAD) {
+        char buf[64];
+        int n = snprintf(buf, sizeof(buf), "DOWN:%" PRId64 ":noproc", pid);
+        void *msg = tash_str_new(buf, n);
+        int ok = enqueue_message_locked(self, msg);
+        pthread_cond_broadcast(&g_conc_cond);
+        pthread_mutex_unlock(&g_conc_lock);
+        return ok ? 1 : 0;
+    }
+    TashMonitor *m = g_monitors;
+    while (m != NULL) {
+        if (m->watcher_pid == self->pid && m->target_pid == pid) {
+            pthread_mutex_unlock(&g_conc_lock);
+            return 1;
+        }
+        m = m->next;
+    }
+    TashMonitor *node = (TashMonitor *)GC_MALLOC(sizeof(TashMonitor));
+    if (node == NULL) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 0;
+    }
+    node->watcher_pid = self->pid;
+    node->target_pid = pid;
+    node->next = g_monitors;
+    g_monitors = node;
+    pthread_mutex_unlock(&g_conc_lock);
+    return 1;
+}
+
+int8_t tash_process_demonitor_raw(int64_t pid) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return 0;
+    pthread_mutex_lock(&g_conc_lock);
+    int removed = 0;
+    TashMonitor **pp = &g_monitors;
+    while (*pp != NULL) {
+        TashMonitor *m = *pp;
+        if (m->watcher_pid == self->pid && m->target_pid == pid) {
+            *pp = m->next;
+            m->next = NULL;
+            removed = 1;
+        } else {
+            pp = &m->next;
+        }
+    }
+    pthread_mutex_unlock(&g_conc_lock);
+    return removed ? 1 : 0;
+}
+
+void tash_process_fail_current(void *reason) {
+    TashProcess *p = tls_process;
+    if (p == NULL || p->is_main || tls_scheduler == NULL) {
+        exit(1);
+    }
+    pthread_mutex_lock(&g_conc_lock);
+    p->failed = 1;
+    p->exit_reason = reason;
+    p->state = PST_DEAD;
+    p->has_deadline = 0;
+    const char *msg = str_data_safe(reason);
+    notify_monitors_locked(p, msg, str_len_safe(reason));
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    _exit(1);
 }
 
 void tash_process_tick(void) {
