@@ -561,9 +561,10 @@ end
   `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
   sizes the lazy dirty scheduler pool (default 4); `TASH_BLOCKING_WORKERS` sizes the
   lazy C-work offload pool (default 4). Blocking filesystem calls (`Std::Fs.read`,
-  `write`, `copy`, `list`, `run`, `capture`, `remove`) and SQLite calls (`open`,
-  `exec`, `query`) called from lightweight processes run on blocking workers while
-  the calling process parks, so normal scheduler workers stay responsive.
+  `write`, `copy`, `list`, `run`, `capture`, `remove`), SQLite calls (`open`,
+  `exec`, `query`), bcrypt hash/verify, and Redis connect/command calls called from
+  lightweight processes run on blocking workers while the calling process parks, so
+  normal scheduler workers stay responsive.
 
 HTTP/1 request handlers run asynchronously in isolated lightweight processes: a parked
 handler (sleep, blocking offload, message wait) does not block the HTTP epoll worker or

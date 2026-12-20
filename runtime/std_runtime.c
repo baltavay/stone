@@ -318,7 +318,7 @@ void *tash_url_query_get(void *query, void *key) {
 /* Auth/session/filesystem helpers                                    */
 /* ================================================================== */
 
-int8_t tash_bcrypt_verify(void *password, void *hash) {
+static int8_t bcrypt_verify_impl(void *password, void *hash) {
     if (password == NULL || hash == NULL) return 0;
     struct crypt_data data;
     memset(&data, 0, sizeof(data));
@@ -327,7 +327,24 @@ int8_t tash_bcrypt_verify(void *password, void *hash) {
     return strcmp(got, str_data(hash)) == 0 ? 1 : 0;
 }
 
-void *tash_bcrypt_hash(void *password) {
+typedef struct BcryptVerifyJob {
+    void *password;
+    void *hash;
+} BcryptVerifyJob;
+
+static int64_t bcrypt_verify_block(void *arg) {
+    BcryptVerifyJob *job = (BcryptVerifyJob *)arg;
+    return bcrypt_verify_impl(job->password, job->hash);
+}
+
+int8_t tash_bcrypt_verify(void *password, void *hash) {
+    BcryptVerifyJob job;
+    job.password = password;
+    job.hash = hash;
+    return (int8_t)tash_process_blocking_call(bcrypt_verify_block, &job);
+}
+
+static void *bcrypt_hash_impl(void *password) {
     if (password == NULL) return tash_str_new("", 0);
     char salt[128];
     if (crypt_gensalt_rn("$2b$", 10, NULL, 0, salt, (int)sizeof(salt)) == NULL) {
@@ -338,6 +355,14 @@ void *tash_bcrypt_hash(void *password) {
     char *got = crypt_r(str_data(password), salt, &data);
     if (got == NULL) return tash_str_new("", 0);
     return tash_str_new(got, (int64_t)strlen(got));
+}
+
+static int64_t bcrypt_hash_block(void *arg) {
+    return (int64_t)(intptr_t)bcrypt_hash_impl(arg);
+}
+
+void *tash_bcrypt_hash(void *password) {
+    return (void *)(intptr_t)tash_process_blocking_call(bcrypt_hash_block, password);
 }
 
 typedef struct TashSession {
@@ -2959,7 +2984,7 @@ static void *redis_result_from_reply(int fd) {
     return res_ok_str(r.str);
 }
 
-void *tash_redis_connect(void *host, int64_t port) {
+static void *tash_redis_connect_impl(void *host, int64_t port) {
     if (port <= 0 || port > 65535) return res_err_c("Std::Redis.connect: invalid port");
     signal(SIGPIPE, SIG_IGN);
     struct addrinfo hints;
@@ -2986,11 +3011,99 @@ void *tash_redis_connect(void *host, int64_t port) {
     return res_ok_int((int64_t)fd);
 }
 
+static void *tash_redis_connect_impl(void *host, int64_t port);
+static void *tash_redis_cmd_impl(int64_t conn, void *command);
+static void *tash_redis_get_impl(int64_t conn, void *key);
+static void *tash_redis_set_impl(int64_t conn, void *key, void *value);
+static void *tash_redis_del_impl(int64_t conn, void *key);
+
+typedef struct RedisConnectJob {
+    void *host;
+    int64_t port;
+} RedisConnectJob;
+
+static int64_t redis_connect_block(void *arg) {
+    RedisConnectJob *job = (RedisConnectJob *)arg;
+    return (int64_t)(intptr_t)tash_redis_connect_impl(job->host, job->port);
+}
+
+void *tash_redis_connect(void *host, int64_t port) {
+    RedisConnectJob job;
+    job.host = host;
+    job.port = port;
+    return (void *)(intptr_t)tash_process_blocking_call(redis_connect_block, &job);
+}
+
+typedef struct RedisCmdJob {
+    int64_t conn;
+    void *command;
+} RedisCmdJob;
+
+static int64_t redis_cmd_block(void *arg) {
+    RedisCmdJob *job = (RedisCmdJob *)arg;
+    return (int64_t)(intptr_t)tash_redis_cmd_impl(job->conn, job->command);
+}
+
+void *tash_redis_cmd(int64_t conn, void *command) {
+    RedisCmdJob job;
+    job.conn = conn;
+    job.command = command;
+    return (void *)(intptr_t)tash_process_blocking_call(redis_cmd_block, &job);
+}
+
+typedef struct RedisKeyJob {
+    int64_t conn;
+    void *key;
+} RedisKeyJob;
+
+static int64_t redis_get_block(void *arg) {
+    RedisKeyJob *job = (RedisKeyJob *)arg;
+    return (int64_t)(intptr_t)tash_redis_get_impl(job->conn, job->key);
+}
+
+void *tash_redis_get(int64_t conn, void *key) {
+    RedisKeyJob job;
+    job.conn = conn;
+    job.key = key;
+    return (void *)(intptr_t)tash_process_blocking_call(redis_get_block, &job);
+}
+
+typedef struct RedisSetJob {
+    int64_t conn;
+    void *key;
+    void *value;
+} RedisSetJob;
+
+static int64_t redis_set_block(void *arg) {
+    RedisSetJob *job = (RedisSetJob *)arg;
+    return (int64_t)(intptr_t)tash_redis_set_impl(job->conn, job->key, job->value);
+}
+
+void *tash_redis_set(int64_t conn, void *key, void *value) {
+    RedisSetJob job;
+    job.conn = conn;
+    job.key = key;
+    job.value = value;
+    return (void *)(intptr_t)tash_process_blocking_call(redis_set_block, &job);
+}
+
+static int64_t redis_del_block(void *arg) {
+    RedisKeyJob *job = (RedisKeyJob *)arg;
+    return (int64_t)(intptr_t)tash_redis_del_impl(job->conn, job->key);
+}
+
+void *tash_redis_del(int64_t conn, void *key) {
+    RedisKeyJob job;
+    job.conn = conn;
+    job.key = key;
+    return (void *)(intptr_t)tash_process_blocking_call(redis_del_block, &job);
+}
+
 void tash_redis_close(int64_t conn) {
     if (conn > 0) close((int)conn);
 }
 
-void *tash_redis_cmd(int64_t conn, void *command) {
+static void *tash_redis_cmd_impl(int64_t conn, void *command) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *cmd = str_data(command);
     int64_t len = str_len(command);
@@ -3015,7 +3128,7 @@ void *tash_redis_cmd(int64_t conn, void *command) {
     return redis_result_from_reply((int)conn);
 }
 
-void *tash_redis_get(int64_t conn, void *key) {
+static void *tash_redis_get_impl(int64_t conn, void *key) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *argv[2] = { "GET", str_data(key) };
     size_t lens[2] = { 3, (size_t)str_len(key) };
@@ -3028,7 +3141,7 @@ void *tash_redis_get(int64_t conn, void *key) {
     return res_ok_str(r.str);
 }
 
-void *tash_redis_set(int64_t conn, void *key, void *value) {
+static void *tash_redis_set_impl(int64_t conn, void *key, void *value) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *argv[3] = { "SET", str_data(key), str_data(value) };
     size_t lens[3] = { 3, (size_t)str_len(key), (size_t)str_len(value) };
@@ -3040,7 +3153,7 @@ void *tash_redis_set(int64_t conn, void *key, void *value) {
     return res_ok_str(tash_str_new("OK", 2));
 }
 
-void *tash_redis_del(int64_t conn, void *key) {
+static void *tash_redis_del_impl(int64_t conn, void *key) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *argv[2] = { "DEL", str_data(key) };
     size_t lens[2] = { 3, (size_t)str_len(key) };
