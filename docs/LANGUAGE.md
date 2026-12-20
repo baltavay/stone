@@ -567,7 +567,7 @@ end
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
   at 32/64); `TASH_PROCESS_STACK_KB` sets the initial committed per-process stack (default
   64 KiB, 16–1024 KiB); `TASH_PROCESS_STACK_MAX_KB` sets the reserved maximum stack
-  (default 1024 KiB, 16–16384 KiB). Process stacks are reserved virtually and committed
+  (default 256 KiB, 16–16384 KiB). Process stacks are reserved virtually and committed
   on demand; runtime ticks grow the committed stack before the guard region is reached,
   and a process that exhausts its maximum stack fails with `stack_overflow` instead of
   crashing the runtime. `Std::Process.info` reports `stack_bytes` and

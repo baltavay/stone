@@ -5,6 +5,7 @@
 #include "runtime.h"
 
 #include <gc.h>
+#include <gc/gc_mark.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -41,7 +42,7 @@
 
 #define PROCESS_STACK_DEFAULT_KB 64
 #define PROCESS_STACK_MAX_KB 1024
-#define PROCESS_STACK_RESERVED_DEFAULT_KB 1024
+#define PROCESS_STACK_RESERVED_DEFAULT_KB 256
 #define PROCESS_STACK_RESERVED_MAX_KB 16384
 #define PROCESS_STACK_HEADROOM 8192
 #define PROCESS_REDUCTIONS_DEFAULT 4000
@@ -205,6 +206,8 @@ static int g_main_thread_set = 0;
 static int g_main_initialized = 0;
 static int g_scheduler_count = 0;
 static int g_timer_started = 0;
+static int g_push_roots_installed = 0;
+static GC_push_other_roots_proc g_prev_push_other_roots = NULL;
 
 static _Thread_local TashProcess *tls_process = NULL;
 static _Thread_local TashScheduler *tls_scheduler = NULL;
@@ -520,12 +523,12 @@ static void remove_timers_for_pid_locked(int64_t pid) {
 static void cleanup_dead_process_locked(TashProcess *p) {
     if (p == NULL) return;
     if (p->stack_base != NULL) {
-        void *stack_low = p->stack_committed_low != NULL ? p->stack_committed_low : (char *)p->stack_base + 4096;
-        void *stack_high = (char *)p->stack_base + 4096 + p->stack_size;
-        GC_remove_roots(stack_low, stack_high);
-        munmap(p->stack_base, p->stack_map_len);
-        p->stack_base = NULL;
+        void *mapped_base = p->stack_base;
+        size_t mapped_len = p->stack_map_len;
         p->stack_committed_low = NULL;
+        p->stack_base = NULL;
+        p->stack_size = 0;
+        munmap(mapped_base, mapped_len);
     }
     p->active = 0;
     p->start_proc = NULL;
@@ -684,7 +687,6 @@ static void process_grow_stack(TashProcess *p, void *stack_ptr) {
         tash_process_fail_current(tash_str_new("stack_overflow", 14));
         return;
     }
-    GC_add_roots((void *)new_low, (void *)committed);
     p->stack_committed_low = (void *)new_low;
 }
 
@@ -758,7 +760,6 @@ static TashProcess *create_process(void *proc, const char *name) {
     p->ctx.uc_stack.ss_flags = 0;
     p->ctx.uc_link = NULL;
     makecontext(&p->ctx, process_trampoline, 0);
-    GC_add_roots(committed_low, stack_high);
     return p;
 }
 
@@ -771,12 +772,12 @@ static void register_process_locked(TashProcess *p) {
 static void destroy_unregistered_process(TashProcess *p) {
     if (p == NULL) return;
     if (p->stack_base != NULL) {
-        void *stack_low = p->stack_committed_low != NULL ? p->stack_committed_low : (char *)p->stack_base + 4096;
-        void *stack_high = (char *)p->stack_base + 4096 + p->stack_size;
-        GC_remove_roots(stack_low, stack_high);
-        munmap(p->stack_base, p->stack_map_len);
-        p->stack_base = NULL;
+        void *mapped_base = p->stack_base;
+        size_t mapped_len = p->stack_map_len;
         p->stack_committed_low = NULL;
+        p->stack_base = NULL;
+        p->stack_size = 0;
+        munmap(mapped_base, mapped_len);
     }
     if (p->cleanup_fn != NULL) {
         void (*fn)(void *, int) = p->cleanup_fn;
@@ -790,6 +791,32 @@ static void destroy_unregistered_process(TashProcess *p) {
     p->start_proc = NULL;
     p->exc_state = NULL;
     p->dict = NULL;
+}
+
+static void *process_stack_scan_low(TashProcess *p) {
+    void *committed = p->stack_committed_low;
+    void *high = (char *)p->stack_base + 4096 + p->stack_size;
+    void *sp = committed;
+#if defined(__x86_64__)
+    sp = (void *)p->ctx.uc_mcontext.gregs[REG_RSP];
+#elif defined(__aarch64__)
+    sp = (void *)p->ctx.uc_mcontext.sp;
+#endif
+    if (sp < committed || sp >= high) return committed;
+    return sp;
+}
+
+static void tash_process_push_roots(void) {
+    if (g_prev_push_other_roots != NULL) {
+        g_prev_push_other_roots();
+    }
+    for (TashProcess *p = g_processes; p != NULL; p = p->next_all) {
+        if (p->stack_base == NULL || p->stack_committed_low == NULL || p->stack_size == 0) continue;
+        if (p->state == PST_RUNNING || p->state == PST_DEAD || p->state == PST_NEW) continue;
+        void *stack_high = (char *)p->stack_base + 4096 + p->stack_size;
+        void *scan_low = process_stack_scan_low(p);
+        GC_push_all_eager(scan_low, stack_high);
+    }
 }
 
 static void ensure_main_locked(void) {
@@ -813,6 +840,11 @@ static void ensure_conc_runtime(void) {
     pthread_mutex_lock(&g_conc_lock);
     ensure_main_locked();
     if (!g_conc_initialized) {
+        if (!g_push_roots_installed) {
+            g_prev_push_other_roots = GC_get_push_other_roots();
+            GC_set_push_other_roots(tash_process_push_roots);
+            g_push_roots_installed = 1;
+        }
         g_conc_initialized = 1;
         pthread_t th;
         if (GC_pthread_create(&th, NULL, timer_loop, NULL) == 0) {
