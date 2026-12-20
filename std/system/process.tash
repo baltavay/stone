@@ -1,4 +1,6 @@
 # BEAM-inspired lightweight processes: spawn, mailboxes, receive, timers.
+require "./term.tash"
+
 module Std::Process
 
   # Spawns a lightweight process and returns its opaque pid handle.
@@ -158,38 +160,59 @@ module Std::Process
     Std::Process.count_raw
   end
 
-  # Sends a copied term (opaque Int handle from Std::Term) to `pid`.
-  def self.send_term(pid : Int, term : Int) : Bool
-    Std::Process.send_term_raw(pid, term)
+  # Sends a copied term to `pid`.
+  def self.send_term(pid : Int, term : Std::Term::Base) : Bool
+    Std::Process.send_term_raw(pid, term.handle)
   end
 
   # Sends a copied term to a registered process name.
-  def self.send_named_term(name : String, term : Int) : Bool
-    Std::Process.send_named_term_raw(name, term)
+  def self.send_named_term(name : String, term : Std::Term::Base) : Bool
+    Std::Process.send_named_term_raw(name, term.handle)
   end
 
   # Blocks until the current process's mailbox has a term message.
-  def self.receive_term : Int
-    Std::Process.receive_term_raw
+  def self.receive_term : Std::Term::Base
+    Std::Term.wrap(Std::Process.receive_term_raw)
   end
 
   # Returns a term message without blocking, if one is queued.
-  def self.try_receive_term : Option(Int)
-    Std::Process.try_receive_term_raw
+  def self.try_receive_term : Option(Std::Term::Base)
+    raw = Std::Process.try_receive_term_raw
+    if raw.some?
+      Some(Std::Term.wrap(raw.value))
+    else
+      None
+    end
   end
 
   # Waits up to `ms` milliseconds for a term message.
-  def self.receive_term_timeout(ms : Int) : Option(Int)
-    Std::Process.receive_term_timeout_raw(ms)
+  def self.receive_term_timeout(ms : Int) : Option(Std::Term::Base)
+    raw = Std::Process.receive_term_timeout_raw(ms)
+    if raw.some?
+      Some(Std::Term.wrap(raw.value))
+    else
+      None
+    end
   end
 
   # Waits for the first term message matching `predicate`.
-  def self.receive_term_if(predicate : Proc(Int, Bool)) : Int
-    Std::Process.receive_term_if_raw(predicate)
+  def self.receive_term_if(predicate : Proc(Std::Term::Base, Bool)) : Std::Term::Base
+    raw_pred : Proc(Int, Bool) = proc do |handle|
+      predicate.call(Std::Term.wrap(handle))
+    end
+    Std::Term.wrap(Std::Process.receive_term_if_raw(raw_pred))
   end
 
   # Waits up to `ms` milliseconds for the first term matching `predicate`.
-  def self.receive_term_if_timeout(predicate : Proc(Int, Bool), ms : Int) : Option(Int)
-    Std::Process.receive_term_if_timeout_raw(predicate, ms)
+  def self.receive_term_if_timeout(predicate : Proc(Std::Term::Base, Bool), ms : Int) : Option(Std::Term::Base)
+    raw_pred : Proc(Int, Bool) = proc do |handle|
+      predicate.call(Std::Term.wrap(handle))
+    end
+    raw = Std::Process.receive_term_if_timeout_raw(raw_pred, ms)
+    if raw.some?
+      Some(Std::Term.wrap(raw.value))
+    else
+      None
+    end
   end
 end

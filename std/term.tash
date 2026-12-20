@@ -1,2 +1,2 @@
 # Public entry point for `Std::Term`.
-require "./system/term.tash"
+require "./system/term"

@@ -526,23 +526,42 @@ describe "processes" do
     main = Std::Process.current
     child = Std::Process.spawn do
       t = Std::Process.receive_term
-      list = Std::Term.tuple_get(t, 0)
-      map = Std::Term.tuple_get(t, 1)
-      found = Std::Term.map_get(map, Std::Term.atom("k"))
-      value = ""
-      value = Std::Term.as_string(found.value) if found.some?
-      Std::Process.send(main, "len=#{Std::Term.list_len(list)}|val=#{value}|atom=#{Std::Term.is_atom(Std::Term.tuple_get(t, 2))}")
+      out = "bad"
+      case t
+      when Std::Term::Tuple
+        list = t.get(0)
+        map = t.get(1)
+        len = 0
+        case list
+        when Std::Term::List
+          len = list.length
+        end
+        value = ""
+        case map
+        when Std::Term::Map
+          found = map.get(Std::Term::Atom.new("k"))
+          if found.some?
+            v = found.value
+            case v
+            when Std::Term::String
+              value = v.value
+            end
+          end
+        end
+        out = "len=#{len}|val=#{value}|atom=#{Std::Term.atom?(t.get(2))}"
+      end
+      Std::Process.send(main, out)
     end
-    list = Std::Term.list_new
-    Std::Term.list_add(list, Std::Term.int(1))
-    map = Std::Term.map_new
-    Std::Term.map_put(map, Std::Term.atom("k"), Std::Term.string("v"))
-    outer = Std::Term.tuple_new
-    Std::Term.tuple_add(outer, list)
-    Std::Term.tuple_add(outer, map)
-    Std::Term.tuple_add(outer, Std::Term.atom("ok"))
+    list = Std::Term::List.new
+    list.add(Std::Term::Integer.new(1))
+    map = Std::Term::Map.new
+    map.put(Std::Term::Atom.new("k"), Std::Term::String.new("v"))
+    outer = Std::Term::Tuple.new
+    Std::Term::Tuple.add(outer, list)
+    outer.add(map)
+    outer.add(Std::Term::Atom.new("ok"))
     expect(Std::Process.send_term(child, outer)).to be_true
-    Std::Term.list_add(list, Std::Term.int(2))
+    list.add(Std::Term::Integer.new(2))
     reply = Std::Process.receive_timeout(2000)
     expect(reply.some?).to be_true
     expect(reply.value).to eq("len=1|val=v|atom=true")
@@ -551,26 +570,57 @@ describe "processes" do
     expect(down.some?).to be_true
     expect(down.value.starts_with("DOWN:")).to be_true
 
-    expect(Std::Process.send_term(main, Std::Term.int(9))).to be_true
+    expect(Std::Process.send_term(main, Std::Term::Integer.new(9))).to be_true
     local = Std::Process.try_receive_term
     expect(local.some?).to be_true
-    expect(Std::Term.as_int(local.value)).to eq(9)
-    expect(Std::Term.equal(Std::Term.int(9), Std::Term.int(9))).to be_true
-    expect(Std::Term.equal(Std::Term.int(9), Std::Term.int(10))).to be_false
+    nine = false
+    local_term = local.value
+    case local_term
+    when Std::Term::Integer
+      nine = local_term.value == 9
+    end
+    expect(nine).to be_true
+    expect(Std::Term.equal?(Std::Term::Integer.new(9), Std::Term::Integer.new(9))).to be_true
+    expect(Std::Term.equal?(Std::Term::Integer.new(9), Std::Term::Integer.new(10))).to be_false
 
     expect(Std::Process.send(main, "string-first")).to be_true
-    expect(Std::Process.send_term(main, Std::Term.int(5))).to be_true
+    expect(Std::Process.send_term(main, Std::Term::Integer.new(5))).to be_true
     expect(Std::Process.try_receive.value).to eq("string-first")
     got_term = Std::Process.try_receive_term
     expect(got_term.some?).to be_true
-    expect(Std::Term.as_int(got_term.value)).to eq(5)
+    five = false
+    got_value = got_term.value
+    case got_value
+    when Std::Term::Integer
+      five = got_value.value == 5
+    end
+    expect(five).to be_true
 
-    Std::Process.send_term(main, Std::Term.string("skip"))
-    Std::Process.send_term(main, Std::Term.int(7))
-    picked = Std::Process.receive_term_if_timeout(proc do |x| Std::Term.is_int(x) && Std::Term.as_int(x) == 7 end, 500)
+    Std::Process.send_term(main, Std::Term::String.new("skip"))
+    Std::Process.send_term(main, Std::Term::Integer.new(7))
+    picked = Std::Process.receive_term_if_timeout(proc do |x|
+      ok = false
+      case x
+      when Std::Term::Integer
+        ok = x.value == 7
+      end
+      ok
+    end, 500)
     expect(picked.some?).to be_true
-    expect(Std::Term.as_int(picked.value)).to eq(7)
-    expect(Std::Term.as_string(Std::Process.receive_term_if(proc do |x| Std::Term.is_string(x) end))).to eq("skip")
+    seven = false
+    picked_value = picked.value
+    case picked_value
+    when Std::Term::Integer
+      seven = picked_value.value == 7
+    end
+    expect(seven).to be_true
+    rest = Std::Process.receive_term_if(proc do |x| Std::Term.string?(x) end)
+    rest_value = ""
+    case rest
+    when Std::Term::String
+      rest_value = rest.value
+    end
+    expect(rest_value).to eq("skip")
   end
 
   it "reports live process count" do

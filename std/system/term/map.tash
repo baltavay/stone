@@ -1,0 +1,65 @@
+# Map term value.
+module Std::Term::Map
+  include Std::Term::Base
+
+  handle : Int
+
+  def initialize(raw : Int = 0)
+    @handle = raw == 0 ? Std::Term.map_new_raw : raw
+  end
+
+  def self.from_handle(handle : Int) : Std::Term::Map
+    Std::Term::Map.new(handle)
+  end
+
+  def handle : Int
+    @handle
+  end
+
+  # Inserts or replaces `key` with `value`.
+  def put(key : Std::Term::Base, value : Std::Term::Base) : Bool
+    Std::Term.map_put_raw(@handle, key.handle, value.handle)
+  end
+
+  # Class-level form of `#put`.
+  def self.put(map : Std::Term::Map, key : Std::Term::Base, value : Std::Term::Base) : Bool
+    map.put(key, value)
+  end
+
+  def length : Int
+    Std::Term.map_len_raw(@handle)
+  end
+
+  def self.length(map : Std::Term::Map) : Int
+    map.length
+  end
+
+  def get(key : Std::Term::Base) : Option(Std::Term::Base)
+    found = Std::Term.map_get_raw(@handle, key.handle)
+    if found.some?
+      Some(Std::Term.wrap(found.value))
+    else
+      None
+    end
+  end
+
+  def self.get(map : Std::Term::Map, key : Std::Term::Base) : Option(Std::Term::Base)
+    map.get(key)
+  end
+
+  def key(index : Int) : Std::Term::Base
+    Std::Term.wrap(Std::Term.map_key_raw(@handle, index))
+  end
+
+  def self.key(map : Std::Term::Map, index : Int) : Std::Term::Base
+    map.key(index)
+  end
+
+  def value(index : Int) : Std::Term::Base
+    Std::Term.wrap(Std::Term.map_value_raw(@handle, index))
+  end
+
+  def self.value(map : Std::Term::Map, index : Int) : Std::Term::Base
+    map.value(index)
+  end
+end

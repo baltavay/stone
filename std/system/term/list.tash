@@ -1,0 +1,44 @@
+# List term value.
+module Std::Term::List
+  include Std::Term::Base
+
+  handle : Int
+
+  def initialize(raw : Int = 0)
+    @handle = raw == 0 ? Std::Term.list_new_raw : raw
+  end
+
+  def self.from_handle(handle : Int) : Std::Term::List
+    Std::Term::List.new(handle)
+  end
+
+  def handle : Int
+    @handle
+  end
+
+  # Appends `item` to this list.
+  def add(item : Std::Term::Base) : Bool
+    Std::Term.list_add_raw(@handle, item.handle)
+  end
+
+  # Class-level form of `#add`.
+  def self.add(list : Std::Term::List, item : Std::Term::Base) : Bool
+    list.add(item)
+  end
+
+  def length : Int
+    Std::Term.list_len_raw(@handle)
+  end
+
+  def self.length(list : Std::Term::List) : Int
+    list.length
+  end
+
+  def get(index : Int) : Std::Term::Base
+    Std::Term.wrap(Std::Term.list_get_raw(@handle, index))
+  end
+
+  def self.get(list : Std::Term::List, index : Int) : Std::Term::Base
+    list.get(index)
+  end
+end

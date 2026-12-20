@@ -1,0 +1,26 @@
+# Atom term value.
+module Std::Term::Atom
+  include Std::Term::Base
+
+  handle : Int
+
+  def initialize(value : String, raw : Int = 0)
+    @handle = raw == 0 ? Std::Term.atom_new_raw(value) : raw
+  end
+
+  def self.from_handle(handle : Int) : Std::Term::Atom
+    Std::Term::Atom.new("", handle)
+  end
+
+  def handle : Int
+    @handle
+  end
+
+  def value : String
+    Std::Term.atom_value_raw(@handle)
+  end
+
+  def to_s : String
+    value
+  end
+end

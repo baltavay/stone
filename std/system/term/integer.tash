@@ -1,0 +1,26 @@
+# Integer term value.
+module Std::Term::Integer
+  include Std::Term::Base
+
+  handle : Int
+
+  def initialize(value : Int, raw : Int = 0)
+    @handle = raw == 0 ? Std::Term.int_new_raw(value) : raw
+  end
+
+  def self.from_handle(handle : Int) : Std::Term::Integer
+    Std::Term::Integer.new(0, handle)
+  end
+
+  def handle : Int
+    @handle
+  end
+
+  def value : Int
+    Std::Term.int_value_raw(@handle)
+  end
+
+  def to_s : String
+    "#{value}"
+  end
+end

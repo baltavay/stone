@@ -486,14 +486,22 @@ end
   scans the mailbox for the first matching message; `receive_if_timeout(predicate, ms)`
   does the same with a timeout and leaves non-matching messages in the mailbox.
 - `whereis(name : String) : Option(Int)` resolves a registered process name.
-- `Std::Term` provides BEAM-style structured terms as opaque `Int` handles: `atom`,
-  `string`, `binary`, `int`, `float`, `pid`, `tuple_new`/`tuple_add`/`tuple_get`,
-  `list_new`/`list_add`/`list_get`, `map_new`/`map_put`/`map_get`/`map_key`/`map_value`,
-  `is_*`, `as_*`, and `equal`. `Std::Process.send_term(pid, term)` and
-  `send_named_term(name, term)` deep-copy the term tree into the target mailbox;
-  `receive_term`, `try_receive_term`, `receive_term_timeout`, `receive_term_if`,
-  and `receive_term_if_timeout` receive terms selectively. String and term messages
-  share one ordered mailbox and non-selected message kinds remain queued.
+- `Std::Term` provides BEAM-style structured terms as Ruby-style value modules under
+  `Std::Term`: `Atom.new(value)`, `String.new(value)`, `Binary.new(value)`,
+  `Integer.new(value)`, `Float.new(value)`, `Pid.new(value)`, `Tuple.new`,
+  `List.new`, and `Map.new`. They implement the `Std::Term::Base` trait (`handle : Int`).
+  Containers use `add` (`Tuple`/`List`) and `put`/`get`/`key`/`value` (`Map`), with both
+  instance methods and class-level forms such as `Std::Term::Tuple.add(tuple, item)` and
+  `Std::Term::Map.put(map, key, value)`; `length`/`get` are available on containers.
+  Kind predicates live on `Std::Term`: `atom?`, `string?`, `binary?`, `integer?`,
+  `float?`, `pid?`, `tuple?`, `list?`, `map?`, plus `equal?`. `Std::Term.wrap(handle)`
+  converts a raw runtime handle to its concrete term module; `case term when
+  Std::Term::Tuple ... end` narrows the branch variable.
+  `Std::Process.send_term(pid, term)` and `send_named_term(name, term)` deep-copy the term
+  tree into the target mailbox; `receive_term`, `try_receive_term`,
+  `receive_term_timeout`, `receive_term_if`, and `receive_term_if_timeout` receive terms
+  selectively. String and term messages share one ordered mailbox and non-selected message
+  kinds remain queued.
 - `sleep(ms)` parks the process (not the scheduler worker); `yield_now` requeues it;
   `alive?(pid)` reports process state; `failed?(pid)` reports an unhandled panic/exception;
   `current` returns the current pid; `count` returns the number of live processes.

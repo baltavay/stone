@@ -1,0 +1,26 @@
+# Float term value.
+module Std::Term::Float
+  include Std::Term::Base
+
+  handle : Int
+
+  def initialize(value : Float, raw : Int = 0)
+    @handle = raw == 0 ? Std::Term.float_new_raw(value) : raw
+  end
+
+  def self.from_handle(handle : Int) : Std::Term::Float
+    Std::Term::Float.new(0.0, handle)
+  end
+
+  def handle : Int
+    @handle
+  end
+
+  def value : Float
+    Std::Term.float_value_raw(@handle)
+  end
+
+  def to_s : String
+    "#{value}"
+  end
+end

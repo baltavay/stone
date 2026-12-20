@@ -1,0 +1,66 @@
+# Namespace anchor and shared helpers for Std::Term.
+module Std::Term
+
+  # Wraps a raw term handle into its concrete term module.
+  def self.wrap(handle : Int) : Base
+    return Atom.from_handle(handle) if Std::Term.is_atom_raw(handle)
+
+    return String.from_handle(handle) if Std::Term.is_string_raw(handle)
+
+    return Binary.from_handle(handle) if Std::Term.is_binary_raw(handle)
+
+    return Integer.from_handle(handle) if Std::Term.is_int_raw(handle)
+
+    return Float.from_handle(handle) if Std::Term.is_float_raw(handle)
+
+    return Pid.from_handle(handle) if Std::Term.is_pid_raw(handle)
+
+    return Tuple.from_handle(handle) if Std::Term.is_tuple_raw(handle)
+
+    return List.from_handle(handle) if Std::Term.is_list_raw(handle)
+
+    return Map.from_handle(handle) if Std::Term.is_map_raw(handle)
+
+    panic("Std::Term.wrap: invalid term handle")
+  end
+
+  def self.atom?(term : Base) : Bool
+    Std::Term.is_atom_raw(term.handle)
+  end
+
+  def self.string?(term : Base) : Bool
+    Std::Term.is_string_raw(term.handle)
+  end
+
+  def self.binary?(term : Base) : Bool
+    Std::Term.is_binary_raw(term.handle)
+  end
+
+  def self.integer?(term : Base) : Bool
+    Std::Term.is_int_raw(term.handle)
+  end
+
+  def self.float?(term : Base) : Bool
+    Std::Term.is_float_raw(term.handle)
+  end
+
+  def self.pid?(term : Base) : Bool
+    Std::Term.is_pid_raw(term.handle)
+  end
+
+  def self.tuple?(term : Base) : Bool
+    Std::Term.is_tuple_raw(term.handle)
+  end
+
+  def self.list?(term : Base) : Bool
+    Std::Term.is_list_raw(term.handle)
+  end
+
+  def self.map?(term : Base) : Bool
+    Std::Term.is_map_raw(term.handle)
+  end
+
+  def self.equal?(a : Base, b : Base) : Bool
+    Std::Term.equal_raw(a.handle, b.handle)
+  end
+end

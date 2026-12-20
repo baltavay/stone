@@ -1,0 +1,6 @@
+# Base trait implemented by all BEAM-style term value objects.
+module Std::Term::Base
+
+  # Native term handle supplied to the runtime.
+  abstract def handle : Int
+end
