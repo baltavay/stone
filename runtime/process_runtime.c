@@ -41,6 +41,9 @@
 
 #define PROCESS_STACK_DEFAULT_KB 64
 #define PROCESS_STACK_MAX_KB 1024
+#define PROCESS_STACK_RESERVED_DEFAULT_KB 1024
+#define PROCESS_STACK_RESERVED_MAX_KB 16384
+#define PROCESS_STACK_HEADROOM 8192
 #define PROCESS_REDUCTIONS_DEFAULT 4000
 #define PROCESS_MAX_DEFAULT 100000
 
@@ -123,7 +126,9 @@ typedef struct TashProcess {
     void *exit_reason;
     void *pending_fail_reason;
     void *stack_base;
+    void *stack_committed_low;
     size_t stack_size;
+    size_t stack_initial_size;
     size_t stack_map_len;
     char *name;
     TashDictEntry *dict;
@@ -515,11 +520,12 @@ static void remove_timers_for_pid_locked(int64_t pid) {
 static void cleanup_dead_process_locked(TashProcess *p) {
     if (p == NULL) return;
     if (p->stack_base != NULL) {
-        void *stack_low = (char *)p->stack_base + 4096;
-        void *stack_high = (char *)stack_low + p->stack_size;
+        void *stack_low = p->stack_committed_low != NULL ? p->stack_committed_low : (char *)p->stack_base + 4096;
+        void *stack_high = (char *)p->stack_base + 4096 + p->stack_size;
         GC_remove_roots(stack_low, stack_high);
         munmap(p->stack_base, p->stack_map_len);
         p->stack_base = NULL;
+        p->stack_committed_low = NULL;
     }
     p->active = 0;
     p->start_proc = NULL;
@@ -661,6 +667,27 @@ static void gc_set_stack_bottom(void *base) {
     GC_call_with_alloc_lock(gc_set_stackbottom_cb, &arg);
 }
 
+static void process_grow_stack(TashProcess *p, void *stack_ptr) {
+    if (p == NULL || p->stack_base == NULL || p->is_main) return;
+    uintptr_t reserved_low = (uintptr_t)p->stack_base + 4096;
+    uintptr_t committed = (uintptr_t)p->stack_committed_low;
+    uintptr_t current = (uintptr_t)stack_ptr;
+    if (current >= committed + PROCESS_STACK_HEADROOM) return;
+    size_t chunk = p->stack_initial_size;
+    if (chunk < 16384) chunk = 16384;
+    uintptr_t new_low = committed > reserved_low + chunk ? committed - chunk : reserved_low;
+    if (new_low >= committed) {
+        tash_process_fail_current(tash_str_new("stack_overflow", 14));
+        return;
+    }
+    if (mprotect((void *)new_low, committed - new_low, PROT_READ | PROT_WRITE) != 0) {
+        tash_process_fail_current(tash_str_new("stack_overflow", 14));
+        return;
+    }
+    GC_add_roots((void *)new_low, (void *)committed);
+    p->stack_committed_low = (void *)new_low;
+}
+
 static void process_trampoline(void) {
     TashProcess *p = tls_process;
     if (p != NULL && p->start_proc != NULL) {
@@ -689,17 +716,31 @@ static TashProcess *create_process(void *proc, const char *name) {
         long v = atol(env_kb);
         if (v >= 16 && v <= PROCESS_STACK_MAX_KB) kb = v;
     }
-    size_t usable = (size_t)kb * 1024;
-    size_t map_len = usable + 4096;
-    void *base = mmap(NULL, map_len, PROT_READ | PROT_WRITE,
+    long reserved_kb = PROCESS_STACK_RESERVED_DEFAULT_KB;
+    const char *env_reserved = getenv("TASH_PROCESS_STACK_MAX_KB");
+    if (env_reserved != NULL) {
+        long v = atol(env_reserved);
+        if (v >= 16 && v <= PROCESS_STACK_RESERVED_MAX_KB) reserved_kb = v;
+    }
+    if (reserved_kb < kb) reserved_kb = kb;
+    size_t initial_usable = (size_t)kb * 1024;
+    size_t reserved_usable = (size_t)reserved_kb * 1024;
+    size_t map_len = reserved_usable + 4096;
+    void *base = mmap(NULL, map_len, PROT_NONE,
                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     if (base == MAP_FAILED) return NULL;
-    mprotect(base, 4096, PROT_NONE);
     void *stack_low = (char *)base + 4096;
-    void *stack_high = (char *)stack_low + usable;
+    void *stack_high = (char *)stack_low + reserved_usable;
+    void *committed_low = (char *)stack_high - initial_usable;
+    if (mprotect(committed_low, initial_usable, PROT_READ | PROT_WRITE) != 0) {
+        munmap(base, map_len);
+        return NULL;
+    }
 
     p->stack_base = base;
-    p->stack_size = usable;
+    p->stack_committed_low = committed_low;
+    p->stack_size = reserved_usable;
+    p->stack_initial_size = initial_usable;
     p->stack_map_len = map_len;
     p->start_proc = proc;
     p->exc_state = tash_exc_state_new();
@@ -713,11 +754,11 @@ static TashProcess *create_process(void *proc, const char *name) {
         return NULL;
     }
     p->ctx.uc_stack.ss_sp = stack_low;
-    p->ctx.uc_stack.ss_size = usable;
+    p->ctx.uc_stack.ss_size = reserved_usable;
     p->ctx.uc_stack.ss_flags = 0;
     p->ctx.uc_link = NULL;
     makecontext(&p->ctx, process_trampoline, 0);
-    GC_add_roots(stack_low, stack_high);
+    GC_add_roots(committed_low, stack_high);
     return p;
 }
 
@@ -730,11 +771,12 @@ static void register_process_locked(TashProcess *p) {
 static void destroy_unregistered_process(TashProcess *p) {
     if (p == NULL) return;
     if (p->stack_base != NULL) {
-        void *stack_low = (char *)p->stack_base + 4096;
-        void *stack_high = (char *)stack_low + p->stack_size;
+        void *stack_low = p->stack_committed_low != NULL ? p->stack_committed_low : (char *)p->stack_base + 4096;
+        void *stack_high = (char *)p->stack_base + 4096 + p->stack_size;
         GC_remove_roots(stack_low, stack_high);
         munmap(p->stack_base, p->stack_map_len);
         p->stack_base = NULL;
+        p->stack_committed_low = NULL;
     }
     if (p->cleanup_fn != NULL) {
         void (*fn)(void *, int) = p->cleanup_fn;
@@ -2041,6 +2083,12 @@ int64_t tash_process_info_raw(int64_t pid) {
     int dirty = p != NULL && p->dirty;
     int64_t mailbox = p != NULL ? mailbox_length_locked(p) : 0;
     int64_t reductions = p != NULL ? p->reductions : 0;
+    int64_t stack_bytes = 0;
+    int64_t stack_reserved = p != NULL ? (int64_t)p->stack_size : 0;
+    if (p != NULL && p->stack_base != NULL && p->stack_committed_low != NULL) {
+        uintptr_t high = (uintptr_t)p->stack_base + 4096 + p->stack_size;
+        stack_bytes = (int64_t)(high - (uintptr_t)p->stack_committed_low);
+    }
     void *name = (p != NULL && p->name != NULL) ? tash_str_new(p->name, (int64_t)strlen(p->name))
                                                 : tash_str_new("", 0);
     pthread_mutex_unlock(&g_conc_lock);
@@ -2054,6 +2102,8 @@ int64_t tash_process_info_raw(int64_t pid) {
     (void)tash_term_map_put(info, term_atom_cstr("dirty"), term_atom_cstr(dirty ? "true" : "false"));
     (void)tash_term_map_put(info, term_atom_cstr("mailbox"), tash_term_int(mailbox));
     (void)tash_term_map_put(info, term_atom_cstr("reductions"), tash_term_int(reductions));
+    (void)tash_term_map_put(info, term_atom_cstr("stack_bytes"), tash_term_int(stack_bytes));
+    (void)tash_term_map_put(info, term_atom_cstr("stack_reserved_bytes"), tash_term_int(stack_reserved));
     (void)tash_term_map_put(info, term_atom_cstr("name"), tash_term_string(name));
     return info;
 }
@@ -2222,6 +2272,8 @@ void tash_process_fail_current(void *reason) {
 void tash_process_tick(void) {
     TashProcess *p = tls_process;
     if (p == NULL) return;
+    int stack_marker = 0;
+    process_grow_stack(p, (void *)&stack_marker);
     check_pending_fail(p);
     if (p->is_main || tls_scheduler == NULL) return;
     if (p->state != PST_RUNNING) return;

@@ -565,8 +565,14 @@ end
   all links. Node listeners and outgoing sends run on dedicated threads/blocking
   workers, not scheduler workers.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
-  at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
-  `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
+  at 32/64); `TASH_PROCESS_STACK_KB` sets the initial committed per-process stack (default
+  64 KiB, 16–1024 KiB); `TASH_PROCESS_STACK_MAX_KB` sets the reserved maximum stack
+  (default 1024 KiB, 16–16384 KiB). Process stacks are reserved virtually and committed
+  on demand; runtime ticks grow the committed stack before the guard region is reached,
+  and a process that exhausts its maximum stack fails with `stack_overflow` instead of
+  crashing the runtime. `Std::Process.info` reports `stack_bytes` and
+  `stack_reserved_bytes`; `TASH_PROCESS_MAX` caps live processes (default 100000);
+  `TASH_DIRTY_SCHEDULERS`
   sizes the lazy dirty scheduler pool (default 4); `TASH_BLOCKING_WORKERS` sizes the
   lazy C-work offload pool (default 4). Blocking filesystem calls (`Std::Fs.read`,
   `write`, `copy`, `list`, `run`, `capture`, `remove`), SQLite calls (`open`,
@@ -593,8 +599,10 @@ not yet implemented (known blocking filesystem/SQLite calls are offloaded
 automatically; arbitrary blocking work can opt in via `spawn_dirty`)
 (links, trap_exit, monitors, process dictionaries, timers, and nested multi-child
 supervisors with per-child restart/shutdown policies provide the primitives).
-Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
-need stackless/segmented stacks and per-process heaps. Stream/WebSocket socket waits park
+Process stacks are growable (virtually reserved, committed on demand by runtime ticks),
+which avoids fixed-stack exhaustion and reduces initial footprint while preserving
+stackful execution; BEAM-scale millions would still need stackless execution and
+per-process heaps. Stream/WebSocket socket waits park
 the handler process through a central I/O poller (`tash_process_await_fd`) instead of
 holding a scheduler worker inside `poll()`; the HTTP request listener still uses a pthread
 epoll worker pool, and other blocking calls can use `spawn_dirty`.

@@ -23,6 +23,12 @@ module ProcessSpecSupport
     got = Std::Process.receive_if_timeout(proc do |m| m.starts_with("DOWN:#{sup}:") end, 2000)
     got.some? && ok
   end
+
+  def self.deep(depth : Int) : Int
+    return 0 if depth <= 0
+
+    ProcessSpecSupport.deep(depth - 1) + 1
+  end
 end
 
 describe "processes" do
@@ -919,6 +925,64 @@ describe "processes" do
 
     cancelled_ref = Std::Process.monitor_ref(Std::Process.current)
     expect(Std::Process.demonitor_ref(cancelled_ref)).to be_true
+  end
+
+  it "grows process stacks on demand and reports stack metrics" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      depth = ProcessSpecSupport.deep(4000)
+      Std::Process.send(main, "grew:#{depth}")
+      Std::Process.receive
+    end
+    got = Std::Process.receive_timeout(5000)
+    expect(got.some?).to be_true
+    expect(got.value).to eq("grew:4000")
+    stack_bytes = 0
+    reserved_bytes = 0
+    info = Std::Process.info(pid)
+    case info
+    when Std::Term::Map
+      sb = info.get(Std::Term::Atom.new("stack_bytes"))
+      if sb.some?
+        sv = sb.value
+        case sv
+        when Std::Term::Integer
+          stack_bytes = sv.value
+        end
+      end
+      rb = info.get(Std::Term::Atom.new("stack_reserved_bytes"))
+      if rb.some?
+        rv = rb.value
+        case rv
+        when Std::Term::Integer
+          reserved_bytes = rv.value
+        end
+      end
+    end
+    expect(stack_bytes > 65_536).to be_true
+    expect(reserved_bytes >= 1_048_576).to be_true
+    Std::Process.send(pid, "stop")
+    Std::Process.sleep(20)
+  end
+
+  it "isolates processes that exhaust their stack limit" do
+    ProcessSpecSupport.drain_mailbox
+    old_max = Std::Env.get("TASH_PROCESS_STACK_MAX_KB")
+    Std::Env.set("TASH_PROCESS_STACK_MAX_KB", "64")
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      depth = ProcessSpecSupport.deep(4000)
+      Std::Process.send(main, "grew:#{depth}")
+    end
+    i = 0
+    while i < 100 && !Std::Process.failed?(pid)
+      Std::Process.sleep(5)
+      i = i + 1
+    end
+    Std::Env.set("TASH_PROCESS_STACK_MAX_KB", old_max)
+    expect(Std::Process.failed?(pid)).to be_true
+    expect(Std::Process.receive_timeout(20).none?).to be_true
   end
 
   it "reports live process count" do
