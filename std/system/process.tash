@@ -108,4 +108,42 @@ module Std::Process
   def self.exit_current(reason : String) : Void
     Std::Process.exit_self_raw(reason)
   end
+
+  # Stores a string in the current process's private dictionary and returns
+  # the previous value, if any.
+  def self.put(key : String, value : String) : Option(String)
+    Std::Process.put_raw(key, value)
+  end
+
+  # Reads a string from the current process's private dictionary.
+  def self.get(key : String) : Option(String)
+    Std::Process.get_raw(key)
+  end
+
+  # Removes a key from the current process's private dictionary and returns
+  # its previous value, if any.
+  def self.erase(key : String) : Option(String)
+    Std::Process.erase_raw(key)
+  end
+
+  # Clears the current process's private dictionary.
+  def self.erase_all : Void
+    Std::Process.erase_all_raw
+  end
+
+  # Sends `message` to `pid` after `ms` milliseconds and returns a timer id
+  # (0 when the target is dead or invalid). The timer does not block a scheduler.
+  def self.send_after(ms : Int, pid : Int, message : String) : Int
+    Std::Process.send_after_raw(ms, pid, message)
+  end
+
+  # Cancels a pending `send_after` timer; returns false if it already fired.
+  def self.cancel_timer(timer_id : Int) : Bool
+    Std::Process.cancel_timer_raw(timer_id)
+  end
+
+  # Returns the number of live processes.
+  def self.count : Int
+    Std::Process.count_raw
+  end
 end

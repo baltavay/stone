@@ -358,4 +358,97 @@ describe "processes" do
     Std::Process.sleep(20)
     expect(Std::Process.alive?(pid)).to be_false
   end
+
+  it "keeps a private process dictionary across yields and isolates processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.erase("spec-dict-key").none?).to be_true
+    expect(Std::Process.get("spec-dict-key").none?).to be_true
+    expect(Std::Process.put("spec-dict-key", "one").none?).to be_true
+    before = Std::Process.put("spec-dict-key", "two")
+    expect(before.some?).to be_true
+    expect(before.value).to eq("one")
+    Std::Process.sleep(5)
+    expect(Std::Process.get("spec-dict-key").value).to eq("two")
+    child = Std::Process.spawn do
+      was_none = Std::Process.get("spec-dict-key").none?
+      Std::Process.put("spec-dict-key", "child")
+      Std::Process.send(main, "isnone=#{was_none}:" + Std::Process.get("spec-dict-key").value)
+    end
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("isnone=true:child")
+    expect(Std::Process.get("spec-dict-key").value).to eq("two")
+    erased = Std::Process.erase("spec-dict-key")
+    expect(erased.some?).to be_true
+    expect(erased.value).to eq("two")
+    expect(Std::Process.get("spec-dict-key").none?).to be_true
+    Std::Process.put("a", "1")
+    Std::Process.erase_all
+    expect(Std::Process.get("a").none?).to be_true
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(child)).to be_false
+  end
+
+  it "schedules, cancels and delivers send_after timers" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.send_after(20, main, "timer_due") > 0).to be_true
+    due = Std::Process.receive_timeout(2000)
+    expect(due.some?).to be_true
+    expect(due.value).to eq("timer_due")
+
+    timers = Array(Int).new(0, 0)
+    i = 0
+    while i < 20
+      timers.push(Std::Process.send_after(5, main, "cancelled"))
+      i = i + 1
+    end
+    i = 0
+    while i < timers.length
+      expect(Std::Process.cancel_timer(timers[i])).to be_true
+      expect(Std::Process.cancel_timer(timers[i])).to be_false
+      i = i + 1
+    end
+    Std::Process.sleep(30)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(Std::Process.send_after(10, 999_999, "dead")).to eq(0)
+  end
+
+  it "starts and stops multi-child supervisors" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    c1 : Proc(Void) = proc do
+      Std::Process.send(main, "c1_ready")
+      Std::Process.receive
+    end
+    c2 : Proc(Void) = proc do
+      Std::Process.send(main, "c2_ready")
+      Std::Process.receive
+    end
+    children = Array(Proc(Void)).new(0, c1)
+    children.push(c1)
+    children.push(c2)
+    sup = Std::Supervisor.start_link_children(children, "one_for_one", 5, 60)
+    first = Std::Process.receive_timeout(2000)
+    second = Std::Process.receive_timeout(2000)
+    expect(first.some?).to be_true
+    expect(second.some?).to be_true
+    expect(Std::Supervisor.stop(sup)).to be_true
+    Std::Process.sleep(30)
+    expect(Std::Process.alive?(sup)).to be_false
+  end
+
+  it "reports live process count" do
+    ProcessSpecSupport.drain_mailbox
+    base = Std::Process.count
+    expect(base >= 1).to be_true
+    pid = Std::Process.spawn do
+      Std::Process.sleep(200)
+    end
+    expect(Std::Process.count >= base + 1).to be_true
+    expect(Std::Process.exit(pid, "kill")).to be_true
+    Std::Process.sleep(30)
+    expect(Std::Process.count <= base).to be_true
+  end
 end

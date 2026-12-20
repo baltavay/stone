@@ -485,7 +485,13 @@ end
   scans the mailbox for the first matching message.
 - `sleep(ms)` parks the process (not the scheduler worker); `yield_now` requeues it;
   `alive?(pid)` reports process state; `failed?(pid)` reports an unhandled panic/exception;
-  `current` returns the current pid.
+  `current` returns the current pid; `count` returns the number of live processes.
+- `put(key, value) : Option(String)`, `get(key) : Option(String)`,
+  `erase(key) : Option(String)`, and `erase_all` manage a process-private string
+  dictionary. Values are copied on write and isolated between processes.
+- `send_after(ms, pid, message) : Int` schedules a timer message and returns a timer id
+  (0 if the target is dead); `cancel_timer(id) : Bool` cancels a pending timer. Timers
+  are serviced by the runtime timer thread and do not block a scheduler worker.
 - Worker process failures are contained: an unhandled panic/exception marks that process
   dead and the scheduler/runtime continues. Exceptions caught by `try/rescue` follow the
   process across scheduler thread switches. `monitor(pid)` delivers
@@ -496,19 +502,24 @@ end
   delivered as `EXIT:<pid>:<reason>` instead. `unlink(pid)` removes the link.
   `exit(pid, reason)` sends an exit signal (`kill` cannot be trapped and becomes `killed`),
   and `exit_current(reason)` terminates the calling process with `normal` or abnormal status.
-- `Std::Supervisor.start_link(child)` / `start(child)` run a single permanent
-  supervised child and restart it after an abnormal exit; exceeding `max_restarts` fails the
-  supervisor with `restart_limit`. `Std::Supervisor.stop(pid)` kills the child and stops
-  the supervisor normally.
+- `Std::Supervisor.start_link(child, max_restarts = 5, max_seconds = 60)` / `start(...)`
+  run a single permanent supervised child and restart it after exit; restarts are limited
+  to `max_restarts` per `max_seconds` window, and exceeding the budget fails the supervisor
+  with `restart_limit`. `Std::Supervisor.start_link_children(children, strategy = "one_for_one",
+  max_restarts = 5, max_seconds = 60)` / `start_children(...)` supervise multiple permanent
+  children using `one_for_one`, `one_for_all`, or `rest_for_one` restart strategies.
+  `Std::Supervisor.stop(pid)` kills the supervised children and stops the supervisor normally.
 - `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
-  at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB).
+  at 32/64); `TASH_PROCESS_STACK_KB` sets the per-process stack (default 64 KiB, 16–1024 KiB);
+  `TASH_PROCESS_MAX` caps live processes (default 100000).
 
 Implementation limits: messages are currently copied `String`s (no tagged term/type
 system yet); Boehm GC and Tash objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
-a full OTP supervisor hierarchy, per-process heaps/copyable terms, and a dirty-scheduler
-pool for blocking C calls are not yet implemented (links, trap_exit, monitors and a
-minimal single-child supervisor provide the primitives).
+a full OTP supervisor hierarchy (nested supervisors, per-child restart policies), per-process
+heaps/copyable terms, and a dirty-scheduler pool for blocking C calls are not yet implemented
+(links, trap_exit, monitors, process dictionaries, timers, and multi-child supervisors provide
+the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
 need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for
 parked processes are also future work; the current HTTP server uses its own pthread worker
@@ -1257,8 +1268,9 @@ end
 `raise "message"` raises a String exception; bare `raise` re-raises the current exception.
 One `rescue => e` clause (with `e : String`) and one optional `ensure` clause are supported.
 `ensure` runs on normal completion, on caught exceptions, and before propagation to an outer
-handler. Uncaught exceptions print `Unhandled exception: <message>` to stderr and exit 1.
-Handler state is thread-local, so HTTP worker threads are isolated.
+handler. Uncaught exceptions print `Unhandled exception: <message>` to stderr and fail the
+current process; the main process exits 1, while worker processes are contained by the
+process runtime. Handler state travels with the process across scheduler threads.
 
 ```tash
 module ParseError
@@ -1327,9 +1339,10 @@ end
 
 ### `panic`
 
-- `panic(message : String)` prints `panic: <message>` to stderr and exits with status 1;
-  the compiler treats the following path as terminated (usable as a final function
-  expression or inside branches). Failed `unwrap`/`unwrap_err` use the same runtime panic.
+- `panic(message : String)` prints `panic: <message>` to stderr and fails the current
+  process (the main process exits with status 1; worker failures are contained); the
+  compiler treats the following path as terminated (usable as a final function expression
+  or inside branches). Failed `unwrap`/`unwrap_err` use the same runtime panic.
 
 ---
 

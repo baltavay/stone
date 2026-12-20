@@ -40,6 +40,7 @@
 #define PROCESS_STACK_DEFAULT_KB 64
 #define PROCESS_STACK_MAX_KB 1024
 #define PROCESS_REDUCTIONS_DEFAULT 4000
+#define PROCESS_MAX_DEFAULT 100000
 
 typedef struct TashMessage {
     void *value;
@@ -63,6 +64,21 @@ typedef enum TashWaitKind {
     WAIT_SLEEP
 } TashWaitKind;
 
+typedef struct TashDictEntry {
+    char *key;
+    int64_t key_len;
+    void *value;
+    struct TashDictEntry *next;
+} TashDictEntry;
+
+typedef struct TashTimer {
+    int64_t id;
+    int64_t target_pid;
+    int64_t deadline_ms;
+    void *message;
+    struct TashTimer *next;
+} TashTimer;
+
 typedef struct TashProcess {
     int64_t pid;
     int is_main;
@@ -85,6 +101,7 @@ typedef struct TashProcess {
     size_t stack_size;
     size_t stack_map_len;
     char *name;
+    TashDictEntry *dict;
     ucontext_t ctx;
     TashMessage *mail_head;
     TashMessage *mail_tail;
@@ -119,6 +136,10 @@ static TashProcess *g_run_head = NULL;
 static TashProcess *g_run_tail = NULL;
 static TashMonitor *g_monitors = NULL;
 static TashLink *g_links = NULL;
+static TashTimer *g_timers = NULL;
+static int64_t g_next_timer_id = 1;
+static int g_process_count = 0;
+static int g_max_processes = PROCESS_MAX_DEFAULT;
 static TashProcess g_main_process;
 static pthread_t g_main_thread;
 static int g_main_thread_set = 0;
@@ -351,6 +372,19 @@ static void set_pending_fail_locked(TashProcess *p, const char *reason, int64_t 
     p->pending_fail_reason = tash_str_new(reason, reason_len);
 }
 
+static void remove_timers_for_pid_locked(int64_t pid) {
+    TashTimer **pp = &g_timers;
+    while (*pp != NULL) {
+        TashTimer *t = *pp;
+        if (t->target_pid == pid) {
+            *pp = t->next;
+            t->next = NULL;
+        } else {
+            pp = &t->next;
+        }
+    }
+}
+
 static void cleanup_dead_process_locked(TashProcess *p) {
     if (p == NULL) return;
     if (p->stack_base != NULL) {
@@ -363,6 +397,7 @@ static void cleanup_dead_process_locked(TashProcess *p) {
     p->active = 0;
     p->start_proc = NULL;
     p->exc_state = NULL;
+    p->dict = NULL;
     p->mail_head = NULL;
     p->mail_tail = NULL;
     if (p->name != NULL) {
@@ -444,17 +479,23 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
         pthread_cond_broadcast(&g_conc_cond);
         return;
     }
+    if (p->state != PST_DEAD && p->active && g_process_count > 0) {
+        g_process_count--;
+    }
     p->state = PST_DEAD;
     p->failed = failed ? 1 : 0;
     p->exit_reason = failed ? tash_str_new(reason, reason_len) : NULL;
     p->has_deadline = 0;
     p->wake_pending = 0;
     p->wait_kind = WAIT_NONE;
+    p->dict = NULL;
+    remove_timers_for_pid_locked(p->pid);
     notify_monitors_locked(p, reason, reason_len);
     notify_links_locked(p, reason, reason_len, failed);
     if (!current_thread && !p->is_main) {
         enqueue_run_locked(p);
     }
+    pthread_cond_broadcast(&g_conc_cond);
 }
 
 /* Boehm stack-bottom switch. */
@@ -540,6 +581,23 @@ static TashProcess *create_process(void *proc, const char *name) {
 static void register_process_locked(TashProcess *p) {
     p->next_all = g_processes;
     g_processes = p;
+    g_process_count++;
+}
+
+static void destroy_unregistered_process(TashProcess *p) {
+    if (p == NULL) return;
+    if (p->stack_base != NULL) {
+        void *stack_low = (char *)p->stack_base + 4096;
+        void *stack_high = (char *)stack_low + p->stack_size;
+        GC_remove_roots(stack_low, stack_high);
+        munmap(p->stack_base, p->stack_map_len);
+        p->stack_base = NULL;
+    }
+    p->active = 0;
+    p->state = PST_DEAD;
+    p->start_proc = NULL;
+    p->exc_state = NULL;
+    p->dict = NULL;
 }
 
 static void ensure_main_locked(void) {
@@ -554,6 +612,7 @@ static void ensure_main_locked(void) {
         g_main_process.reductions = PROCESS_REDUCTIONS_DEFAULT;
         g_main_process.next_all = g_processes;
         g_processes = &g_main_process;
+        g_process_count = 1;
         g_main_initialized = 1;
     }
 }
@@ -575,6 +634,11 @@ static void ensure_conc_init(void) {
         if (env != NULL && atoi(env) > 0) n = atoi(env);
         if (n > 64) n = 64;
         g_scheduler_count = (int)n;
+        const char *max_env = getenv("TASH_PROCESS_MAX");
+        if (max_env != NULL) {
+            long mv = atol(max_env);
+            if (mv > 0) g_max_processes = (int)mv;
+        }
         for (long i = 0; i < n; i++) {
             if (GC_pthread_create(&th, NULL, worker_loop, NULL) == 0) {
                 GC_pthread_detach(th);
@@ -677,7 +741,7 @@ static void *worker_loop(void *arg) {
     return NULL;
 }
 
-/* Timer thread wakes sleeping or timed-receive processes. */
+/* Timer thread wakes sleeping/timed-receive processes and delivers send_after timers. */
 static void *timer_loop(void *arg) {
     (void)arg;
     for (;;) {
@@ -697,6 +761,14 @@ static void *timer_loop(void *arg) {
             }
             p = p->next_all;
         }
+        TashTimer *t = g_timers;
+        while (t != NULL) {
+            if (!has_deadline || t->deadline_ms < nearest) {
+                nearest = t->deadline_ms;
+                has_deadline = 1;
+            }
+            t = t->next;
+        }
         if (has_deadline) {
             int64_t wait = nearest - now;
             if (wait <= 0) {
@@ -713,6 +785,20 @@ static void *timer_loop(void *arg) {
                         }
                     }
                     p = p->next_all;
+                }
+                TashTimer **pp = &g_timers;
+                while (*pp != NULL) {
+                    TashTimer *cur = *pp;
+                    if (cur->deadline_ms <= now) {
+                        *pp = cur->next;
+                        cur->next = NULL;
+                        TashProcess *target = find_process_locked(cur->target_pid);
+                        if (target != NULL && target->active && target->state != PST_DEAD) {
+                            (void)enqueue_message_locked(target, cur->message);
+                        }
+                    } else {
+                        pp = &cur->next;
+                    }
                 }
                 pthread_cond_broadcast(&g_conc_cond);
                 pthread_mutex_unlock(&g_conc_lock);
@@ -740,6 +826,11 @@ int64_t tash_process_spawn_raw(void *proc) {
     TashProcess *p = create_process(proc, NULL);
     if (p == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
+    if (g_max_processes > 0 && g_process_count >= g_max_processes) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
+        return 0;
+    }
     p->pid = g_next_pid++;
     register_process_locked(p);
     p->state = PST_RUNNABLE;
@@ -758,13 +849,12 @@ int64_t tash_process_spawn_named_raw(void *name, void *proc) {
     TashProcess *existing = find_name_locked(cname);
     if (existing != NULL && existing != p && existing->active && existing->state != PST_DEAD) {
         pthread_mutex_unlock(&g_conc_lock);
-        void *stack_low = (char *)p->stack_base + 4096;
-        void *stack_high = (char *)stack_low + p->stack_size;
-        GC_remove_roots(stack_low, stack_high);
-        munmap(p->stack_base, p->stack_map_len);
-        p->stack_base = NULL;
-        p->active = 0;
-        p->state = PST_DEAD;
+        destroy_unregistered_process(p);
+        return 0;
+    }
+    if (g_max_processes > 0 && g_process_count >= g_max_processes) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
         return 0;
     }
     p->pid = g_next_pid++;
@@ -782,6 +872,11 @@ int64_t tash_process_spawn_link_raw(void *proc) {
     TashProcess *p = create_process(proc, NULL);
     if (p == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
+    if (g_max_processes > 0 && g_process_count >= g_max_processes) {
+        pthread_mutex_unlock(&g_conc_lock);
+        destroy_unregistered_process(p);
+        return 0;
+    }
     p->pid = g_next_pid++;
     register_process_locked(p);
     if (self != NULL) (void)links_add_locked(self->pid, p->pid);
@@ -1165,6 +1260,151 @@ int8_t tash_process_demonitor_raw(int64_t pid) {
     }
     pthread_mutex_unlock(&g_conc_lock);
     return removed ? 1 : 0;
+}
+
+static void *option_string(void *s) {
+    if (s == NULL) return tash_result_new(1, 0);
+    return tash_result_new(0, (int64_t)(intptr_t)s);
+}
+
+static TashDictEntry *dict_find_locked(TashProcess *p, const char *key, int64_t key_len) {
+    if (p == NULL) return NULL;
+    TashDictEntry *e = p->dict;
+    while (e != NULL) {
+        if (e->key_len == key_len && (key_len == 0 || memcmp(e->key, key, (size_t)key_len) == 0)) {
+            return e;
+        }
+        e = e->next;
+    }
+    return NULL;
+}
+
+void *tash_process_put_raw(void *key, void *value) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return option_string(NULL);
+    const char *kdata = str_data_safe(key);
+    int64_t klen = str_len_safe(key);
+    pthread_mutex_lock(&g_conc_lock);
+    TashDictEntry *e = dict_find_locked(self, kdata, klen);
+    void *old = NULL;
+    if (e != NULL) {
+        old = e->value;
+        e->value = copy_string_value(value);
+    } else {
+        TashDictEntry *n = (TashDictEntry *)GC_MALLOC(sizeof(TashDictEntry));
+        if (n != NULL) {
+            n->key = (char *)GC_MALLOC((size_t)klen + 1);
+            if (n->key != NULL) {
+                if (klen > 0) memcpy(n->key, kdata, (size_t)klen);
+                n->key[klen] = '\0';
+                n->key_len = klen;
+                n->value = copy_string_value(value);
+                n->next = self->dict;
+                self->dict = n;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_conc_lock);
+    return option_string(old);
+}
+
+void *tash_process_get_raw(void *key) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return option_string(NULL);
+    const char *kdata = str_data_safe(key);
+    int64_t klen = str_len_safe(key);
+    pthread_mutex_lock(&g_conc_lock);
+    TashDictEntry *e = dict_find_locked(self, kdata, klen);
+    void *v = e != NULL ? e->value : NULL;
+    pthread_mutex_unlock(&g_conc_lock);
+    return option_string(v);
+}
+
+void *tash_process_erase_raw(void *key) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return option_string(NULL);
+    const char *kdata = str_data_safe(key);
+    int64_t klen = str_len_safe(key);
+    pthread_mutex_lock(&g_conc_lock);
+    TashDictEntry **pp = self != NULL ? &self->dict : NULL;
+    TashDictEntry *found = NULL;
+    while (pp != NULL && *pp != NULL) {
+        TashDictEntry *e = *pp;
+        if (e->key_len == klen && (klen == 0 || memcmp(e->key, kdata, (size_t)klen) == 0)) {
+            *pp = e->next;
+            e->next = NULL;
+            found = e;
+            break;
+        }
+        pp = &e->next;
+    }
+    void *old = found != NULL ? found->value : NULL;
+    pthread_mutex_unlock(&g_conc_lock);
+    return option_string(old);
+}
+
+void tash_process_erase_all_raw(void) {
+    ensure_conc_init();
+    TashProcess *self = tls_process;
+    if (self == NULL) return;
+    pthread_mutex_lock(&g_conc_lock);
+    self->dict = NULL;
+    pthread_mutex_unlock(&g_conc_lock);
+}
+
+int64_t tash_process_send_after_raw(int64_t ms, int64_t pid, void *message) {
+    ensure_conc_init();
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *target = find_process_locked(pid);
+    if (target == NULL || !target->active || target->state == PST_DEAD) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 0;
+    }
+    TashTimer *t = (TashTimer *)GC_MALLOC(sizeof(TashTimer));
+    if (t == NULL) {
+        pthread_mutex_unlock(&g_conc_lock);
+        return 0;
+    }
+    t->id = g_next_timer_id++;
+    t->target_pid = pid;
+    t->deadline_ms = now_ms() + (ms > 0 ? ms : 0);
+    t->message = copy_string_value(message);
+    t->next = g_timers;
+    g_timers = t;
+    int64_t id = t->id;
+    pthread_cond_broadcast(&g_conc_cond);
+    pthread_mutex_unlock(&g_conc_lock);
+    return id;
+}
+
+int8_t tash_process_cancel_timer_raw(int64_t id) {
+    ensure_conc_init();
+    pthread_mutex_lock(&g_conc_lock);
+    int removed = 0;
+    TashTimer **pp = &g_timers;
+    while (*pp != NULL) {
+        TashTimer *t = *pp;
+        if (t->id == id) {
+            *pp = t->next;
+            t->next = NULL;
+            removed = 1;
+            break;
+        }
+        pp = &t->next;
+    }
+    pthread_mutex_unlock(&g_conc_lock);
+    return removed ? 1 : 0;
+}
+
+int64_t tash_process_count_raw(void) {
+    ensure_conc_init();
+    pthread_mutex_lock(&g_conc_lock);
+    int64_t count = g_process_count;
+    pthread_mutex_unlock(&g_conc_lock);
+    return count;
 }
 
 void tash_process_fail_current(void *reason) {
