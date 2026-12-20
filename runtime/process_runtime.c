@@ -27,7 +27,7 @@
  * Tash processes are stackful green processes scheduled onto a pool of
  * pthread scheduler workers. Each process has its own stack and mailbox;
  * messages are copied. A process parks on receive/sleep/yield and a scheduler
- * worker switches to the next runnable process with swapcontext.
+ * worker switches to the next runnable process with a compact context switch.
  *
  * Failure handling mirrors the core Erlang process model: panics and uncaught
  * exceptions terminate only the current worker process, monitors receive
@@ -36,9 +36,64 @@
  * the process across scheduler threads.
  *
  * The Boehm collector is shared and conservative. Suspended process stacks are
- * registered as GC roots, and the worker's GC stack bottom is switched while
- * executing a process stack so collections can scan the active fiber safely.
+ * scanned through a custom push-other-roots callback from their saved stack
+ * pointer, while the worker's GC stack bottom is switched for the active
+ * process. Process stacks come from page-backed arenas (one VMA per arena),
+ * use compact 72-byte contexts, and are returned with MADV_DONTNEED on exit.
  */
+
+#if defined(__x86_64__)
+typedef struct TashContext {
+    void *rbx;
+    void *rbp;
+    void *r12;
+    void *r13;
+    void *r14;
+    void *r15;
+    void *rsp;
+    void *rip;
+    uint32_t mxcsr;
+    uint16_t fcw;
+    uint16_t pad;
+} TashContext;
+
+extern void tash_ctx_switch(TashContext *from, TashContext *to);
+__asm__(
+    ".text\n"
+    ".globl tash_ctx_switch\n"
+    ".type tash_ctx_switch,@function\n"
+    "tash_ctx_switch:\n"
+    "movq %rbx, 0(%rdi)\n"
+    "movq %rbp, 8(%rdi)\n"
+    "movq %r12, 16(%rdi)\n"
+    "movq %r13, 24(%rdi)\n"
+    "movq %r14, 32(%rdi)\n"
+    "movq %r15, 40(%rdi)\n"
+    "movq %rsp, 48(%rdi)\n"
+    "leaq 1f(%rip), %rax\n"
+    "movq %rax, 56(%rdi)\n"
+    "stmxcsr 64(%rdi)\n"
+    "fnstcw 68(%rdi)\n"
+    "movq 0(%rsi), %rbx\n"
+    "movq 8(%rsi), %rbp\n"
+    "movq 16(%rsi), %r12\n"
+    "movq 24(%rsi), %r13\n"
+    "movq 32(%rsi), %r14\n"
+    "movq 40(%rsi), %r15\n"
+    "ldmxcsr 64(%rsi)\n"
+    "fldcw 68(%rsi)\n"
+    "movq 48(%rsi), %rsp\n"
+    "movq 56(%rsi), %rax\n"
+    "jmp *%rax\n"
+    "1:\n"
+    "ret\n"
+    ".size tash_ctx_switch, .-tash_ctx_switch\n"
+);
+#else
+typedef struct TashContext {
+    ucontext_t uc;
+} TashContext;
+#endif
 
 #define PROCESS_STACK_DEFAULT_KB 64
 #define PROCESS_STACK_MAX_KB 1024
@@ -101,6 +156,14 @@ typedef struct TashTimer {
     struct TashTimer *next;
 } TashTimer;
 
+typedef struct TashStackArena {
+    size_t slot_size;
+    size_t slot_count;
+    unsigned char *used;
+    char *memory;
+    struct TashStackArena *next;
+} TashStackArena;
+
 typedef struct TashProcess {
     int64_t pid;
     int is_main;
@@ -126,14 +189,15 @@ typedef struct TashProcess {
     void *exc_state;
     void *exit_reason;
     void *pending_fail_reason;
-    void *stack_base;
-    void *stack_committed_low;
+    void *stack_low;
+    uintptr_t stack_peak_low;
+    TashStackArena *stack_arena;
+    size_t stack_slot_index;
     size_t stack_size;
-    size_t stack_initial_size;
-    size_t stack_map_len;
+    size_t stack_limit;
     char *name;
     TashDictEntry *dict;
-    ucontext_t ctx;
+    TashContext ctx;
     TashMessage *mail_head;
     TashMessage *mail_tail;
     struct TashProcess *next_all;
@@ -141,7 +205,7 @@ typedef struct TashProcess {
 } TashProcess;
 
 typedef struct TashScheduler {
-    ucontext_t ctx;
+    TashContext ctx;
     void *gc_stack_base;
 } TashScheduler;
 
@@ -175,12 +239,21 @@ typedef struct TashBlockJob {
     struct TashBlockJob *next;
 } TashBlockJob;
 
+typedef struct TashProcMap {
+    TashProcess **slots;
+    unsigned char *state;
+    size_t cap;
+    size_t count;
+    size_t used;
+} TashProcMap;
+
 static pthread_mutex_t g_conc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
 
 static int g_conc_initialized = 0;
 static int g_next_pid = 2;
 static TashProcess *g_processes = NULL;
+static TashProcMap g_proc_map = { NULL, NULL, 0, 0, 0 };
 static TashProcess *g_run_head[2] = { NULL, NULL };
 static TashProcess *g_run_tail[2] = { NULL, NULL };
 static int g_dirty_started = 0;
@@ -208,6 +281,8 @@ static int g_scheduler_count = 0;
 static int g_timer_started = 0;
 static int g_push_roots_installed = 0;
 static GC_push_other_roots_proc g_prev_push_other_roots = NULL;
+static TashStackArena *g_stack_arenas = NULL;
+static pthread_mutex_t g_stack_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static _Thread_local TashProcess *tls_process = NULL;
 static _Thread_local TashScheduler *tls_scheduler = NULL;
@@ -224,6 +299,9 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
                                     int failed, int current_thread);
 static void notify_links_locked(TashProcess *dying, const char *reason, int64_t reason_len, int failed);
 void tash_process_exit_self_raw(void *reason);
+static void process_trampoline(void);
+static void process_ctx_init(TashContext *ctx, void *stack_low, void *stack_high, void (*entry)(void));
+static void process_ctx_switch(TashContext *from, TashContext *to);
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -253,13 +331,92 @@ static int reason_is_kill(const char *reason, int64_t len) {
     return len == 4 && memcmp(reason, "kill", 4) == 0;
 }
 
-static TashProcess *find_process_locked(int64_t pid) {
-    TashProcess *p = g_processes;
-    while (p != NULL) {
-        if (p->pid == pid) return p;
-        p = p->next_all;
+static size_t proc_map_hash(int64_t pid) {
+    uint64_t x = (uint64_t)pid;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return (size_t)x;
+}
+
+static int proc_map_ensure_locked(size_t want) {
+    if (want * 10 < g_proc_map.cap * 7) return 1;
+    size_t cap = g_proc_map.cap == 0 ? 1024 : g_proc_map.cap * 2;
+    while (cap * 7 <= want * 10) cap *= 2;
+    TashProcess **slots = (TashProcess **)calloc(cap, sizeof(TashProcess *));
+    unsigned char *state = (unsigned char *)calloc(cap, 1);
+    if (slots == NULL || state == NULL) {
+        free(slots);
+        free(state);
+        return 0;
     }
-    return NULL;
+    for (size_t i = 0; i < g_proc_map.cap; i++) {
+        if (g_proc_map.state[i] != 1) continue;
+        TashProcess *p = g_proc_map.slots[i];
+        size_t idx = proc_map_hash(p->pid) & (cap - 1);
+        while (state[idx] == 1) idx = (idx + 1) & (cap - 1);
+        slots[idx] = p;
+        state[idx] = 1;
+    }
+    free(g_proc_map.slots);
+    free(g_proc_map.state);
+    g_proc_map.slots = slots;
+    g_proc_map.state = state;
+    g_proc_map.cap = cap;
+    g_proc_map.used = g_proc_map.count;
+    return 1;
+}
+
+static void proc_map_put_locked(TashProcess *p) {
+    if (p == NULL) return;
+    if (!proc_map_ensure_locked(g_proc_map.count + 1)) return;
+    size_t mask = g_proc_map.cap - 1;
+    size_t idx = proc_map_hash(p->pid) & mask;
+    size_t first_tomb = (size_t)-1;
+    for (;;) {
+        if (g_proc_map.state[idx] == 0) {
+            if (first_tomb != (size_t)-1) idx = first_tomb;
+            g_proc_map.slots[idx] = p;
+            g_proc_map.state[idx] = 1;
+            g_proc_map.count++;
+            if (first_tomb == (size_t)-1) g_proc_map.used++;
+            return;
+        }
+        if (g_proc_map.state[idx] == 1 && g_proc_map.slots[idx] == p) return;
+        if (g_proc_map.state[idx] == 2 && first_tomb == (size_t)-1) first_tomb = idx;
+        idx = (idx + 1) & mask;
+    }
+}
+
+static void proc_map_remove_locked(int64_t pid) {
+    if (g_proc_map.cap == 0) return;
+    size_t mask = g_proc_map.cap - 1;
+    size_t idx = proc_map_hash(pid) & mask;
+    for (;;) {
+        if (g_proc_map.state[idx] == 0) return;
+        if (g_proc_map.state[idx] == 1 && g_proc_map.slots[idx]->pid == pid) {
+            g_proc_map.slots[idx] = NULL;
+            g_proc_map.state[idx] = 2;
+            if (g_proc_map.count > 0) g_proc_map.count--;
+            return;
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+static TashProcess *find_process_locked(int64_t pid) {
+    if (g_proc_map.cap == 0) return NULL;
+    size_t mask = g_proc_map.cap - 1;
+    size_t idx = proc_map_hash(pid) & mask;
+    for (;;) {
+        if (g_proc_map.state[idx] == 0) return NULL;
+        if (g_proc_map.state[idx] == 1 && g_proc_map.slots[idx]->pid == pid) {
+            return g_proc_map.slots[idx];
+        }
+        idx = (idx + 1) & mask;
+    }
 }
 
 static TashProcess *find_name_locked(const char *name) {
@@ -507,6 +664,8 @@ static void remove_io_waiters_for_pid_locked(int64_t pid) {
     }
 }
 
+static void stack_arena_release(TashProcess *p);
+
 static void remove_timers_for_pid_locked(int64_t pid) {
     TashTimer **pp = &g_timers;
     while (*pp != NULL) {
@@ -522,13 +681,8 @@ static void remove_timers_for_pid_locked(int64_t pid) {
 
 static void cleanup_dead_process_locked(TashProcess *p) {
     if (p == NULL) return;
-    if (p->stack_base != NULL) {
-        void *mapped_base = p->stack_base;
-        size_t mapped_len = p->stack_map_len;
-        p->stack_committed_low = NULL;
-        p->stack_base = NULL;
-        p->stack_size = 0;
-        munmap(mapped_base, mapped_len);
+    if (p->stack_low != NULL) {
+        stack_arena_release(p);
     }
     p->active = 0;
     p->start_proc = NULL;
@@ -550,6 +704,7 @@ static void cleanup_dead_process_locked(TashProcess *p) {
             }
             pp = &(*pp)->next_all;
         }
+        proc_map_remove_locked(p->pid);
     }
     if (p->cleanup_fn != NULL) {
         void (*fn)(void *, int) = p->cleanup_fn;
@@ -670,24 +825,100 @@ static void gc_set_stack_bottom(void *base) {
     GC_call_with_alloc_lock(gc_set_stackbottom_cb, &arg);
 }
 
-static void process_grow_stack(TashProcess *p, void *stack_ptr) {
-    if (p == NULL || p->stack_base == NULL || p->is_main) return;
-    uintptr_t reserved_low = (uintptr_t)p->stack_base + 4096;
-    uintptr_t committed = (uintptr_t)p->stack_committed_low;
+static size_t stack_slot_round(size_t want) {
+    size_t size = 16384;
+    while (size < want && size < (size_t)PROCESS_STACK_RESERVED_MAX_KB * 1024) size <<= 1;
+    return size;
+}
+
+static int stack_arena_acquire(TashProcess *p, size_t limit) {
+    size_t slot_size = stack_slot_round(limit);
+    TashStackArena *arena = NULL;
+    size_t index = 0;
+    pthread_mutex_lock(&g_stack_lock);
+    for (TashStackArena *a = g_stack_arenas; a != NULL; a = a->next) {
+        if (a->slot_size != slot_size) continue;
+        for (size_t i = 0; i < a->slot_count; i++) {
+            if (!a->used[i]) {
+                arena = a;
+                index = i;
+                break;
+            }
+        }
+        if (arena != NULL) break;
+    }
+    if (arena == NULL) {
+        size_t slots = 16 * 1024 * 1024 / slot_size;
+        if (slots < 4) slots = 4;
+        if (slots > 64) slots = 64;
+        size_t bytes = slot_size * slots;
+        char *memory = (char *)mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK | MAP_NORESERVE, -1, 0);
+        if (memory == MAP_FAILED) {
+            pthread_mutex_unlock(&g_stack_lock);
+            return 0;
+        }
+        arena = (TashStackArena *)calloc(1, sizeof(TashStackArena));
+        if (arena == NULL) {
+            munmap(memory, bytes);
+            pthread_mutex_unlock(&g_stack_lock);
+            return 0;
+        }
+        arena->used = (unsigned char *)calloc(slots, 1);
+        if (arena->used == NULL) {
+            free(arena);
+            munmap(memory, bytes);
+            pthread_mutex_unlock(&g_stack_lock);
+            return 0;
+        }
+        arena->slot_size = slot_size;
+        arena->slot_count = slots;
+        arena->memory = memory;
+        arena->next = g_stack_arenas;
+        g_stack_arenas = arena;
+        index = 0;
+    }
+    arena->used[index] = 1;
+    p->stack_arena = arena;
+    p->stack_slot_index = index;
+    p->stack_low = arena->memory + index * arena->slot_size;
+    p->stack_size = arena->slot_size;
+    p->stack_limit = limit;
+    p->stack_peak_low = (uintptr_t)p->stack_low + p->stack_size;
+    pthread_mutex_unlock(&g_stack_lock);
+    return 1;
+}
+
+static void stack_arena_release(TashProcess *p) {
+    if (p == NULL || p->stack_arena == NULL || p->stack_low == NULL) return;
+    TashStackArena *arena = p->stack_arena;
+    size_t index = p->stack_slot_index;
+    void *slot = p->stack_low;
+    size_t size = p->stack_size;
+    p->stack_arena = NULL;
+    p->stack_low = NULL;
+    p->stack_peak_low = 0;
+    p->stack_size = 0;
+    p->stack_slot_index = 0;
+    if (index < arena->slot_count && arena->used[index]) {
+        arena->used[index] = 0;
+        madvise(slot, size, MADV_DONTNEED);
+    }
+    (void)p;
+}
+
+static void process_check_stack(TashProcess *p, void *stack_ptr) {
+    if (p == NULL || p->stack_low == NULL || p->is_main) return;
+    uintptr_t high = (uintptr_t)p->stack_low + p->stack_size;
+    uintptr_t limit_low = high - p->stack_limit;
     uintptr_t current = (uintptr_t)stack_ptr;
-    if (current >= committed + PROCESS_STACK_HEADROOM) return;
-    size_t chunk = p->stack_initial_size;
-    if (chunk < 16384) chunk = 16384;
-    uintptr_t new_low = committed > reserved_low + chunk ? committed - chunk : reserved_low;
-    if (new_low >= committed) {
+    if (current < limit_low + PROCESS_STACK_HEADROOM) {
         tash_process_fail_current(tash_str_new("stack_overflow", 14));
         return;
     }
-    if (mprotect((void *)new_low, committed - new_low, PROT_READ | PROT_WRITE) != 0) {
-        tash_process_fail_current(tash_str_new("stack_overflow", 14));
-        return;
+    if (p->stack_peak_low == 0 || current < p->stack_peak_low) {
+        p->stack_peak_low = current;
     }
-    p->stack_committed_low = (void *)new_low;
 }
 
 static void process_trampoline(void) {
@@ -702,7 +933,7 @@ static void process_trampoline(void) {
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
     if (tls_scheduler != NULL && p != NULL) {
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
     }
     _exit(0);
 }
@@ -712,38 +943,21 @@ static TashProcess *create_process(void *proc, const char *name) {
     if (p == NULL) abort();
     memset(p, 0, sizeof(*p));
 
-    long kb = PROCESS_STACK_DEFAULT_KB;
-    const char *env_kb = getenv("TASH_PROCESS_STACK_KB");
-    if (env_kb != NULL) {
-        long v = atol(env_kb);
-        if (v >= 16 && v <= PROCESS_STACK_MAX_KB) kb = v;
+    long limit_kb = PROCESS_STACK_RESERVED_DEFAULT_KB;
+    const char *env_limit = getenv("TASH_PROCESS_STACK_MAX_KB");
+    if (env_limit != NULL) {
+        long v = atol(env_limit);
+        if (v >= 16 && v <= PROCESS_STACK_RESERVED_MAX_KB) limit_kb = v;
+    } else {
+        const char *env_kb = getenv("TASH_PROCESS_STACK_KB");
+        if (env_kb != NULL) {
+            long v = atol(env_kb);
+            if (v >= 16 && v <= PROCESS_STACK_RESERVED_MAX_KB) limit_kb = v;
+        }
     }
-    long reserved_kb = PROCESS_STACK_RESERVED_DEFAULT_KB;
-    const char *env_reserved = getenv("TASH_PROCESS_STACK_MAX_KB");
-    if (env_reserved != NULL) {
-        long v = atol(env_reserved);
-        if (v >= 16 && v <= PROCESS_STACK_RESERVED_MAX_KB) reserved_kb = v;
-    }
-    if (reserved_kb < kb) reserved_kb = kb;
-    size_t initial_usable = (size_t)kb * 1024;
-    size_t reserved_usable = (size_t)reserved_kb * 1024;
-    size_t map_len = reserved_usable + 4096;
-    void *base = mmap(NULL, map_len, PROT_NONE,
-                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
-    if (base == MAP_FAILED) return NULL;
-    void *stack_low = (char *)base + 4096;
-    void *stack_high = (char *)stack_low + reserved_usable;
-    void *committed_low = (char *)stack_high - initial_usable;
-    if (mprotect(committed_low, initial_usable, PROT_READ | PROT_WRITE) != 0) {
-        munmap(base, map_len);
-        return NULL;
-    }
+    size_t limit = (size_t)limit_kb * 1024;
+    if (!stack_arena_acquire(p, limit)) return NULL;
 
-    p->stack_base = base;
-    p->stack_committed_low = committed_low;
-    p->stack_size = reserved_usable;
-    p->stack_initial_size = initial_usable;
-    p->stack_map_len = map_len;
     p->start_proc = proc;
     p->exc_state = tash_exc_state_new();
     p->state = PST_NEW;
@@ -751,33 +965,23 @@ static TashProcess *create_process(void *proc, const char *name) {
     p->reductions = PROCESS_REDUCTIONS_DEFAULT;
     if (name != NULL) p->name = strdup(name);
 
-    if (getcontext(&p->ctx) != 0) {
-        munmap(base, map_len);
-        return NULL;
-    }
-    p->ctx.uc_stack.ss_sp = stack_low;
-    p->ctx.uc_stack.ss_size = reserved_usable;
-    p->ctx.uc_stack.ss_flags = 0;
-    p->ctx.uc_link = NULL;
-    makecontext(&p->ctx, process_trampoline, 0);
+    void *stack_low = p->stack_low;
+    void *stack_high = (char *)p->stack_low + p->stack_size;
+    process_ctx_init(&p->ctx, stack_low, stack_high, process_trampoline);
     return p;
 }
 
 static void register_process_locked(TashProcess *p) {
     p->next_all = g_processes;
     g_processes = p;
+    proc_map_put_locked(p);
     g_process_count++;
 }
 
 static void destroy_unregistered_process(TashProcess *p) {
     if (p == NULL) return;
-    if (p->stack_base != NULL) {
-        void *mapped_base = p->stack_base;
-        size_t mapped_len = p->stack_map_len;
-        p->stack_committed_low = NULL;
-        p->stack_base = NULL;
-        p->stack_size = 0;
-        munmap(mapped_base, mapped_len);
+    if (p->stack_low != NULL) {
+        stack_arena_release(p);
     }
     if (p->cleanup_fn != NULL) {
         void (*fn)(void *, int) = p->cleanup_fn;
@@ -793,16 +997,45 @@ static void destroy_unregistered_process(TashProcess *p) {
     p->dict = NULL;
 }
 
-static void *process_stack_scan_low(TashProcess *p) {
-    void *committed = p->stack_committed_low;
-    void *high = (char *)p->stack_base + 4096 + p->stack_size;
-    void *sp = committed;
+static void process_ctx_init(TashContext *ctx, void *stack_low, void *stack_high, void (*entry)(void)) {
+    memset(ctx, 0, sizeof(*ctx));
 #if defined(__x86_64__)
-    sp = (void *)p->ctx.uc_mcontext.gregs[REG_RSP];
-#elif defined(__aarch64__)
-    sp = (void *)p->ctx.uc_mcontext.sp;
+    (void)stack_low;
+    uintptr_t top = (uintptr_t)stack_high & ~(uintptr_t)15;
+    top -= 8;
+    *(uintptr_t *)top = 0;
+    ctx->rsp = (void *)top;
+    ctx->rip = (void *)entry;
+    ctx->mxcsr = 0x1f80;
+    ctx->fcw = 0x037f;
+#else
+    if (getcontext(&ctx->uc) != 0) abort();
+    ctx->uc.uc_stack.ss_sp = stack_low;
+    ctx->uc.uc_stack.ss_size = (char *)stack_high - (char *)stack_low;
+    ctx->uc.uc_stack.ss_flags = 0;
+    ctx->uc.uc_link = NULL;
+    makecontext(&ctx->uc, entry, 0);
 #endif
-    if (sp < committed || sp >= high) return committed;
+}
+
+static void process_ctx_switch(TashContext *from, TashContext *to) {
+#if defined(__x86_64__)
+    tash_ctx_switch(from, to);
+#else
+    swapcontext(&from->uc, &to->uc);
+#endif
+}
+
+static void *process_stack_scan_low(TashProcess *p) {
+    void *low = p->stack_low;
+    void *high = (char *)p->stack_low + p->stack_size;
+    void *sp = low;
+#if defined(__x86_64__)
+    sp = p->ctx.rsp;
+#else
+    sp = (void *)p->ctx.uc.uc_mcontext.gregs[REG_RSP];
+#endif
+    if (sp < low || sp >= high) return low;
     return sp;
 }
 
@@ -811,9 +1044,9 @@ static void tash_process_push_roots(void) {
         g_prev_push_other_roots();
     }
     for (TashProcess *p = g_processes; p != NULL; p = p->next_all) {
-        if (p->stack_base == NULL || p->stack_committed_low == NULL || p->stack_size == 0) continue;
+        if (p->stack_low == NULL || p->stack_size == 0) continue;
         if (p->state == PST_RUNNING || p->state == PST_DEAD || p->state == PST_NEW) continue;
-        void *stack_high = (char *)p->stack_base + 4096 + p->stack_size;
+        void *stack_high = (char *)p->stack_low + p->stack_size;
         void *scan_low = process_stack_scan_low(p);
         GC_push_all_eager(scan_low, stack_high);
     }
@@ -831,6 +1064,7 @@ static void ensure_main_locked(void) {
         g_main_process.reductions = PROCESS_REDUCTIONS_DEFAULT;
         g_main_process.next_all = g_processes;
         g_processes = &g_main_process;
+        proc_map_put_locked(&g_main_process);
         g_process_count = 1;
         g_main_initialized = 1;
     }
@@ -1027,7 +1261,7 @@ int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg) {
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
 
-    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
     check_pending_fail(p);
     p->wait_kind = WAIT_NONE;
     p->block_done = 0;
@@ -1066,9 +1300,9 @@ static void *worker_loop(void *arg) {
 
         tls_process = p;
         tash_exc_state_set(p->exc_state);
-        void *stack_top = (char *)p->stack_base + 4096 + p->stack_size;
+        void *stack_top = (char *)p->stack_low + p->stack_size;
         gc_set_stack_bottom(stack_top);
-        swapcontext(&sched.ctx, &p->ctx);
+        process_ctx_switch(&sched.ctx, &p->ctx);
         gc_set_stack_bottom(sched.gc_stack_base);
         tash_exc_state_set(NULL);
         tls_process = NULL;
@@ -1607,7 +1841,7 @@ void *tash_process_receive_raw(void) {
         p->wait_kind = WAIT_RECEIVE;
         p->has_deadline = 0;
         pthread_mutex_unlock(&g_conc_lock);
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
         check_pending_fail(p);
     }
 }
@@ -1655,7 +1889,7 @@ void *tash_process_receive_timeout_raw(int64_t ms) {
         p->has_deadline = 1;
         pthread_cond_broadcast(&g_conc_cond);
         pthread_mutex_unlock(&g_conc_lock);
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
         check_pending_fail(p);
     }
 }
@@ -1681,7 +1915,7 @@ int64_t tash_process_receive_term_raw(void) {
         p->wait_kind = WAIT_RECEIVE;
         p->has_deadline = 0;
         pthread_mutex_unlock(&g_conc_lock);
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
         check_pending_fail(p);
     }
 }
@@ -1729,7 +1963,7 @@ void *tash_process_receive_term_timeout_raw(int64_t ms) {
         p->has_deadline = 1;
         pthread_cond_broadcast(&g_conc_cond);
         pthread_mutex_unlock(&g_conc_lock);
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
         check_pending_fail(p);
     }
 }
@@ -1784,7 +2018,7 @@ int tash_process_await_fd(int fd, int events, int timeout_ms) {
     p->has_deadline = w->has_deadline;
     p->state = PST_PARKING;
     pthread_mutex_unlock(&g_conc_lock);
-    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
     check_pending_fail(p);
     return p->io_result;
 }
@@ -1817,7 +2051,7 @@ void tash_process_sleep_raw(int64_t ms) {
         p->has_deadline = 1;
         pthread_cond_broadcast(&g_conc_cond);
         pthread_mutex_unlock(&g_conc_lock);
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
         check_pending_fail(p);
     }
 }
@@ -1835,7 +2069,7 @@ void tash_process_yield_raw(void) {
     p->wait_kind = WAIT_NONE;
     p->has_deadline = 0;
     pthread_mutex_unlock(&g_conc_lock);
-    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
     check_pending_fail(p);
 }
 
@@ -1909,7 +2143,7 @@ void tash_process_exit_self_raw(void *reason) {
     mark_process_dead_locked(p, rdata, rlen, failed, 1);
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
-    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
     _exit(failed ? 1 : 0);
 }
 
@@ -2117,9 +2351,10 @@ int64_t tash_process_info_raw(int64_t pid) {
     int64_t reductions = p != NULL ? p->reductions : 0;
     int64_t stack_bytes = 0;
     int64_t stack_reserved = p != NULL ? (int64_t)p->stack_size : 0;
-    if (p != NULL && p->stack_base != NULL && p->stack_committed_low != NULL) {
-        uintptr_t high = (uintptr_t)p->stack_base + 4096 + p->stack_size;
-        stack_bytes = (int64_t)(high - (uintptr_t)p->stack_committed_low);
+    if (p != NULL && p->stack_low != NULL) {
+        uintptr_t high = (uintptr_t)p->stack_low + p->stack_size;
+        uintptr_t peak = p->stack_peak_low != 0 ? p->stack_peak_low : (uintptr_t)p->stack_low;
+        stack_bytes = (int64_t)(high - peak);
     }
     void *name = (p != NULL && p->name != NULL) ? tash_str_new(p->name, (int64_t)strlen(p->name))
                                                 : tash_str_new("", 0);
@@ -2297,7 +2532,7 @@ void tash_process_fail_current(void *reason) {
     mark_process_dead_locked(p, rdata, rlen, 1, 1);
     pthread_cond_broadcast(&g_conc_cond);
     pthread_mutex_unlock(&g_conc_lock);
-    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
     _exit(1);
 }
 
@@ -2305,7 +2540,7 @@ void tash_process_tick(void) {
     TashProcess *p = tls_process;
     if (p == NULL) return;
     int stack_marker = 0;
-    process_grow_stack(p, (void *)&stack_marker);
+    process_check_stack(p, (void *)&stack_marker);
     check_pending_fail(p);
     if (p->is_main || tls_scheduler == NULL) return;
     if (p->state != PST_RUNNING) return;
@@ -2317,7 +2552,7 @@ void tash_process_tick(void) {
     p->wait_kind = WAIT_NONE;
     p->has_deadline = 0;
     pthread_mutex_unlock(&g_conc_lock);
-    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
 }
 
 int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
@@ -2377,6 +2612,7 @@ int8_t tash_process_run_isolated(void *proc) {
         }
         pp = &(*pp)->next_all;
     }
+    proc_map_remove_locked(p->pid);
     pthread_mutex_unlock(&g_conc_lock);
     return failed ? 0 : 1;
 }
@@ -2482,7 +2718,7 @@ static void *receive_match_impl(void *predicate, int64_t timeout_ms, int kind, i
             p->has_deadline = 0;
         }
         pthread_mutex_unlock(&g_conc_lock);
-        swapcontext(&p->ctx, &tls_scheduler->ctx);
+        process_ctx_switch(&p->ctx, &tls_scheduler->ctx);
         check_pending_fail(p);
     }
 }

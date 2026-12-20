@@ -736,10 +736,12 @@ typedef struct TashHandler {
     struct TashHandler *prev;
 } TashHandler;
 
+#define TASH_EXC_STACK_DEPTH 16
+
 typedef struct TashExcState {
     TashHandler *handlers;
     void *exception;
-    void *exc_stack[128];
+    void *exc_stack[TASH_EXC_STACK_DEPTH];
     int exc_depth;
 } TashExcState;
 
@@ -804,7 +806,7 @@ void *tash_exc_take(void) {
     TashExcState *cur = tash_exc_cur();
     void *v = cur->exception;
     cur->exception = NULL;
-    if (v != NULL && cur->exc_depth < 128) {
+    if (v != NULL && cur->exc_depth < TASH_EXC_STACK_DEPTH) {
         cur->exc_stack[cur->exc_depth++] = v;
     }
     return v;

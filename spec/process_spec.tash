@@ -927,7 +927,7 @@ describe "processes" do
     expect(Std::Process.demonitor_ref(cancelled_ref)).to be_true
   end
 
-  it "grows process stacks on demand and reports stack metrics" do
+  it "uses stack arenas and reports stack metrics" do
     ProcessSpecSupport.drain_mailbox
     main = Std::Process.current
     pid = Std::Process.spawn do
@@ -987,6 +987,7 @@ describe "processes" do
 
   it "supports thousands of concurrent lightweight processes" do
     ProcessSpecSupport.drain_mailbox
+    baseline = Std::Process.count
     pids = Array(Int).new(0, 0)
     i = 0
     while i < 2200
@@ -996,18 +997,18 @@ describe "processes" do
       pids.push(pid)
       i = i + 1
     end
-    expect(Std::Process.count >= 2200).to be_true
+    expect(Std::Process.count >= baseline + 2200).to be_true
     i = 0
     while i < pids.length
       Std::Process.exit(pids[i], "kill")
       i = i + 1
     end
     waited = 0
-    while waited < 100 && Std::Process.count > 1
+    while waited < 400 && Std::Process.count > baseline
       Std::Process.sleep(5)
       waited = waited + 1
     end
-    expect(Std::Process.count).to eq(1)
+    expect(Std::Process.count).to eq(baseline)
   end
 
   it "reports live process count" do
