@@ -163,6 +163,7 @@ int8_t tash_process_cancel_timer_raw(int64_t id);
 int64_t tash_process_count_raw(void);
 int8_t tash_process_run_isolated(void *proc);
 int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *), void *cleanup_arg);
+int tash_process_await_fd(int fd, int events, int timeout_ms);
 void tash_process_tick(void);
 void *tash_proc_fn(void *proc);
 void *tash_proc_env(void *proc);

@@ -3304,12 +3304,7 @@ static int http_fd_write_all(int fd, const void *data, size_t len, int *closed) 
         }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            struct pollfd pfd;
-            pfd.fd = fd;
-            pfd.events = POLLOUT;
-            pfd.revents = 0;
-            int pr = poll(&pfd, 1, 30000);
-            if (pr <= 0) return -1;
+            if (tash_process_await_fd(fd, POLLOUT, 30000) <= 0) return -1;
             continue;
         }
         return -1;
@@ -3527,14 +3522,9 @@ static int http_ws_read_exact(HttpStream *s, unsigned char *buf, size_t n) {
     size_t off = 0;
     while (off < n) {
         if (s->closed) return 0;
-        struct pollfd pfd;
-        pfd.fd = s->fd;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        int pr = poll(&pfd, 1, 30000);
+        int pr = tash_process_await_fd(s->fd, POLLIN, 30000);
         if (pr == 0) continue;
         if (pr < 0) {
-            if (errno == EINTR) continue;
             s->closed = 1;
             return 0;
         }

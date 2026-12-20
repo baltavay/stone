@@ -8,6 +8,8 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>
@@ -65,8 +67,19 @@ typedef enum TashWaitKind {
     WAIT_NONE = 0,
     WAIT_RECEIVE,
     WAIT_RECEIVE_TIMEOUT,
-    WAIT_SLEEP
+    WAIT_SLEEP,
+    WAIT_IO
 } TashWaitKind;
+
+typedef struct TashIoWaiter {
+    int fd;
+    short events;
+    int64_t target_pid;
+    int64_t deadline_ms;
+    int has_deadline;
+    int result;
+    struct TashIoWaiter *next;
+} TashIoWaiter;
 
 typedef struct TashDictEntry {
     char *key;
@@ -100,6 +113,7 @@ typedef struct TashProcess {
     int cleanup_done;
     int keep_for_waiter;
     int dirty;
+    int io_result;
     void (*cleanup_fn)(void *);
     void *cleanup_arg;
     void *start_proc;
@@ -144,6 +158,10 @@ static TashProcess *g_processes = NULL;
 static TashProcess *g_run_head[2] = { NULL, NULL };
 static TashProcess *g_run_tail[2] = { NULL, NULL };
 static int g_dirty_started = 0;
+static TashIoWaiter *g_io_waiters = NULL;
+static int g_io_started = 0;
+static int g_io_wake[2] = { -1, -1 };
+static pthread_t g_io_thread;
 static TashMonitor *g_monitors = NULL;
 static TashLink *g_links = NULL;
 static TashTimer *g_timers = NULL;
@@ -162,6 +180,8 @@ static _Thread_local TashScheduler *tls_scheduler = NULL;
 
 static void *worker_loop(void *arg);
 static void *timer_loop(void *arg);
+static void *io_poller_loop(void *arg);
+static void ensure_io_poller_locked(void);
 static int enqueue_message_locked(TashProcess *target, void *message);
 static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t reason_len,
                                     int failed, int current_thread);
@@ -318,7 +338,7 @@ static void mailbox_notify_locked(TashProcess *target) {
         enqueue_run_locked(target);
         pthread_cond_broadcast(&g_conc_cond);
     } else if (target->state == PST_PARKING) {
-        target->wake_pending = 1;
+        if (target->wait_kind != WAIT_IO) target->wake_pending = 1;
         pthread_cond_broadcast(&g_conc_cond);
     } else {
         pthread_cond_broadcast(&g_conc_cond);
@@ -413,6 +433,19 @@ static void set_pending_fail_locked(TashProcess *p, const char *reason, int64_t 
     if (p == NULL || p->state == PST_DEAD) return;
     p->pending_fail = 1;
     p->pending_fail_reason = tash_str_new(reason, reason_len);
+}
+
+static void remove_io_waiters_for_pid_locked(int64_t pid) {
+    TashIoWaiter **pp = &g_io_waiters;
+    while (*pp != NULL) {
+        TashIoWaiter *w = *pp;
+        if (w->target_pid == pid) {
+            *pp = w->next;
+            w->next = NULL;
+        } else {
+            pp = &w->next;
+        }
+    }
 }
 
 static void remove_timers_for_pid_locked(int64_t pid) {
@@ -519,6 +552,7 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
     if (!current_thread && (p->state == PST_RUNNING || p->state == PST_PARKING ||
                             p->state == PST_YIELDING)) {
         set_pending_fail_locked(p, reason, reason_len);
+        remove_io_waiters_for_pid_locked(p->pid);
         if (p->state == PST_PARKING || p->state == PST_YIELDING) {
             p->wake_pending = 1;
         }
@@ -541,6 +575,7 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
     p->wait_kind = WAIT_NONE;
     p->dict = NULL;
     remove_timers_for_pid_locked(p->pid);
+    remove_io_waiters_for_pid_locked(p->pid);
     notify_monitors_locked(p, reason, reason_len);
     notify_links_locked(p, reason, reason_len, failed);
     if (!current_thread && !p->is_main) {
@@ -738,7 +773,14 @@ static void handle_process_after_switch_locked(TashProcess *p) {
         return;
     }
     if (p->state == PST_PARKING) {
-        if (p->wait_kind == WAIT_SLEEP) {
+        if (p->wait_kind == WAIT_IO) {
+            if (p->wake_pending) {
+                p->state = PST_RUNNABLE;
+                enqueue_run_locked(p);
+            } else {
+                p->state = PST_WAITING;
+            }
+        } else if (p->wait_kind == WAIT_SLEEP) {
             if (p->wake_pending || (p->has_deadline && now_ms() >= p->deadline_ms)) {
                 p->state = PST_RUNNABLE;
                 enqueue_run_locked(p);
@@ -805,6 +847,131 @@ static void *worker_loop(void *arg) {
     return NULL;
 }
 
+static void ensure_io_poller_locked(void) {
+    if (g_io_started) return;
+    if (pipe2(g_io_wake, O_CLOEXEC | O_NONBLOCK) != 0) return;
+    if (GC_pthread_create(&g_io_thread, NULL, io_poller_loop, NULL) == 0) {
+        GC_pthread_detach(g_io_thread);
+        g_io_started = 1;
+    } else {
+        close(g_io_wake[0]);
+        close(g_io_wake[1]);
+        g_io_wake[0] = -1;
+        g_io_wake[1] = -1;
+    }
+}
+
+static int io_waiter_linked_locked(TashIoWaiter *target) {
+    TashIoWaiter *w = g_io_waiters;
+    while (w != NULL) {
+        if (w == target) return 1;
+        w = w->next;
+    }
+    return 0;
+}
+
+static void io_remove_waiter_locked(TashIoWaiter *target) {
+    TashIoWaiter **pp = &g_io_waiters;
+    while (*pp != NULL) {
+        if (*pp == target) {
+            *pp = target->next;
+            target->next = NULL;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static void io_wake_target_locked(TashIoWaiter *w, int result) {
+    TashProcess *p = find_process_locked(w->target_pid);
+    if (p == NULL || !p->active || p->state == PST_DEAD) return;
+    p->io_result = result;
+    p->wake_pending = 1;
+    if (p->state == PST_WAITING) {
+        p->state = PST_RUNNABLE;
+        enqueue_run_locked(p);
+    }
+    pthread_cond_broadcast(&g_conc_cond);
+}
+
+/* Poller thread: parks socket waiters in the process runtime rather than
+ * blocking scheduler workers inside poll(). */
+static void *io_poller_loop(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_conc_lock);
+        while (g_io_waiters == NULL) {
+            pthread_cond_wait(&g_conc_cond, &g_conc_lock);
+        }
+        size_t n = 0;
+        for (TashIoWaiter *w = g_io_waiters; w != NULL; w = w->next) n++;
+        struct pollfd *pfds = (struct pollfd *)calloc(n + 1, sizeof(struct pollfd));
+        TashIoWaiter **waiters = (TashIoWaiter **)calloc(n, sizeof(TashIoWaiter *));
+        if (pfds == NULL || waiters == NULL) {
+            free(pfds);
+            free(waiters);
+            pthread_mutex_unlock(&g_conc_lock);
+            struct timespec pause = { 0, 100000000L };
+            nanosleep(&pause, NULL);
+            continue;
+        }
+        int64_t nearest = 0;
+        int has_deadline = 0;
+        size_t idx = 0;
+        for (TashIoWaiter *w = g_io_waiters; w != NULL; w = w->next) {
+            waiters[idx] = w;
+            pfds[idx].fd = w->fd;
+            pfds[idx].events = w->events;
+            pfds[idx].revents = 0;
+            if (w->has_deadline && (!has_deadline || w->deadline_ms < nearest)) {
+                nearest = w->deadline_ms;
+                has_deadline = 1;
+            }
+            idx++;
+        }
+        pfds[n].fd = g_io_wake[0];
+        pfds[n].events = POLLIN;
+        pfds[n].revents = 0;
+        int timeout = -1;
+        if (has_deadline) {
+            int64_t wait = nearest - now_ms();
+            if (wait < 0) wait = 0;
+            timeout = wait > INT_MAX ? INT_MAX : (int)wait;
+        }
+        pthread_mutex_unlock(&g_conc_lock);
+        int pr = poll(pfds, (nfds_t)(n + 1), timeout);
+        int poll_errno = errno;
+        pthread_mutex_lock(&g_conc_lock);
+        if (g_io_wake[0] >= 0) {
+            char drain[64];
+            while (read(g_io_wake[0], drain, sizeof(drain)) > 0) {}
+        }
+        int64_t now = now_ms();
+        for (size_t i = 0; i < n; i++) {
+            TashIoWaiter *w = waiters[i];
+            if (!io_waiter_linked_locked(w)) continue;
+            int result = -1;
+            if (pr >= 0) {
+                if (pfds[i].revents != 0) {
+                    result = 1;
+                } else if (w->has_deadline && now >= w->deadline_ms) {
+                    result = 0;
+                }
+            } else if (poll_errno != EINTR) {
+                result = -1;
+            }
+            if (result != -1 || (pr >= 0 && w->has_deadline && now >= w->deadline_ms)) {
+                io_remove_waiter_locked(w);
+                io_wake_target_locked(w, result);
+            }
+        }
+        free(pfds);
+        free(waiters);
+        pthread_mutex_unlock(&g_conc_lock);
+    }
+    return NULL;
+}
+
 /* Timer thread wakes sleeping/timed-receive processes and delivers send_after timers. */
 static void *timer_loop(void *arg) {
     (void)arg;
@@ -815,7 +982,7 @@ static void *timer_loop(void *arg) {
         int has_deadline = 0;
         TashProcess *p = g_processes;
         while (p != NULL) {
-            if (p->active && p->state != PST_DEAD && p->has_deadline) {
+            if (p->active && p->state != PST_DEAD && p->has_deadline && p->wait_kind != WAIT_IO) {
                 if (p->state == PST_WAITING || p->state == PST_PARKING) {
                     if (!has_deadline || p->deadline_ms < nearest) {
                         nearest = p->deadline_ms;
@@ -1253,6 +1420,61 @@ void *tash_process_receive_term_timeout_raw(int64_t ms) {
         swapcontext(&p->ctx, &tls_scheduler->ctx);
         check_pending_fail(p);
     }
+}
+
+int tash_process_await_fd(int fd, int events, int timeout_ms) {
+    ensure_conc_init();
+    check_pending_fail(tls_process);
+    TashProcess *p = tls_process;
+    if (p == NULL || p->is_main || tls_scheduler == NULL) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = (short)events;
+        pfd.revents = 0;
+        for (;;) {
+            int pr = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr > 0) return 1;
+            if (pr == 0) return 0;
+            return -1;
+        }
+    }
+    TashIoWaiter *w = (TashIoWaiter *)GC_MALLOC(sizeof(TashIoWaiter));
+    if (w == NULL) return -1;
+    memset(w, 0, sizeof(*w));
+    w->fd = fd;
+    w->events = (short)events;
+    w->target_pid = p->pid;
+    w->has_deadline = timeout_ms >= 0 ? 1 : 0;
+    w->deadline_ms = w->has_deadline ? now_ms() + (timeout_ms > 0 ? timeout_ms : 0) : 0;
+    w->result = -1;
+    pthread_mutex_lock(&g_conc_lock);
+    ensure_io_poller_locked();
+    if (!g_io_started) {
+        pthread_mutex_unlock(&g_conc_lock);
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = (short)events;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, timeout_ms < 0 ? -1 : timeout_ms);
+        return pr > 0 ? 1 : (pr == 0 ? 0 : -1);
+    }
+    w->next = g_io_waiters;
+    g_io_waiters = w;
+    char byte = 1;
+    ssize_t wr = write(g_io_wake[1], &byte, 1);
+    (void)wr;
+    pthread_cond_broadcast(&g_conc_cond);
+    p->io_result = -1;
+    p->wait_kind = WAIT_IO;
+    p->wake_pending = 0;
+    p->deadline_ms = w->deadline_ms;
+    p->has_deadline = w->has_deadline;
+    p->state = PST_PARKING;
+    pthread_mutex_unlock(&g_conc_lock);
+    swapcontext(&p->ctx, &tls_scheduler->ctx);
+    check_pending_fail(p);
+    return p->io_result;
 }
 
 void tash_process_sleep_raw(int64_t ms) {

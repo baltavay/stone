@@ -554,9 +554,10 @@ implemented (blocking work can opt in via `spawn_dirty`)
 (links, trap_exit, monitors, process dictionaries, timers, and multi-child supervisors with
 per-child restart policies provide the primitives).
 Stackful processes give efficient thousands-scale concurrency; BEAM-scale millions would
-need stackless/segmented stacks and per-process heaps. Nonblocking socket wakeups for
-parked processes are also future work; the HTTP server uses a pthread epoll worker pool
-while stream and WebSocket handlers are lightweight processes.
+need stackless/segmented stacks and per-process heaps. Stream/WebSocket socket waits park
+the handler process through a central I/O poller (`tash_process_await_fd`) instead of
+holding a scheduler worker inside `poll()`; the HTTP request listener still uses a pthread
+epoll worker pool, and other blocking calls can use `spawn_dirty`.
 
 ### Web framework (`std/web`)
 
