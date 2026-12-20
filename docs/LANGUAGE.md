@@ -1629,3 +1629,5 @@ tree-sitter generate
 tree-sitter parse ../../tests/cases/namespaces.tash
 tree-sitter highlight --html -p . ../../examples/hello.tash > /tmp/tash.html
 ```
+
+- Field-bearing mixins: `include` copies fields and initializer; own fields/methods win, duplicate field types must match.

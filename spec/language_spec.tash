@@ -8,6 +8,14 @@ describe "language" do
     end
   end
 
+
+  it "copies fields and initialize from field-bearing mixins" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "hi Bob\nhi Bob!\nhi Ann\nAnn:7"
+      SpecHelper.check_program(tmp, "mixins_fields", SpecHelper.fixture("tests/cases/mixins_fields.tash"), expected, false)
+    end
+  end
+
   it "supports single-quoted strings and Ruby-style double-quoted interpolation" do
     SpecHelper.with_tmp do |tmp|
       expected = "single \#{1 + 1} \\n \\ ' done\nplain \#@name\ndouble 2 \t \"quoted\"\nescaped \#{not interpolation}\nHi Bob / 3"

@@ -440,6 +440,7 @@ static int split_type_args(const char *inside, char ***out_args) {
 static ModuleDecl *instantiate_generic_module(Compiler *c, ModuleDecl *tmpl,
                                               char **type_args, int type_arg_count, int line);
 static void resolve_module(Compiler *c, ModuleDecl *m);
+static void cg_module_add_field(ModuleDecl *m, FieldDecl f);
 
 static bool module_is_trait(const ModuleDecl *m) {
     for (int i = 0; i < m->method_count; i++) {
@@ -894,8 +895,23 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
         if (!inc) fatal_line(m->line, "module '%s' includes unknown module '%s'", m->name, m->includes[i]);
         resolve_module(c, inc);
-        if (inc->field_count > 0) {
-            fatal_line(m->line, "module '%s' has fields and cannot be mixed into '%s'", inc->name, m->name);
+        for (int k = 0; k < inc->field_count; k++) {
+            FieldDecl f = inc->fields[k];
+            bool found = false;
+            for (int z = 0; z < m->field_count; z++) {
+                if (strcmp(m->fields[z].name, f.name) == 0) {
+                    found = true;
+                    if (strcmp(m->fields[z].type_name, f.type_name) != 0) {
+                        fatal_line(m->line, "conflicting mixin field '@%s' from module '%s' in '%s'",
+                                   f.name, inc->name, m->name);
+                    }
+                    if (m->fields[z].default_expr == NULL && f.default_expr != NULL) {
+                        m->fields[z].default_expr = f.default_expr;
+                    }
+                    break;
+                }
+            }
+            if (!found) cg_module_add_field(m, f);
         }
     }
     for (int i = 0; i < m->extend_count; i++) {
@@ -922,11 +938,11 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
             MethodEntry *existing = resolved_find(m->resolved_methods, m->resolved_method_count, e->name);
             if (existing != NULL) {
                 if (existing->decl == e->decl) continue;
-                if (module_own_method(m, e->name) != NULL) continue; /* own wins */
                 if (existing->decl->is_abstract && !e->decl->is_abstract) {
                     *existing = (MethodEntry){ e->name, e->decl, e->owner };
                     continue;
                 }
+                if (module_own_method(m, e->name) != NULL) continue; /* own wins */
                 if (e->decl->is_abstract) continue; /* existing concrete implementation wins */
                 fatal_line(m->line, "conflicting mixin method '%s' in module '%s'", e->name, m->name);
             }
