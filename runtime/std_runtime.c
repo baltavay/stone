@@ -30,6 +30,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/epoll.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -3061,6 +3062,9 @@ void *tash_redis_del(int64_t conn, void *key) {
 
 typedef void (*HttpCtxHandlerFn)(void *ctx);
 
+typedef struct HttpAsyncJob HttpAsyncJob;
+typedef struct HttpWorkerShared HttpWorkerShared;
+
 typedef struct TashStrView {
     int64_t len;
     const char *data;
@@ -3089,6 +3093,8 @@ typedef struct HttpConn {
     char *stream_ws_accept;
     int http2;
     void *h2;
+    HttpAsyncJob *async_job;
+    int async_pending;
     struct HttpConn *next;
 } HttpConn;
 
@@ -3105,6 +3111,8 @@ typedef struct HttpWorker {
     HttpServer *server;
     int epfd;
     HttpConn *conns;
+    HttpWorkerShared *shared;
+    int wake_token;
 } HttpWorker;
 
 static HttpServer *http_server(int64_t handle) {
@@ -3348,6 +3356,7 @@ static HttpServer *http_server_alloc(void) {
     s->listen_fd = -1;
     s->empty_str = tash_str_new("", 0);
     s->default_content_type = tash_str_new("text/plain", 10);
+    GC_add_roots(&s->empty_str, &s->default_content_type + 1);
     return s;
 }
 
@@ -3579,7 +3588,8 @@ static void http_stream_isolated_thunk(void *env) {
     if (call != NULL && call->proc != NULL) tash_proc_call_int(call->proc, call->stream);
 }
 
-static void http_stream_cleanup(void *arg) {
+static void http_stream_cleanup(void *arg, int failed) {
+    (void)failed;
     HttpStreamIsolatedCall *call = (HttpStreamIsolatedCall *)arg;
     if (call == NULL) return;
     if (call->stream_obj != NULL) {
@@ -3625,7 +3635,7 @@ static int http_spawn_stream(HttpConn *c) {
     c->stream_proc = NULL;
     void *wrapped = tash_proc_new((void *)http_stream_isolated_thunk, call);
     if (wrapped == NULL) {
-        http_stream_cleanup(call);
+        http_stream_cleanup(call, 1);
         c->fd = -1;
         return 0;
     }
@@ -3816,7 +3826,17 @@ static void conn_remove(HttpWorker *w, HttpConn *c) {
 
 static void http_h2_cleanup(HttpConn *c);
 
+static void conn_clear_async(HttpConn *c) {
+    if (c == NULL) return;
+    if (c->async_job != NULL) {
+        GC_remove_roots(&c->async_job, &c->async_job + 1);
+        c->async_job = NULL;
+    }
+    c->async_pending = 0;
+}
+
 static void conn_close(HttpWorker *w, HttpConn *c) {
+    conn_clear_async(c);
     epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
     close(c->fd);
     conn_remove(w, c);
@@ -3830,6 +3850,7 @@ static void conn_close(HttpWorker *w, HttpConn *c) {
 }
 
 static void conn_detach(HttpWorker *w, HttpConn *c) {
+    conn_clear_async(c);
     epoll_ctl(w->epfd, EPOLL_CTL_DEL, c->fd, NULL);
     conn_remove(w, c);
     http_h2_cleanup(c);
@@ -3960,6 +3981,86 @@ typedef struct TashHttpResData {
     void *body;
     void *headers;
 } TashHttpResData;
+
+struct HttpWorkerShared {
+    pthread_mutex_t mu;
+    pthread_cond_t cond;
+    int wake_fd;
+    int closed;
+    int inflight;
+    HttpAsyncJob *head;
+    HttpAsyncJob *tail;
+};
+
+struct HttpAsyncJob {
+    HttpCtxHandlerFn fn;
+    TashHttpCtxData ctx;
+    TashHttpReqData req;
+    TashHttpResData res;
+    TashStrView method_v;
+    TashStrView path_v;
+    TashStrView query_v;
+    TashStrView locale_v;
+    TashStrView cookies_v;
+    TashStrView ctype_v;
+    TashStrView referer_v;
+    TashStrView user_agent_v;
+    TashStrView remote_addr_v;
+    TashStrView raw_headers_v;
+    char method[16];
+    char path[4096];
+    char query[4096];
+    char locale_buf[4];
+    char cookie_buf[4096];
+    char ctype_buf[512];
+    char referer_buf[2048];
+    char ua_buf[1024];
+    char peer_ip[64];
+    void *body_str;
+    int keep_alive;
+    size_t consumed;
+    HttpWorkerShared *shared;
+    HttpConn *conn;
+    int64_t pid;
+    int failed;
+    int stream_mode;
+    void *stream_proc;
+    HttpAsyncJob *next_ready;
+};
+
+static void http_async_thunk(void *env) {
+    HttpAsyncJob *job = (HttpAsyncJob *)env;
+    if (job != NULL && job->fn != NULL) job->fn(&job->ctx);
+}
+
+static void http_async_cleanup(void *arg, int failed) {
+    HttpAsyncJob *job = (HttpAsyncJob *)arg;
+    if (job == NULL) return;
+    job->failed = failed;
+    HttpConn *c = job->conn;
+    if (c != NULL) {
+        job->stream_mode = c->streaming_mode;
+        job->stream_proc = c->stream_proc;
+    }
+    HttpWorkerShared *sh = job->shared;
+    if (sh == NULL) return;
+    pthread_mutex_lock(&sh->mu);
+    if (sh->inflight > 0) sh->inflight--;
+    if (!sh->closed) {
+        job->next_ready = NULL;
+        if (sh->tail != NULL) sh->tail->next_ready = job;
+        else sh->head = job;
+        sh->tail = job;
+        int wake = sh->wake_fd;
+        pthread_mutex_unlock(&sh->mu);
+        uint64_t one = 1;
+        ssize_t wr = write(wake, &one, sizeof(one));
+        (void)wr;
+    } else {
+        pthread_cond_broadcast(&sh->cond);
+        pthread_mutex_unlock(&sh->mu);
+    }
+}
 
 static const char *http_mime_for(const char *path) {
     const char *ext = strrchr(path, '.');
@@ -4111,91 +4212,90 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     int has_body = 0;
     http_scan_headers(c->rbuf, hlen, &keep_alive, &has_body);
     if (s->ctx_handler != NULL) {
-        TashHttpReqData req;
-        TashHttpResData res;
-        TashStrView method_v = { (int64_t)mlen, method };
-        TashStrView path_v = { (int64_t)path_len, path };
-        TashStrView query_v = { (int64_t)query_len, query };
-        const char *locale_val = http_cookie_locale(c->rbuf, hlen);
-        TashStrView locale_v = { 2, locale_val };
-        char cookie_buf[4096];
-        size_t cookie_len = http_header_copy(c->rbuf, hlen, "cookie", cookie_buf, sizeof(cookie_buf));
-        TashStrView cookies_v = { (int64_t)cookie_len, cookie_buf };
-        char ctype_buf[512];
-        size_t ctype_len = http_header_copy(c->rbuf, hlen, "content-type", ctype_buf, sizeof(ctype_buf));
-        TashStrView ctype_v = { (int64_t)ctype_len, ctype_buf };
-        char referer_buf[2048];
-        size_t referer_len = http_header_copy(c->rbuf, hlen, "referer", referer_buf, sizeof(referer_buf));
-        TashStrView referer_v = { (int64_t)referer_len, referer_buf };
-        char ua_buf[1024];
-        size_t ua_len = http_header_copy(c->rbuf, hlen, "user-agent", ua_buf, sizeof(ua_buf));
-        TashStrView ua_v = { (int64_t)ua_len, ua_buf };
-        TashStrView ip_v = { (int64_t)strlen(c->peer_ip), c->peer_ip };
-        const char *hdr_start = line_end + 2;
-        size_t hdr_len = end > hdr_start ? (size_t)(end - hdr_start) : 0;
-        TashStrView raw_headers_v = { (int64_t)hdr_len, hdr_start };
-        void *body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
-        req.method = &method_v;
-        req.path = &path_v;
-        req.query = &query_v;
-        req.body = body_str;
-        req.locale = &locale_v;
-        req.cookies = &cookies_v;
-        req.content_type = &ctype_v;
-        req.referer = &referer_v;
-        req.user_agent = &ua_v;
-        req.remote_addr = &ip_v;
-        req.raw_headers = &raw_headers_v;
-        res.status = 200;
-        res.content_type = s->default_content_type;
-        res.body = s->empty_str;
-        res.headers = s->empty_str;
-        TashHttpCtxData ctx;
-        ctx.request = &req;
-        ctx.response = &res;
-        ctx.conn = c;
-        int handler_ok = http_call_ctx_handler(s, &ctx);
-        if (!handler_ok) {
-            if (c->streaming_mode != 0) {
-                c->streaming_mode = 0;
-                c->stream_proc = NULL;
-                free(c->stream_content_type);
-                free(c->stream_headers);
-                free(c->stream_ws_accept);
-                c->stream_content_type = NULL;
-                c->stream_headers = NULL;
-                c->stream_ws_accept = NULL;
-            }
-            res.status = 500;
-            res.content_type = s->default_content_type;
-            res.body = tash_str_new("Internal Server Error", 21);
-            res.headers = s->empty_str;
-        }
-        if (c->streaming_mode != 0) {
-            if (!http_spawn_stream(c)) {
-                conn_close(w, c);
-                return -1;
-            }
-            conn_detach(w, c);
-            return 3;
-        }
-        if (res.status <= 0) res.status = 200;
-        if (res.content_type == NULL) res.content_type = s->default_content_type;
-        if (res.body == NULL) res.body = s->empty_str;
-        if (res.headers == NULL) res.headers = s->empty_str;
-        http_prepare_response(c, (int)res.status, res.content_type, res.body, res.headers, path);
-        int sent = http_try_send(w, c);
-        if (sent < 0) {
+        HttpAsyncJob *job = (HttpAsyncJob *)GC_MALLOC(sizeof(HttpAsyncJob));
+        if (job == NULL) {
             conn_close(w, c);
             return -1;
         }
-        c->resp_off = 0;
-        c->keep_alive = keep_alive;
-        size_t consumed = hlen + req_body_len;
-        size_t remain = c->rlen - consumed;
-        if (remain > 0) memmove(c->rbuf, c->rbuf + consumed, remain);
-        c->rlen = remain;
-        return sent == 1 ? 2 : 1;
+        memset(job, 0, sizeof(*job));
+        job->fn = s->ctx_handler;
+        memcpy(job->method, method, mlen);
+        job->method[mlen] = '\0';
+        job->method_v.len = (int64_t)mlen;
+        job->method_v.data = job->method;
+        memcpy(job->path, path, path_len);
+        job->path[path_len] = '\0';
+        job->path_v.len = (int64_t)path_len;
+        job->path_v.data = job->path;
+        if (query_len > 0) memcpy(job->query, query, query_len);
+        job->query[query_len] = '\0';
+        job->query_v.len = (int64_t)query_len;
+        job->query_v.data = job->query;
+        const char *locale_val = http_cookie_locale(c->rbuf, hlen);
+        job->locale_buf[0] = locale_val[0];
+        job->locale_buf[1] = locale_val[1];
+        job->locale_buf[2] = '\0';
+        job->locale_v.len = 2;
+        job->locale_v.data = job->locale_buf;
+        size_t cookie_len = http_header_copy(c->rbuf, hlen, "cookie", job->cookie_buf, sizeof(job->cookie_buf));
+        job->cookies_v.len = (int64_t)cookie_len;
+        job->cookies_v.data = job->cookie_buf;
+        size_t ctype_len = http_header_copy(c->rbuf, hlen, "content-type", job->ctype_buf, sizeof(job->ctype_buf));
+        job->ctype_v.len = (int64_t)ctype_len;
+        job->ctype_v.data = job->ctype_buf;
+        size_t referer_len = http_header_copy(c->rbuf, hlen, "referer", job->referer_buf, sizeof(job->referer_buf));
+        job->referer_v.len = (int64_t)referer_len;
+        job->referer_v.data = job->referer_buf;
+        size_t ua_len = http_header_copy(c->rbuf, hlen, "user-agent", job->ua_buf, sizeof(job->ua_buf));
+        job->user_agent_v.len = (int64_t)ua_len;
+        job->user_agent_v.data = job->ua_buf;
+        memcpy(job->peer_ip, c->peer_ip, sizeof(job->peer_ip));
+        job->remote_addr_v.len = (int64_t)strlen(job->peer_ip);
+        job->remote_addr_v.data = job->peer_ip;
+        const char *hdr_start = line_end + 2;
+        size_t hdr_len = end > hdr_start ? (size_t)(end - hdr_start) : 0;
+        job->raw_headers_v.len = (int64_t)hdr_len;
+        job->raw_headers_v.data = hdr_start;
+        job->body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
+        job->req.method = &job->method_v;
+        job->req.path = &job->path_v;
+        job->req.query = &job->query_v;
+        job->req.body = job->body_str;
+        job->req.locale = &job->locale_v;
+        job->req.cookies = &job->cookies_v;
+        job->req.content_type = &job->ctype_v;
+        job->req.referer = &job->referer_v;
+        job->req.user_agent = &job->user_agent_v;
+        job->req.remote_addr = &job->remote_addr_v;
+        job->req.raw_headers = &job->raw_headers_v;
+        job->res.status = 200;
+        job->res.content_type = s->default_content_type;
+        job->res.body = s->empty_str;
+        job->res.headers = s->empty_str;
+        job->ctx.request = &job->req;
+        job->ctx.response = &job->res;
+        job->ctx.conn = c;
+        job->keep_alive = keep_alive;
+        job->consumed = hlen + req_body_len;
+        job->shared = w->shared;
+        job->conn = c;
+        c->async_job = job;
+        c->async_pending = 1;
+        GC_add_roots(&c->async_job, &c->async_job + 1);
+        pthread_mutex_lock(&w->shared->mu);
+        w->shared->inflight++;
+        pthread_mutex_unlock(&w->shared->mu);
+        void *proc = tash_proc_new((void *)http_async_thunk, job);
+        if (proc == NULL) {
+            pthread_mutex_lock(&w->shared->mu);
+            if (w->shared->inflight > 0) w->shared->inflight--;
+            pthread_mutex_unlock(&w->shared->mu);
+            conn_clear_async(c);
+            conn_close(w, c);
+            return -1;
+        }
+        job->pid = tash_process_spawn_cleanup_raw(proc, http_async_cleanup, job);
+        return 4;
     }
     conn_close(w, c);
     return -1;
@@ -4668,6 +4768,7 @@ static int http_finish_response(HttpWorker *w, HttpConn *c, _Atomic int64_t *com
 }
 
 static int http_handle_conn(HttpWorker *w, HttpConn *c, _Atomic int64_t *completed, int64_t max_requests, atomic_int *stop) {
+    if (c->async_pending) return 1;
     if (c->http2) {
         if (c->rlen > 0 && http_h2_feed(w, c) != 0) {
             conn_close(w, c);
@@ -4703,6 +4804,7 @@ static int http_handle_conn(HttpWorker *w, HttpConn *c, _Atomic int64_t *complet
             int rc = http_parse_request(w, c);
             if (rc < 0) return 0;
             if (rc == 3) return 0;
+            if (rc == 4) return 1;
             if (rc == 2) {
                 if (!http_finish_response(w, c, completed, max_requests, stop)) return 0;
                 if (c->rlen == 0) return 1;
@@ -4722,6 +4824,109 @@ static int http_handle_conn(HttpWorker *w, HttpConn *c, _Atomic int64_t *complet
     }
 }
 
+static void http_clear_stream_state(HttpConn *c) {
+    if (c == NULL) return;
+    c->streaming_mode = 0;
+    c->stream_proc = NULL;
+    free(c->stream_content_type);
+    free(c->stream_headers);
+    free(c->stream_ws_accept);
+    c->stream_content_type = NULL;
+    c->stream_headers = NULL;
+    c->stream_ws_accept = NULL;
+}
+
+static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_t *completed,
+                                int64_t max_requests, atomic_int *stop) {
+    HttpConn *c = job->conn;
+    if (c == NULL || c->async_job != job || !c->async_pending) return;
+    HttpServer *s = w->server;
+    if (job->failed) {
+        http_clear_stream_state(c);
+        job->res.status = 500;
+        job->res.content_type = s->default_content_type;
+        job->res.body = tash_str_new("Internal Server Error", 21);
+        job->res.headers = s->empty_str;
+    }
+    if (c->streaming_mode != 0) {
+        if (!http_spawn_stream(c)) {
+            conn_clear_async(c);
+            conn_close(w, c);
+            return;
+        }
+        conn_clear_async(c);
+        conn_detach(w, c);
+        return;
+    }
+    int status = (int)job->res.status;
+    if (status <= 0) status = 200;
+    void *ct = job->res.content_type != NULL ? job->res.content_type : s->default_content_type;
+    void *bd = job->res.body != NULL ? job->res.body : s->empty_str;
+    void *eh = job->res.headers != NULL ? job->res.headers : s->empty_str;
+    http_prepare_response(c, status, ct, bd, eh, job->path);
+    int sent = http_try_send(w, c);
+    if (sent < 0) {
+        conn_clear_async(c);
+        conn_close(w, c);
+        return;
+    }
+    size_t consumed = job->consumed;
+    size_t remain = c->rlen > consumed ? c->rlen - consumed : 0;
+    if (remain > 0) memmove(c->rbuf, c->rbuf + consumed, remain);
+    c->rlen = remain;
+    c->keep_alive = job->keep_alive;
+    conn_clear_async(c);
+    if (sent == 1) {
+        if (!http_finish_response(w, c, completed, max_requests, stop)) return;
+        if (c->rlen > 0) {
+            (void)http_handle_conn(w, c, completed, max_requests, stop);
+        }
+    }
+}
+
+static void http_async_process_ready(HttpWorker *w, _Atomic int64_t *completed,
+                                     int64_t max_requests, atomic_int *stop) {
+    HttpWorkerShared *sh = w->shared;
+    if (sh == NULL) return;
+    uint64_t v;
+    while (read(sh->wake_fd, &v, sizeof(v)) > 0) {}
+    for (;;) {
+        pthread_mutex_lock(&sh->mu);
+        HttpAsyncJob *job = sh->head;
+        if (job != NULL) {
+            sh->head = job->next_ready;
+            if (sh->head == NULL) sh->tail = NULL;
+            job->next_ready = NULL;
+        }
+        pthread_mutex_unlock(&sh->mu);
+        if (job == NULL) break;
+        http_async_complete(w, job, completed, max_requests, stop);
+    }
+}
+
+static void http_worker_shutdown(HttpWorker *w, HttpWorkerShared *shared) {
+    pthread_mutex_lock(&shared->mu);
+    shared->closed = 1;
+    pthread_mutex_unlock(&shared->mu);
+    for (HttpConn *c = w->conns; c != NULL; c = c->next) {
+        if (c->async_job != NULL && c->async_job->pid > 0) {
+            tash_process_kill_pid(c->async_job->pid);
+        }
+    }
+    pthread_mutex_lock(&shared->mu);
+    while (shared->inflight > 0) {
+        pthread_cond_wait(&shared->cond, &shared->mu);
+    }
+    shared->head = NULL;
+    shared->tail = NULL;
+    pthread_mutex_unlock(&shared->mu);
+    while (w->conns != NULL) {
+        HttpConn *c = w->conns;
+        conn_clear_async(c);
+        conn_close(w, c);
+    }
+}
+
 typedef struct HttpRunShared {
     _Atomic int64_t completed;
     atomic_int stop;
@@ -4731,8 +4936,24 @@ typedef struct HttpRunShared {
 static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
     HttpServer *s = w->server;
     struct epoll_event events[128];
+    HttpWorkerShared worker_shared;
+    memset(&worker_shared, 0, sizeof(worker_shared));
+    pthread_mutex_init(&worker_shared.mu, NULL);
+    pthread_cond_init(&worker_shared.cond, NULL);
+    worker_shared.wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (worker_shared.wake_fd < 0) {
+        std_panicf("Std::Http.run: eventfd failed: %s", strerror(errno));
+    }
+    w->shared = &worker_shared;
     if ((w->epfd = epoll_create1(EPOLL_CLOEXEC)) < 0) {
         std_panicf("Std::Http.run: epoll_create1 failed: %s", strerror(errno));
+    }
+    struct epoll_event wev;
+    memset(&wev, 0, sizeof(wev));
+    wev.events = EPOLLIN;
+    wev.data.ptr = &w->wake_token;
+    if (epoll_ctl(w->epfd, EPOLL_CTL_ADD, worker_shared.wake_fd, &wev) != 0) {
+        std_panicf("Std::Http.run: epoll wake_ctl failed: %s", strerror(errno));
     }
     struct epoll_event lev;
     memset(&lev, 0, sizeof(lev));
@@ -4759,7 +4980,12 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
             if (errno == EINTR) continue;
             break;
         }
+        int wake_seen = 0;
         for (int i = 0; i < n; i++) {
+            if (events[i].data.ptr == &w->wake_token) {
+                wake_seen = 1;
+                continue;
+            }
             if (events[i].data.ptr == s) {
                 for (;;) {
                     struct sockaddr_storage peer_addr;
@@ -4804,6 +5030,7 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
                 continue;
             }
             HttpConn *c = (HttpConn *)events[i].data.ptr;
+            if (c->async_pending) continue;
             if ((events[i].events & (EPOLLERR | EPOLLHUP)) != 0) {
                 conn_close(w, c);
                 continue;
@@ -4847,8 +5074,14 @@ static void http_worker_run(HttpWorker *w, HttpRunShared *shared) {
             }
             if (atomic_load(&shared->stop)) break;
         }
+        if (wake_seen) {
+            http_async_process_ready(w, &shared->completed, shared->max_requests, &shared->stop);
+        }
     }
-    while (w->conns != NULL) conn_close(w, w->conns);
+    http_worker_shutdown(w, &worker_shared);
+    close(worker_shared.wake_fd);
+    pthread_cond_destroy(&worker_shared.cond);
+    pthread_mutex_destroy(&worker_shared.mu);
     if (w->epfd >= 0) close(w->epfd);
 }
 
@@ -4912,6 +5145,7 @@ void tash_http_close(int64_t server) {
     HttpServer *s = (HttpServer *)(intptr_t)server;
     if (s == NULL || s->magic != HTTP_MAGIC) return;
     if (s->listen_fd >= 0) close(s->listen_fd);
+    GC_remove_roots(&s->empty_str, &s->default_content_type + 1);
     s->magic = 0;
     free(s);
 }

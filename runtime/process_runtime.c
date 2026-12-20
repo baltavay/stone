@@ -116,7 +116,7 @@ typedef struct TashProcess {
     int dirty;
     int io_result;
     int block_done;
-    void (*cleanup_fn)(void *);
+    void (*cleanup_fn)(void *, int);
     void *cleanup_arg;
     void *start_proc;
     void *exc_state;
@@ -542,11 +542,11 @@ static void cleanup_dead_process_locked(TashProcess *p) {
         }
     }
     if (p->cleanup_fn != NULL) {
-        void (*fn)(void *) = p->cleanup_fn;
+        void (*fn)(void *, int) = p->cleanup_fn;
         void *arg = p->cleanup_arg;
         p->cleanup_fn = NULL;
         p->cleanup_arg = NULL;
-        fn(arg);
+        fn(arg, p->failed);
     }
     p->cleanup_done = 1;
 }
@@ -735,11 +735,11 @@ static void destroy_unregistered_process(TashProcess *p) {
         p->stack_base = NULL;
     }
     if (p->cleanup_fn != NULL) {
-        void (*fn)(void *) = p->cleanup_fn;
+        void (*fn)(void *, int) = p->cleanup_fn;
         void *arg = p->cleanup_arg;
         p->cleanup_fn = NULL;
         p->cleanup_arg = NULL;
-        fn(arg);
+        fn(arg, 1);
     }
     p->active = 0;
     p->state = PST_DEAD;
@@ -1809,6 +1809,14 @@ int8_t tash_process_exit_raw(int64_t pid, void *reason) {
     return ok ? 1 : 0;
 }
 
+void tash_process_kill_pid(int64_t pid) {
+    ensure_conc_init();
+    pthread_mutex_lock(&g_conc_lock);
+    TashProcess *target = find_process_locked(pid);
+    if (target != NULL) (void)send_exit_signal_locked(target, 0, "kill", 4);
+    pthread_mutex_unlock(&g_conc_lock);
+}
+
 void tash_process_exit_self_raw(void *reason) {
     ensure_conc_init();
     TashProcess *p = tls_process;
@@ -2226,11 +2234,11 @@ void tash_process_tick(void) {
     swapcontext(&p->ctx, &tls_scheduler->ctx);
 }
 
-int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *), void *cleanup_arg) {
+int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
     ensure_conc_init();
     TashProcess *p = create_process(proc, NULL);
     if (p == NULL) {
-        if (cleanup != NULL) cleanup(cleanup_arg);
+        if (cleanup != NULL) cleanup(cleanup_arg, 1);
         return 0;
     }
     p->cleanup_fn = cleanup;
