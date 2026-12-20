@@ -30,6 +30,7 @@ void *tash_str_wrap(char *data, int64_t len);
 void *tash_str_concat3(void *a, void *b, void *c);
 void *tash_str_concat4(void *a, void *b, void *c, void *d);
 int8_t tash_str_eq(void *a, void *b);
+int64_t tash_str_hash(void *s);
 int64_t tash_str_len(void *s);
 const char *tash_str_data(void *s);
 int64_t tash_sm_byte_at(void *s, int64_t index);
@@ -57,6 +58,7 @@ typedef struct TashArray {
 } TashArray;
 
 void *tash_array_new(void);
+void *tash_array_empty_int(void);
 void *tash_array_with_len(int64_t length, int64_t value);
 void *tash_array_with_len_atomic(int64_t length, int64_t value);
 void tash_array_push(void *array, int64_t value);
@@ -174,6 +176,13 @@ int64_t tash_process_spawn_factory_raw(void *name);
 int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg);
 void *tash_process_put_raw(void *key, void *value);
 void *tash_process_get_raw(void *key);
+
+typedef struct TashOwned {
+    struct TashOwned *next;
+    void (*free_fn)(void *);
+} TashOwned;
+
+void tash_process_own(void *ptr, void (*free_fn)(void *));
 void *tash_process_erase_raw(void *key);
 void tash_process_erase_all_raw(void);
 int64_t tash_process_send_after_raw(int64_t ms, int64_t pid, void *message);
@@ -246,6 +255,8 @@ int64_t tash_json_object_len(int64_t value);
 void *tash_json_object_key(int64_t value, int64_t index);
 int64_t tash_json_object_value(int64_t value, int64_t index);
 void *tash_json_get(int64_t value, void *key);
+int64_t tash_json_lookup(int64_t value, void *key);
+int64_t tash_json_marker(int64_t value);
 void *tash_json_get_str(int64_t value, void *key);
 int64_t tash_json_get_int(int64_t value, void *key, int64_t fallback);
 int8_t tash_json_get_bool(int64_t value, void *key, int8_t fallback);
@@ -260,6 +271,7 @@ int64_t tash_json_from_string(void *value);
 int64_t tash_json_array_new(void);
 void tash_json_array_push(int64_t array, int64_t item);
 int64_t tash_json_object_new(void);
+int64_t tash_json_object_new_capacity(int64_t capacity);
 void tash_json_object_set(int64_t object, void *key, int64_t item);
 void *tash_json_escape(void *s);
 int64_t tash_json_merge(int64_t base, int64_t overlay);

@@ -20,6 +20,7 @@
 #include <openssl/evp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <sqlite3.h>
 #include <stdarg.h>
@@ -85,11 +86,21 @@ static void *res_ok_str(void *str) {
 /* ================================================================== */
 
 typedef struct TashBuf {
+    TashOwned owned;
     char *data;
     size_t len;
     size_t cap;
-    int shared;
 } TashBuf;
+
+static void tash_buf_free_data(void *ptr) {
+    TashBuf *b = (TashBuf *)ptr;
+    if (b != NULL && b->data != NULL) {
+        free(b->data);
+        b->data = NULL;
+        b->len = 0;
+        b->cap = 0;
+    }
+}
 
 int64_t tash_buf_new(void) {
     TashBuf *b = (TashBuf *)GC_MALLOC(sizeof(TashBuf));
@@ -97,7 +108,7 @@ int64_t tash_buf_new(void) {
     b->data = NULL;
     b->len = 0;
     b->cap = 0;
-    b->shared = 0;
+    tash_process_own(b, tash_buf_free_data);
     return (int64_t)(intptr_t)b;
 }
 
@@ -110,17 +121,8 @@ static void buf_reserve(TashBuf *b, size_t extra) {
     if (b->len + extra + 1 <= b->cap) return;
     size_t cap = b->cap ? b->cap : 256;
     while (cap < b->len + extra + 1) cap *= 2;
-    char *p;
-    if (b->shared) {
-        p = (char *)GC_MALLOC(cap);
-        if (p == NULL) std_panicf("Std::Buf: out of memory");
-        if (b->len > 0 && b->data != NULL) memcpy(p, b->data, b->len);
-        p[b->len] = '\0';
-        b->shared = 0;
-    } else {
-        p = (char *)GC_REALLOC(b->data, cap);
-        if (p == NULL) std_panicf("Std::Buf: out of memory");
-    }
+    char *p = (char *)realloc(b->data, cap);
+    if (p == NULL) std_panicf("Std::Buf: out of memory");
     b->data = p;
     b->cap = cap;
 }
@@ -153,17 +155,9 @@ void tash_buf_reserve(int64_t handle, int64_t capacity) {
     TashBuf *b = buf_from_handle(handle);
     if (capacity <= 0) return;
     if ((size_t)capacity <= b->cap) return;
-    size_t cap = (size_t)capacity;
-    char *p;
-    if (b->shared) {
-        p = (char *)GC_MALLOC(cap + 1);
-        if (p == NULL) std_panicf("Std::Buf: out of memory");
-        if (b->len > 0 && b->data != NULL) memcpy(p, b->data, b->len);
-        b->shared = 0;
-    } else {
-        p = (char *)GC_REALLOC(b->data, cap + 1);
-        if (p == NULL) std_panicf("Std::Buf: out of memory");
-    }
+    size_t cap = (size_t)capacity + 1;
+    char *p = (char *)realloc(b->data, cap);
+    if (p == NULL) std_panicf("Std::Buf: out of memory");
     b->data = p;
     b->cap = cap;
     b->data[b->len] = '\0';
@@ -212,10 +206,13 @@ void tash_buf_append_int(int64_t handle, int64_t value) {
     buf_append_raw(buf_from_handle(handle), tmp, (size_t)n);
 }
 
+/* Copies the buffer into an immutable GC string. Later appends to the buffer
+ * do not affect the returned snapshot. Buffer storage itself is malloc-backed
+ * and released when the owning process exits (tash_process_own). */
 void *tash_buf_to_string(int64_t handle) {
     TashBuf *b = buf_from_handle(handle);
-    b->shared = 1;
-    return tash_str_wrap(b->data, (int64_t)b->len);
+    if (b->len == 0 || b->data == NULL) return tash_str_empty();
+    return tash_str_new(b->data, (int64_t)b->len);
 }
 
 void *tash_html_escape(void *s) {
@@ -1684,6 +1681,40 @@ static JsonNode *json_node(int kind) {
     return n;
 }
 
+#define JSON_INLINE_CAP 4
+
+static JsonNode *json_object_node_new(int capacity) {
+    JsonNode *n = (JsonNode *)GC_MALLOC(sizeof(JsonNode) +
+        (size_t)JSON_INLINE_CAP * (sizeof(JsonNode *) + sizeof(void *)));
+    if (n == NULL) std_panicf("Std::Json: out of memory");
+    n->kind = JSON_OBJECT;
+    n->cap = JSON_INLINE_CAP;
+    n->keys = (void **)(n + 1);
+    n->items = (JsonNode **)(n->keys + JSON_INLINE_CAP);
+    if (capacity > JSON_INLINE_CAP && capacity < 1000000) {
+        n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
+        n->keys = (void **)GC_MALLOC(sizeof(void *) * (size_t)capacity);
+        if (n->items == NULL || n->keys == NULL) std_panicf("Std::Json: out of memory");
+        n->cap = capacity;
+    }
+    return n;
+}
+
+static JsonNode *json_array_node_new(int capacity) {
+    JsonNode *n = (JsonNode *)GC_MALLOC(sizeof(JsonNode) +
+        (size_t)JSON_INLINE_CAP * sizeof(JsonNode *));
+    if (n == NULL) std_panicf("Std::Json: out of memory");
+    n->kind = JSON_ARRAY;
+    n->cap = JSON_INLINE_CAP;
+    n->items = (JsonNode **)(n + 1);
+    if (capacity > JSON_INLINE_CAP && capacity < 1000000) {
+        n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
+        if (n->items == NULL) std_panicf("Std::Json: out of memory");
+        n->cap = capacity;
+    }
+    return n;
+}
+
 static JsonNode *json_from_handle(int64_t h) {
     if (h == 0) std_panicf("Std::Json: null handle");
     return (JsonNode *)(intptr_t)h;
@@ -1691,6 +1722,56 @@ static JsonNode *json_from_handle(int64_t h) {
 
 static int64_t json_to_handle(JsonNode *n) {
     return (int64_t)(intptr_t)n;
+}
+
+static JsonNode g_json_null_node = { .kind = JSON_NULL };
+static JsonNode g_json_bool_true = { .kind = JSON_BOOL, .bval = 1 };
+static JsonNode g_json_bool_false = { .kind = JSON_BOOL, .bval = 0 };
+
+/* Cache immutable JSON string nodes for static string literals. Every request
+ * template reuses the same literal TashString pointers, so this removes a
+ * large fraction of per-request GC allocations without retaining dynamic
+ * strings (GC_is_heap_ptr rejects GC-managed strings). */
+#define JSON_STR_CACHE_SIZE 8192
+#define JSON_STR_CACHE_PROBES 64
+static _Atomic(void *) g_json_str_cache_keys[JSON_STR_CACHE_SIZE];
+static JsonNode g_json_str_cache_nodes[JSON_STR_CACHE_SIZE];
+
+static JsonNode *json_string_cached(void *value) {
+    if (value == NULL || GC_is_heap_ptr(value)) return NULL;
+    uintptr_t p = (uintptr_t)value;
+    size_t h = (size_t)((p >> 4) * UINT64_C(11400714819323198485));
+    for (size_t i = 0; i < JSON_STR_CACHE_PROBES; i++) {
+        size_t idx = (h + i) & (JSON_STR_CACHE_SIZE - 1);
+        void *k = atomic_load_explicit(&g_json_str_cache_keys[idx], memory_order_acquire);
+        if (k == (void *)1) {
+            while ((k = atomic_load_explicit(&g_json_str_cache_keys[idx], memory_order_acquire)) == (void *)1) {
+                sched_yield();
+            }
+        }
+        if (k == NULL) {
+            void *expected = NULL;
+            if (atomic_compare_exchange_strong_explicit(
+                    &g_json_str_cache_keys[idx], &expected, (void *)1,
+                    memory_order_acq_rel, memory_order_acquire)) {
+                JsonNode *n = &g_json_str_cache_nodes[idx];
+                n->kind = JSON_STRING;
+                n->bval = 0;
+                n->ival = 0;
+                n->fval = 0.0;
+                n->sval = value;
+                n->count = 0;
+                n->cap = 0;
+                n->items = NULL;
+                n->keys = NULL;
+                atomic_store_explicit(&g_json_str_cache_keys[idx], value, memory_order_release);
+                return n;
+            }
+            k = expected;
+        }
+        if (k == value) return &g_json_str_cache_nodes[idx];
+    }
+    return NULL;
 }
 
 typedef struct {
@@ -1898,9 +1979,16 @@ static JsonNode *jp_number(JsonParser *p) {
 static int json_array_grow(JsonNode *n) {
     if (n->count < n->cap) return 1;
     int newcap = n->cap ? n->cap * 2 : 4;
-    JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
-    if (items == NULL) return 0;
-    n->items = items;
+    if (n->items == (JsonNode **)(n + 1)) {
+        JsonNode **items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)newcap);
+        if (items == NULL) return 0;
+        if (n->count > 0) memcpy(items, n->items, sizeof(JsonNode *) * (size_t)n->count);
+        n->items = items;
+    } else {
+        JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
+        if (items == NULL) return 0;
+        n->items = items;
+    }
     n->cap = newcap;
     return 1;
 }
@@ -1908,19 +1996,31 @@ static int json_array_grow(JsonNode *n) {
 static int json_object_grow(JsonNode *n) {
     if (n->count < n->cap) return 1;
     int newcap = n->cap ? n->cap * 2 : 4;
-    JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
-    if (items == NULL) return 0;
-    void **keys = GC_REALLOC(n->keys, sizeof(void *) * (size_t)newcap);
-    if (keys == NULL) return 0;
-    n->items = items;
-    n->keys = keys;
+    if (n->keys == (void **)(n + 1)) {
+        JsonNode **items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)newcap);
+        void **keys = (void **)GC_MALLOC(sizeof(void *) * (size_t)newcap);
+        if (items == NULL || keys == NULL) return 0;
+        if (n->count > 0) {
+            memcpy(items, n->items, sizeof(JsonNode *) * (size_t)n->count);
+            memcpy(keys, n->keys, sizeof(void *) * (size_t)n->count);
+        }
+        n->items = items;
+        n->keys = keys;
+    } else {
+        JsonNode **items = GC_REALLOC(n->items, sizeof(JsonNode *) * (size_t)newcap);
+        if (items == NULL) return 0;
+        void **keys = GC_REALLOC(n->keys, sizeof(void *) * (size_t)newcap);
+        if (keys == NULL) return 0;
+        n->items = items;
+        n->keys = keys;
+    }
     n->cap = newcap;
     return 1;
 }
 
 static JsonNode *jp_array(JsonParser *p) {
     p->pos++;
-    JsonNode *n = json_node(JSON_ARRAY);
+    JsonNode *n = json_array_node_new(0);
     jp_skip_ws(p);
     if (p->pos < p->len && p->data[p->pos] == ']') {
         p->pos++;
@@ -1952,7 +2052,7 @@ static JsonNode *jp_array(JsonParser *p) {
 
 static JsonNode *jp_object(JsonParser *p) {
     p->pos++;
-    JsonNode *n = json_node(JSON_OBJECT);
+    JsonNode *n = json_object_node_new(0);
     jp_skip_ws(p);
     if (p->pos < p->len && p->data[p->pos] == '}') {
         p->pos++;
@@ -2267,6 +2367,46 @@ void *tash_json_get(int64_t value, void *key) {
     return tash_result_new(1, 0);
 }
 
+int64_t tash_json_lookup(int64_t value, void *key) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    if (n == NULL || n->kind != JSON_OBJECT) return 0;
+    JsonNode *found = json_find_key(n, key);
+    return found != NULL ? json_to_handle(found) : 0;
+}
+
+int64_t tash_json_marker(int64_t value) {
+    JsonNode *n = (JsonNode *)(intptr_t)value;
+    if (n == NULL || n->kind != JSON_OBJECT) return 0;
+    for (int i = 0; i < n->count; i++) {
+        void *key = n->keys[i];
+        int64_t len = tash_str_len(key);
+        const char *k = tash_str_data(key);
+        if (len < 6 || k == NULL || k[0] != '_' || k[1] != '_') continue;
+        if (len == 6) {
+            if (memcmp(k, "__safe", 6) == 0) return 1;
+            if (memcmp(k, "__to_s", 6) == 0) return 2;
+            if (memcmp(k, "__comp", 6) == 0) return 4;
+            if (memcmp(k, "__form", 6) == 0) return 7;
+            if (memcmp(k, "__blob", 6) == 0) return 11;
+        } else if (len == 7) {
+            if (memcmp(k, "__const", 7) == 0) return 6;
+            if (memcmp(k, "__model", 7) == 0) return 8;
+        } else if (len == 9) {
+            if (memcmp(k, "__request", 9) == 0) return 9;
+            if (memcmp(k, "__builder", 9) == 0) return 14;
+        } else if (len == 10) {
+            if (memcmp(k, "__richtext", 10) == 0) return 3;
+            if (memcmp(k, "__filename", 10) == 0) return 12;
+            if (memcmp(k, "__response", 10) == 0) return 13;
+        } else if (len == 12) {
+            if (memcmp(k, "__attachment", 12) == 0) return 10;
+        } else if (len == 13) {
+            if (memcmp(k, "__tag_builder", 13) == 0) return 5;
+        }
+    }
+    return 0;
+}
+
 static JsonNode g_json_empty_object = { .kind = JSON_OBJECT };
 static JsonNode g_json_empty_array = { .kind = JSON_ARRAY };
 
@@ -2317,12 +2457,10 @@ int8_t tash_json_has(int64_t value, void *key) {
     return json_find_key(n, key) != NULL ? 1 : 0;
 }
 
-int64_t tash_json_null(void) { return json_to_handle(json_node(JSON_NULL)); }
+int64_t tash_json_null(void) { return json_to_handle(&g_json_null_node); }
 
 int64_t tash_json_from_bool(int8_t value) {
-    JsonNode *n = json_node(JSON_BOOL);
-    n->bval = value != 0;
-    return json_to_handle(n);
+    return json_to_handle(value != 0 ? &g_json_bool_true : &g_json_bool_false);
 }
 
 int64_t tash_json_from_int(int64_t value) {
@@ -2338,12 +2476,14 @@ int64_t tash_json_from_float(double value) {
 }
 
 int64_t tash_json_from_string(void *value) {
+    JsonNode *cached = json_string_cached(value);
+    if (cached != NULL) return json_to_handle(cached);
     JsonNode *n = json_node(JSON_STRING);
     n->sval = value;
     return json_to_handle(n);
 }
 
-int64_t tash_json_array_new(void) { return json_to_handle(json_node(JSON_ARRAY)); }
+int64_t tash_json_array_new(void) { return json_to_handle(json_array_node_new(0)); }
 
 void tash_json_array_push(int64_t array, int64_t item) {
     JsonNode *n = json_from_handle(array);
@@ -2352,7 +2492,13 @@ void tash_json_array_push(int64_t array, int64_t item) {
     n->items[n->count++] = json_from_handle(item);
 }
 
-int64_t tash_json_object_new(void) { return json_to_handle(json_node(JSON_OBJECT)); }
+int64_t tash_json_object_new(void) { return json_to_handle(json_object_node_new(0)); }
+
+int64_t tash_json_object_new_capacity(int64_t capacity) {
+    if (capacity < 0) capacity = 0;
+    if (capacity > 1000000) capacity = 1000000;
+    return json_to_handle(json_object_node_new((int)capacity));
+}
 
 void tash_json_object_set(int64_t object, void *key, int64_t item) {
     JsonNode *n = json_from_handle(object);
@@ -2380,7 +2526,7 @@ static int json_blank(JsonNode *n) {
 
 static JsonNode *json_merge_nodes(JsonNode *base, JsonNode *over) {
     if (base != NULL && over != NULL && base->kind == JSON_OBJECT && over->kind == JSON_OBJECT) {
-        JsonNode *out = json_node(JSON_OBJECT);
+        JsonNode *out = json_object_node_new(0);
         for (int i = 0; i < base->count; i++) {
             if (!json_object_grow(out)) break;
             out->keys[out->count] = base->keys[i];
@@ -2404,7 +2550,7 @@ static JsonNode *json_merge_nodes(JsonNode *base, JsonNode *over) {
         return out;
     }
     if (base != NULL && over != NULL && base->kind == JSON_ARRAY && over->kind == JSON_ARRAY) {
-        JsonNode *out = json_node(JSON_ARRAY);
+        JsonNode *out = json_array_node_new(0);
         for (int i = 0; i < over->count; i++) {
             if (!json_array_grow(out)) break;
             if (i < base->count) out->items[out->count++] = json_merge_nodes(base->items[i], over->items[i]);

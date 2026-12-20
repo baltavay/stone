@@ -303,6 +303,17 @@ int64_t tash_sm_index_of(void *s, void *needle) {
     return -1;
 }
 
+int64_t tash_str_hash(void *s) {
+    TashString *str = (TashString *)s;
+    if (str == NULL || str->data == NULL) return 0;
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (int64_t i = 0; i < str->len; i++) {
+        h ^= (unsigned char)str->data[i];
+        h *= UINT64_C(1099511628211);
+    }
+    return (int64_t)h;
+}
+
 int8_t tash_str_eq(void *a, void *b) {
     TashString *sa = (TashString *)a;
     TashString *sb = (TashString *)b;
@@ -456,6 +467,13 @@ static void *tash_gc_realloc(void *p, size_t size) {
 void *tash_array_new(void) {
     TashArray *a = (TashArray *)tash_alloc((int64_t)sizeof(TashArray));
     return a;
+}
+
+/* Shared immutable empty Int array for zero-argument call sites.
+ * Callers must not mutate the returned array. */
+void *tash_array_empty_int(void) {
+    static TashArray empty = { 0, 0, NULL };
+    return &empty;
 }
 
 static void *tash_array_alloc_filled(int64_t length, int64_t value, int atomic) {
@@ -878,6 +896,13 @@ extern int tash_spec_finish(void);
 
 int main(void) {
     GC_INIT();
+    /* The default free-space divisor (3) makes Boehm collect very often under
+     * request-scoped allocation churn. Allow more heap growth before a
+     * collection; this trades some RSS for significantly lower GC overhead. */
+    const char *fsd_env = getenv("TASH_GC_FREE_SPACE_DIVISOR");
+    long fsd = fsd_env != NULL ? atol(fsd_env) : 1;
+    if (fsd < 1) fsd = 1;
+    GC_set_free_space_divisor((GC_word)fsd);
     int64_t rc = tash_main();
     int spec_rc = tash_spec_finish();
     if (spec_rc != 0) return spec_rc;

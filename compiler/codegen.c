@@ -1193,6 +1193,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_result_payload", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_panic", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
     { "tash_array_new", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "tash_array_empty_int", TYG_PTR, 0, { 0, 0, 0, 0 } },
     { "tash_array_with_len", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
     { "tash_array_with_len_atomic", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
     { "tash_array_push", TYG_VOID, 2, { TYG_PTR, TYG_I64, 0, 0 } },
@@ -1299,6 +1300,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_exc_pop", TYG_VOID, 0, { 0, 0, 0, 0 } },
     { "tash_str_len", TYG_I64, 1, { TYG_PTR } },
     { "tash_sm_byte_at", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
+    { "tash_str_hash", TYG_I64, 1, { TYG_PTR } },
     { "tash_sm_substring", TYG_PTR, 3, { TYG_PTR, TYG_I64, TYG_I64 } },
     { "tash_sm_contains", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
     { "tash_sm_starts_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
@@ -1327,6 +1329,8 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_json_object_key", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
     { "tash_json_object_value", TYG_I64, 2, { TYG_I64, TYG_I64 } },
     { "tash_json_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "tash_json_lookup", TYG_I64, 2, { TYG_I64, TYG_PTR } },
+    { "tash_json_marker", TYG_I64, 1, { TYG_I64 } },
     { "tash_json_get_str", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
     { "tash_json_get_int", TYG_I64, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
     { "tash_json_get_bool", TYG_I8, 3, { TYG_I64, TYG_PTR, TYG_I8 } },
@@ -1341,6 +1345,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "tash_json_array_new", TYG_I64, 0, { 0 } },
     { "tash_json_array_push", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
     { "tash_json_object_new", TYG_I64, 0, { 0 } },
+    { "tash_json_object_new_capacity", TYG_I64, 1, { TYG_I64 } },
     { "tash_json_object_set", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
     { "tash_json_escape", TYG_PTR, 1, { TYG_PTR } },
     { "tash_json_merge", TYG_I64, 2, { TYG_I64, TYG_I64 } },
@@ -1508,6 +1513,9 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Json.object_key", "tash_json_object_key", "String", 2, { "Int", "Int" } },
     { "Std::Json.object_value", "tash_json_object_value", "Int", 2, { "Int", "Int" } },
     { "Std::Json.get", "tash_json_get", "Option(Int)", 2, { "Int", "String" } },
+    { "Std::Json.lookup", "tash_json_lookup", "Int", 2, { "Int", "String" } },
+    { "Std::Array.empty_int", "tash_array_empty_int", "Array(Int)", 0, { 0 } },
+    { "Std::Json.marker", "tash_json_marker", "Int", 1, { "Int" } },
     { "Std::Json.get_str", "tash_json_get_str", "String", 2, { "Int", "String" } },
     { "Std::Json.get_int", "tash_json_get_int", "Int", 3, { "Int", "String", "Int" } },
     { "Std::Json.get_bool", "tash_json_get_bool", "Bool", 3, { "Int", "String", "Bool" } },
@@ -1522,6 +1530,7 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Json.array_new", "tash_json_array_new", "Int", 0, { 0 } },
     { "Std::Json.array_push", "tash_json_array_push", "Void", 2, { "Int", "Int" } },
     { "Std::Json.object_new", "tash_json_object_new", "Int", 0, { 0 } },
+    { "Std::Json.object_new_capacity", "tash_json_object_new_capacity", "Int", 1, { "Int" } },
     { "Std::Json.object_set", "tash_json_object_set", "Void", 3, { "Int", "String", "Int" } },
     { "Std::Json.escape", "tash_json_escape", "String", 1, { "String" } },
     { "Std::Json.merge", "tash_json_merge", "Int", 2, { "Int", "Int" } },
@@ -3280,6 +3289,11 @@ static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **
         CVal idx = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64", NULL, 0 });
         tyg_val a[2] = { base.val, idx.val };
         return cval(runtime_call(ctx, "tash_sm_byte_at", a, 2), ty_int64());
+    }
+    if (strcmp(name, "hash") == 0) {
+        if (argc != 0) fatal_line(line, "String#hash takes no arguments");
+        tyg_val a[1] = { base.val };
+        return cval(runtime_call(ctx, "tash_str_hash", a, 1), ty_int64());
     }
     if (strcmp(name, "substring") == 0) {
         if (argc != 2) fatal_line(line, "String#substring expects 2 arguments");

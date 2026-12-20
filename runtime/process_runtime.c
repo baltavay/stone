@@ -156,6 +156,7 @@ typedef struct TashTimer {
     struct TashTimer *next;
 } TashTimer;
 
+
 typedef struct TashStackArena {
     size_t slot_size;
     size_t slot_count;
@@ -202,6 +203,7 @@ typedef struct TashProcess {
     size_t stack_save_len;
     char *name;
     TashDictEntry *dict;
+    TashOwned *owned_blocks;
     TashContext ctx;
     TashMessage *mail_head;
     TashMessage *mail_tail;
@@ -290,6 +292,7 @@ static TashStackArena *g_stack_arenas = NULL;
 static pthread_mutex_t g_stack_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static _Thread_local TashProcess *tls_process = NULL;
+static TashOwned *g_orphan_owned = NULL;
 static _Thread_local TashScheduler *tls_scheduler = NULL;
 
 static void *worker_loop(void *arg);
@@ -687,6 +690,19 @@ static void remove_timers_for_pid_locked(int64_t pid) {
 
 static void cleanup_dead_process_locked(TashProcess *p) {
     if (p == NULL) return;
+    if (p->owned_blocks != NULL) {
+        TashOwned *owned = p->owned_blocks;
+        p->owned_blocks = NULL;
+        while (owned != NULL) {
+            TashOwned *next = owned->next;
+            if (owned->free_fn != NULL) {
+                owned->free_fn(owned);
+            }
+            owned->free_fn = NULL;
+            owned->next = NULL;
+            owned = next;
+        }
+    }
     if (p->stack_low != NULL) {
         stack_arena_release(p);
     }
@@ -2582,6 +2598,20 @@ int64_t tash_process_count_raw(void) {
     int64_t count = g_process_count;
     pthread_mutex_unlock(&g_conc_lock);
     return count;
+}
+
+void tash_process_own(void *ptr, void (*free_fn)(void *)) {
+    if (ptr == NULL || free_fn == NULL) return;
+    TashOwned *node = (TashOwned *)ptr;
+    node->free_fn = free_fn;
+    TashProcess *p = tls_process;
+    if (p != NULL) {
+        node->next = p->owned_blocks;
+        p->owned_blocks = node;
+    } else {
+        node->next = g_orphan_owned;
+        g_orphan_owned = node;
+    }
 }
 
 void tash_process_fail_current(void *reason) {
