@@ -1,4 +1,4 @@
 # Compression intrinsics.
-# API: gzip(data) -> String (gzip-compressed bytes, empty on failure).
+# API: gzip(data) -> String (gzip-compressed bytes, empty on failure); crc32(data) -> Int; content_hash(data) -> Int (fast fingerprint).
 module Std::Compression
 end

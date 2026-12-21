@@ -399,6 +399,8 @@ void *tash_crypto_aes_decrypt(void *password, void *nonce, void *data);
 void *tash_base64_encode(void *data);
 void *tash_base64_decode(void *data);
 void *tash_gzip_compress(void *data);
+int64_t tash_crc32(void *data);
+int64_t tash_content_hash(void *data);
 int64_t tash_now_ms(void);
 void *tash_time_year_str(void);
 void tash_sleep_ms(int64_t ms);

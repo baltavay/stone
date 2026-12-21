@@ -14,6 +14,9 @@
 #if defined(__SSE2__)
 #include <emmintrin.h>
 #endif
+#if (defined(__x86_64__) || defined(__i386__))
+#include <nmmintrin.h>
+#endif
 #include <gc.h>
 #include <inttypes.h>
 #include <math.h>
@@ -1878,6 +1881,61 @@ void tash_handle_cache_set(void *key, int64_t value) {
         g_handle_cache[insert_slot].expires = now + TASH_CACHE_TTL;
     }
     pthread_mutex_unlock(&g_cache_lock);
+}
+
+#if defined(__x86_64__) || defined(__i386__)
+__attribute__((target("sse4.2")))
+static uint64_t content_hash_sse42(const unsigned char *p, size_t n) {
+    uint64_t crc = ~0ULL;
+    size_t i = 0;
+    while (i + 8 <= n) {
+        uint64_t v;
+        memcpy(&v, p + i, 8);
+        crc = (uint64_t)_mm_crc32_u64(crc, v);
+        i += 8;
+    }
+    while (i < n) {
+        crc = (uint64_t)_mm_crc32_u8((unsigned int)crc, p[i]);
+        i++;
+    }
+    return crc;
+}
+#endif
+
+int64_t tash_content_hash(void *data) {
+    if (data == NULL) return 0;
+    const unsigned char *src = (const unsigned char *)tash_str_data(data);
+    size_t len = (size_t)tash_str_len(data);
+#if defined(__x86_64__) || defined(__i386__)
+    if (__builtin_cpu_supports("sse4.2")) {
+        uint64_t h = content_hash_sse42(src, len);
+        return (int64_t)(uint32_t)h;
+    }
+#endif
+    uLong crc = crc32(0L, Z_NULL, 0);
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 0x40000000U) chunk = 0x40000000U;
+        crc = crc32(crc, src + off, (uInt)chunk);
+        off += chunk;
+    }
+    return (int64_t)((uint32_t)crc ^ (uint32_t)(len * 2654435761u));
+}
+
+int64_t tash_crc32(void *data) {
+    if (data == NULL) return 0;
+    const unsigned char *src = (const unsigned char *)tash_str_data(data);
+    int64_t len = tash_str_len(data);
+    if (len <= 0) return (int64_t)crc32(0L, Z_NULL, 0);
+    uLong crc = crc32(0L, Z_NULL, 0);
+    while (len > 0) {
+        uInt chunk = (len > 0x40000000LL) ? 0x40000000U : (uInt)len;
+        crc = crc32(crc, src, chunk);
+        src += chunk;
+        len -= (int64_t)chunk;
+    }
+    return (int64_t)(uint32_t)crc;
 }
 
 void *tash_gzip_compress(void *data) {
