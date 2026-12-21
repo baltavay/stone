@@ -1,2 +1,0 @@
-# Public entry point for BEAM-inspired Tash processes.
-require "./system/process.tash"

@@ -1,2 +1,0 @@
-# Public entry point for the single-child supervisor.
-require "./system/supervisor.tash"

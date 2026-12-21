@@ -1,4 +1,4 @@
-#include "tashc.h"
+#include "stonec.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,7 +10,7 @@ char g_fatal_msg[2048];
 void *xcalloc(size_t n, size_t size) {
     void *p = calloc(n, size);
     if (p == NULL && n != 0 && size != 0) {
-        fprintf(stderr, "tashc: out of memory\n");
+        fprintf(stderr, "stonec: out of memory\n");
         exit(1);
     }
     return p;
@@ -19,7 +19,7 @@ void *xcalloc(size_t n, size_t size) {
 void *xrealloc(void *p, size_t size) {
     void *q = realloc(p, size);
     if (q == NULL && size != 0) {
-        fprintf(stderr, "tashc: out of memory\n");
+        fprintf(stderr, "stonec: out of memory\n");
         exit(1);
     }
     return q;

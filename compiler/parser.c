@@ -1,4 +1,4 @@
-#include "tashc.h"
+#include "stonec.h"
 
 #include <errno.h>
 #include <stdarg.h>

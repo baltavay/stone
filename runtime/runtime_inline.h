@@ -1,5 +1,5 @@
-#ifndef TASH_RUNTIME_INLINE_H
-#define TASH_RUNTIME_INLINE_H
+#ifndef STONE_RUNTIME_INLINE_H
+#define STONE_RUNTIME_INLINE_H
 
 #include "runtime.h"
 #include "runtime_arena.h"
@@ -9,62 +9,62 @@
 
 /* Inline array fast paths for generated C. Bounds failures fall back to the
    out-of-line panic path in runtime.c. Native tinygen objects link against
-   the external tash_array_*_fast definitions instead. */
-static inline int64_t tash_array_get_fast(void *array, int64_t index) {
-    TashArray *a = (TashArray *)array;
-    if (TASH_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
+   the external stone_array_*_fast definitions instead. */
+static inline int64_t stone_array_get_fast(void *array, int64_t index) {
+    StoneArray *a = (StoneArray *)array;
+    if (STONE_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
         return a->data[index];
     }
-    tash_array_oob(array, index);
+    stone_array_oob(array, index);
 }
 
-static inline void tash_array_set_fast(void *array, int64_t index, int64_t value) {
-    TashArray *a = (TashArray *)array;
-    if (TASH_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
+static inline void stone_array_set_fast(void *array, int64_t index, int64_t value) {
+    StoneArray *a = (StoneArray *)array;
+    if (STONE_LIKELY(a != NULL && (uint64_t)index < (uint64_t)a->len)) {
         a->data[index] = value;
         return;
     }
-    tash_array_oob(array, index);
+    stone_array_oob(array, index);
 }
 
-static inline int64_t tash_array_get_unchecked(void *array, int64_t index) {
-    TashArray *a = (TashArray *)array;
+static inline int64_t stone_array_get_unchecked(void *array, int64_t index) {
+    StoneArray *a = (StoneArray *)array;
     return a->data[index];
 }
 
-static inline void tash_array_set_unchecked(void *array, int64_t index, int64_t value) {
-    TashArray *a = (TashArray *)array;
+static inline void stone_array_set_unchecked(void *array, int64_t index, int64_t value) {
+    StoneArray *a = (StoneArray *)array;
     a->data[index] = value;
 }
 
-static inline int64_t tash_array_len_fast(void *array) {
-    TashArray *a = (TashArray *)array;
+static inline int64_t stone_array_len_fast(void *array) {
+    StoneArray *a = (StoneArray *)array;
     return a != NULL ? a->len : 0;
 }
 
-static TASH_FORCE_INLINE void *tash_inline_alloc(size_t size) {
-    TashArenaChunk *c = tash_arena_fast_cur;
-    if (TASH_LIKELY(c != NULL)) {
+static STONE_FORCE_INLINE void *stone_inline_alloc(size_t size) {
+    StoneArenaChunk *c = stone_arena_fast_cur;
+    if (STONE_LIKELY(c != NULL)) {
         if (size == 0) size = 1;
         size = (size + 15u) & ~(size_t)15u;
-        if (TASH_LIKELY(size <= c->cap - c->used)) {
+        if (STONE_LIKELY(size <= c->cap - c->used)) {
             void *out = c->data + c->used;
             c->used += size;
             return out;
         }
     }
-    return tash_mem_alloc_raw(size);
+    return stone_mem_alloc_raw(size);
 }
 
-static TASH_FORCE_INLINE void *tash_str_concat_fast(void *a, void *b) {
-    TashString *sa = (TashString *)a;
-    TashString *sb = (TashString *)b;
+static STONE_FORCE_INLINE void *stone_str_concat_fast(void *a, void *b) {
+    StoneString *sa = (StoneString *)a;
+    StoneString *sb = (StoneString *)b;
     int64_t la = sa != NULL ? sa->len : 0;
     int64_t lb = sb != NULL ? sb->len : 0;
     if (la == 0) return b;
     if (lb == 0) return a;
-    void *mem = tash_inline_alloc(sizeof(TashString) + (size_t)(la + lb) + 1);
-    TashString *s = (TashString *)mem;
+    void *mem = stone_inline_alloc(sizeof(StoneString) + (size_t)(la + lb) + 1);
+    StoneString *s = (StoneString *)mem;
     char *buf = (char *)(s + 1);
     memcpy(buf, sa->data, (size_t)la);
     memcpy(buf + la, sb->data, (size_t)lb);
@@ -76,9 +76,9 @@ static TASH_FORCE_INLINE void *tash_str_concat_fast(void *a, void *b) {
     return s;
 }
 
-static TASH_FORCE_INLINE int8_t tash_str_eq_fast(void *a, void *b) {
-    TashString *sa = (TashString *)a;
-    TashString *sb = (TashString *)b;
+static STONE_FORCE_INLINE int8_t stone_str_eq_fast(void *a, void *b) {
+    StoneString *sa = (StoneString *)a;
+    StoneString *sb = (StoneString *)b;
     if (sa == sb) return 1;
     if (sa == NULL || sb == NULL || sa->len != sb->len) return 0;
     int64_t n = sa->len;
@@ -114,35 +114,35 @@ static TASH_FORCE_INLINE int8_t tash_str_eq_fast(void *a, void *b) {
     return pa[0] == pb[0] ? 1 : 0;
 }
 
-static TASH_FORCE_INLINE int64_t tash_json_from_string_fast(void *value) {
+static STONE_FORCE_INLINE int64_t stone_json_from_string_fast(void *value) {
     if (value != NULL) {
-        TashString *ts = (TashString *)value;
+        StoneString *ts = (StoneString *)value;
         void *cached = __atomic_load_n(&ts->json_cache, __ATOMIC_ACQUIRE);
-        if (TASH_LIKELY(cached != NULL)) return (int64_t)(intptr_t)cached;
+        if (STONE_LIKELY(cached != NULL)) return (int64_t)(intptr_t)cached;
     }
-    return tash_json_from_string(value);
+    return stone_json_from_string(value);
 }
 
-static TASH_FORCE_INLINE int64_t tash_str_hash_fast(void *s) {
-    TashString *str = (TashString *)s;
+static STONE_FORCE_INLINE int64_t stone_str_hash_fast(void *s) {
+    StoneString *str = (StoneString *)s;
     if (str == NULL || str->data == NULL) return 0;
     uint64_t cached = __atomic_load_n(&str->hash, __ATOMIC_RELAXED);
-    if (TASH_LIKELY(cached != 0 && cached != UINT64_C(0xffffffffffffffff))) return (int64_t)cached;
-    return tash_str_hash(s);
+    if (STONE_LIKELY(cached != 0 && cached != UINT64_C(0xffffffffffffffff))) return (int64_t)cached;
+    return stone_str_hash(s);
 }
 
-static TASH_FORCE_INLINE int64_t tash_str_len_fast(void *s) {
-    TashString *str = (TashString *)s;
+static STONE_FORCE_INLINE int64_t stone_str_len_fast(void *s) {
+    StoneString *str = (StoneString *)s;
     return str != NULL ? str->len : 0;
 }
 
-static TASH_FORCE_INLINE const char *tash_str_data_fast(void *s) {
-    TashString *str = (TashString *)s;
+static STONE_FORCE_INLINE const char *stone_str_data_fast(void *s) {
+    StoneString *str = (StoneString *)s;
     return str != NULL ? str->data : "";
 }
 
-static TASH_FORCE_INLINE void tash_copy_small(char *dst, const char *src, size_t n) {
-    if (TASH_LIKELY(n >= 16)) {
+static STONE_FORCE_INLINE void stone_copy_small(char *dst, const char *src, size_t n) {
+    if (STONE_LIKELY(n >= 16)) {
         uint64_t a, b;
         memcpy(&a, src, 8);
         memcpy(&b, src + 8, 8);
@@ -177,38 +177,38 @@ static TASH_FORCE_INLINE void tash_copy_small(char *dst, const char *src, size_t
     }
 }
 
-typedef struct TashBufFast {
-    TashOwned owned;
+typedef struct StoneBufFast {
+    StoneOwned owned;
     char *data;
     char *detached;
     size_t detached_cap;
     size_t len;
     size_t cap;
-} TashBufFast;
+} StoneBufFast;
 
-static TASH_FORCE_INLINE void tash_buf_append_fast(int64_t handle, void *s) {
-    TashBufFast *b = (TashBufFast *)(intptr_t)handle;
-    TashString *ts = (TashString *)s;
-    if (TASH_LIKELY(b != NULL && b->data != NULL && ts != NULL && ts->len > 0 &&
+static STONE_FORCE_INLINE void stone_buf_append_fast(int64_t handle, void *s) {
+    StoneBufFast *b = (StoneBufFast *)(intptr_t)handle;
+    StoneString *ts = (StoneString *)s;
+    if (STONE_LIKELY(b != NULL && b->data != NULL && ts != NULL && ts->len > 0 &&
                     (size_t)ts->len < b->cap - b->len)) {
         size_t n = (size_t)ts->len;
-        if (TASH_LIKELY(n <= 32)) tash_copy_small(b->data + b->len, ts->data, n);
+        if (STONE_LIKELY(n <= 32)) stone_copy_small(b->data + b->len, ts->data, n);
         else memcpy(b->data + b->len, ts->data, n);
         b->len += n;
         b->data[b->len] = '\0';
         return;
     }
-    tash_buf_append(handle, s);
+    stone_buf_append(handle, s);
 }
 
-static TASH_FORCE_INLINE uint64_t tash_html_swar_eq(uint64_t v, unsigned char c) {
+static STONE_FORCE_INLINE uint64_t stone_html_swar_eq(uint64_t v, unsigned char c) {
     const uint64_t ones = UINT64_C(0x0101010101010101);
     const uint64_t highs = UINT64_C(0x8080808080808080);
     uint64_t x = v ^ (ones * (uint64_t)c);
     return (x - ones) & ~x & highs;
 }
 
-static TASH_FORCE_INLINE int64_t tash_html_scan_plain_fast(const char *p, int64_t n) {
+static STONE_FORCE_INLINE int64_t stone_html_scan_plain_fast(const char *p, int64_t n) {
     int64_t i = 0;
 #if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
     __m128i amp = _mm_set1_epi8('&');
@@ -230,8 +230,8 @@ static TASH_FORCE_INLINE int64_t tash_html_scan_plain_fast(const char *p, int64_
     while (i + 8 <= n) {
         uint64_t v;
         memcpy(&v, p + i, 8);
-        uint64_t m = tash_html_swar_eq(v, '&') | tash_html_swar_eq(v, '<') | tash_html_swar_eq(v, '>') |
-                     tash_html_swar_eq(v, '"') | tash_html_swar_eq(v, '\'');
+        uint64_t m = stone_html_swar_eq(v, '&') | stone_html_swar_eq(v, '<') | stone_html_swar_eq(v, '>') |
+                     stone_html_swar_eq(v, '"') | stone_html_swar_eq(v, '\'');
         if (m != 0) return i + (int64_t)(__builtin_ctzll(m) >> 3);
         i += 8;
     }
@@ -244,25 +244,25 @@ static TASH_FORCE_INLINE int64_t tash_html_scan_plain_fast(const char *p, int64_
     return i;
 }
 
-static TASH_FORCE_INLINE void tash_buf_append_escaped_fast(int64_t handle, void *s) {
-    TashBufFast *b = (TashBufFast *)(intptr_t)handle;
-    TashString *ts = (TashString *)s;
-    if (TASH_LIKELY(b != NULL && b->data != NULL && ts != NULL && ts->len > 0 &&
+static STONE_FORCE_INLINE void stone_buf_append_escaped_fast(int64_t handle, void *s) {
+    StoneBufFast *b = (StoneBufFast *)(intptr_t)handle;
+    StoneString *ts = (StoneString *)s;
+    if (STONE_LIKELY(b != NULL && b->data != NULL && ts != NULL && ts->len > 0 &&
                     (size_t)ts->len < b->cap - b->len)) {
         int64_t n = ts->len;
-        int64_t plain = tash_html_scan_plain_fast(ts->data, n);
-        if (TASH_LIKELY(plain == n)) {
-            if (TASH_LIKELY((size_t)n <= 32)) tash_copy_small(b->data + b->len, ts->data, (size_t)n);
+        int64_t plain = stone_html_scan_plain_fast(ts->data, n);
+        if (STONE_LIKELY(plain == n)) {
+            if (STONE_LIKELY((size_t)n <= 32)) stone_copy_small(b->data + b->len, ts->data, (size_t)n);
             else memcpy(b->data + b->len, ts->data, (size_t)n);
             b->len += (size_t)n;
             b->data[b->len] = '\0';
             return;
         }
     }
-    tash_buf_append_escaped(handle, s);
+    stone_buf_append_escaped(handle, s);
 }
 
-typedef struct TashJsonNodeFast {
+typedef struct StoneJsonNodeFast {
     int kind;
     int pad0;
     int64_t ival;
@@ -276,15 +276,15 @@ typedef struct TashJsonNodeFast {
     void *keys;
     void *index;
     int index_cap;
-} TashJsonNodeFast;
+} StoneJsonNodeFast;
 
-static TASH_FORCE_INLINE int64_t tash_json_lookup_fast(int64_t value, void *key) {
-    if (TASH_LIKELY(value != 0 && key != NULL)) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
-        if (TASH_LIKELY(n->kind == 6)) {
-            const TashString *ks = (const TashString *)key;
+static STONE_FORCE_INLINE int64_t stone_json_lookup_fast(int64_t value, void *key) {
+    if (STONE_LIKELY(value != 0 && key != NULL)) {
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
+        if (STONE_LIKELY(n->kind == 6)) {
+            const StoneString *ks = (const StoneString *)key;
             uint64_t h = ks->hash;
-            if (TASH_LIKELY(h != 0 && h != UINT64_MAX)) {
+            if (STONE_LIKELY(h != 0 && h != UINT64_MAX)) {
                 void **keys = (void **)n->keys;
                 void **items = (void **)n->items;
                 if (n->index != NULL) {
@@ -298,7 +298,7 @@ static TASH_FORCE_INLINE int64_t tash_json_lookup_fast(int64_t value, void *key)
                         int i = v - 1;
                         void *k = keys[i];
                         if (k == key) return (int64_t)(intptr_t)items[i];
-                        const TashString *sk = (const TashString *)k;
+                        const StoneString *sk = (const StoneString *)k;
                         if (sk != NULL && sk->hash == h && sk->len == ks->len &&
                             (ks->len == 0 || memcmp(sk->data, ks->data, (size_t)ks->len) == 0)) {
                             return (int64_t)(intptr_t)items[i];
@@ -307,14 +307,14 @@ static TASH_FORCE_INLINE int64_t tash_json_lookup_fast(int64_t value, void *key)
                     }
                 }
                 int cnt = n->count;
-                if (TASH_LIKELY(cnt <= 8)) {
+                if (STONE_LIKELY(cnt <= 8)) {
                     for (int i = 0; i < cnt; i++) {
                         if (keys[i] == key) return (int64_t)(intptr_t)items[i];
                     }
                     for (int i = 0; i < cnt; i++) {
-                        const TashString *sk = (const TashString *)keys[i];
+                        const StoneString *sk = (const StoneString *)keys[i];
                         if (sk == NULL) continue;
-                        if (sk->hash == 0 || sk->hash == UINT64_MAX) return tash_json_lookup(value, key);
+                        if (sk->hash == 0 || sk->hash == UINT64_MAX) return stone_json_lookup(value, key);
                         if (sk->hash == h && sk->len == ks->len &&
                             (ks->len == 0 || memcmp(sk->data, ks->data, (size_t)ks->len) == 0)) {
                             return (int64_t)(intptr_t)items[i];
@@ -327,53 +327,53 @@ static TASH_FORCE_INLINE int64_t tash_json_lookup_fast(int64_t value, void *key)
             return 0;
         }
     }
-    return tash_json_lookup(value, key);
+    return stone_json_lookup(value, key);
 }
 
-extern void *tash_json_null_ptr;
-static TASH_FORCE_INLINE int64_t tash_json_field_fast(int64_t value, void *key) {
-    int64_t v = tash_json_lookup_fast(value, key);
-    if (TASH_LIKELY(v != 0)) return v;
-    return (int64_t)(intptr_t)tash_json_null_ptr;
+extern void *stone_json_null_ptr;
+static STONE_FORCE_INLINE int64_t stone_json_field_fast(int64_t value, void *key) {
+    int64_t v = stone_json_lookup_fast(value, key);
+    if (STONE_LIKELY(v != 0)) return v;
+    return (int64_t)(intptr_t)stone_json_null_ptr;
 }
 
-static TASH_FORCE_INLINE int8_t tash_json_has_fast(int64_t value, void *key) {
-    return tash_json_lookup_fast(value, key) != 0 ? 1 : 0;
+static STONE_FORCE_INLINE int8_t stone_json_has_fast(int64_t value, void *key) {
+    return stone_json_lookup_fast(value, key) != 0 ? 1 : 0;
 }
 
-static TASH_FORCE_INLINE int64_t tash_json_marker_fast(int64_t value) {
+static STONE_FORCE_INLINE int64_t stone_json_marker_fast(int64_t value) {
     if (value == 0) return 0;
-    const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
+    const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
     if (n->kind != 6) return 0;
     if (n->bval >= 0) return n->bval;
-    return tash_json_marker(value);
+    return stone_json_marker(value);
 }
 
-static TASH_FORCE_INLINE int8_t tash_json_truthy_fast(int64_t value) {
-    if (__builtin_expect(value == 0, 0)) { tash_json_bad_handle(); return 0; }
-    const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
+static STONE_FORCE_INLINE int8_t stone_json_truthy_fast(int64_t value) {
+    if (__builtin_expect(value == 0, 0)) { stone_json_bad_handle(); return 0; }
+    const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
     if (n->kind == 0) return 0;
     if (n->kind == 1) return n->bval != 0 ? 1 : 0;
     return 1;
 }
 
-static TASH_FORCE_INLINE void *tash_json_as_string_fast(int64_t value) {
+static STONE_FORCE_INLINE void *stone_json_as_string_fast(int64_t value) {
     if (value != 0) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
-        if (TASH_LIKELY(n->kind == 4 && n->sval != NULL)) return n->sval;
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
+        if (STONE_LIKELY(n->kind == 4 && n->sval != NULL)) return n->sval;
     }
-    return tash_json_as_string(value);
+    return stone_json_as_string(value);
 }
 
-static TASH_FORCE_INLINE void tash_json_object_append_fast(int64_t object, void *key, int64_t item) {
-    if (TASH_LIKELY(object != 0 && item != 0)) {
-        TashJsonNodeFast *n = (TashJsonNodeFast *)(intptr_t)object;
-        if (TASH_LIKELY(n->kind == 6 && n->count < n->cap && n->keys != NULL && n->items != NULL)) {
+static STONE_FORCE_INLINE void stone_json_object_append_fast(int64_t object, void *key, int64_t item) {
+    if (STONE_LIKELY(object != 0 && item != 0)) {
+        StoneJsonNodeFast *n = (StoneJsonNodeFast *)(intptr_t)object;
+        if (STONE_LIKELY(n->kind == 6 && n->count < n->cap && n->keys != NULL && n->items != NULL)) {
             ((void **)n->keys)[n->count] = key;
             ((void **)n->items)[n->count] = (void *)(intptr_t)item;
             n->count++;
             if (n->bval == 0 && key != NULL) {
-                const TashString *ks = (const TashString *)key;
+                const StoneString *ks = (const StoneString *)key;
                 if (ks->len >= 2 && ks->data != NULL && ks->data[0] == '_' && ks->data[1] == '_') n->bval = -1;
             }
             n->index = NULL;
@@ -381,22 +381,22 @@ static TASH_FORCE_INLINE void tash_json_object_append_fast(int64_t object, void 
             return;
         }
     }
-    tash_json_object_append(object, key, item);
+    stone_json_object_append(object, key, item);
 }
 
-static TASH_FORCE_INLINE void tash_array_push_fast(void *array, int64_t value) {
-    TashArray *a = (TashArray *)array;
-    if (TASH_LIKELY(a != NULL && a->len < a->cap)) {
+static STONE_FORCE_INLINE void stone_array_push_fast(void *array, int64_t value) {
+    StoneArray *a = (StoneArray *)array;
+    if (STONE_LIKELY(a != NULL && a->len < a->cap)) {
         a->data[a->len++] = value;
         return;
     }
-    tash_array_push(array, value);
+    stone_array_push(array, value);
 }
 
-static TASH_FORCE_INLINE int8_t tash_sm_starts_with_fast(void *s, void *needle) {
-    TashString *a = (TashString *)s;
-    TashString *b = (TashString *)needle;
-    if (TASH_LIKELY(a != NULL && b != NULL && b->len <= a->len && b->len > 0 && b->len <= 4)) {
+static STONE_FORCE_INLINE int8_t stone_sm_starts_with_fast(void *s, void *needle) {
+    StoneString *a = (StoneString *)s;
+    StoneString *b = (StoneString *)needle;
+    if (STONE_LIKELY(a != NULL && b != NULL && b->len <= a->len && b->len > 0 && b->len <= 4)) {
         int64_t n = b->len;
         if (a->data[0] != b->data[0]) return 0;
         if (n == 1) return 1;
@@ -406,13 +406,13 @@ static TASH_FORCE_INLINE int8_t tash_sm_starts_with_fast(void *s, void *needle) 
         if (n == 3) return 1;
         return a->data[3] == b->data[3] ? 1 : 0;
     }
-    return tash_sm_starts_with(s, needle);
+    return stone_sm_starts_with(s, needle);
 }
 
-static TASH_FORCE_INLINE int8_t tash_sm_ends_with_fast(void *s, void *needle) {
-    TashString *a = (TashString *)s;
-    TashString *b = (TashString *)needle;
-    if (TASH_LIKELY(a != NULL && b != NULL && b->len <= a->len && b->len > 0 && b->len <= 4)) {
+static STONE_FORCE_INLINE int8_t stone_sm_ends_with_fast(void *s, void *needle) {
+    StoneString *a = (StoneString *)s;
+    StoneString *b = (StoneString *)needle;
+    if (STONE_LIKELY(a != NULL && b != NULL && b->len <= a->len && b->len > 0 && b->len <= 4)) {
         int64_t n = b->len;
         const char *p = a->data + a->len - n;
         if (p[0] != b->data[0]) return 0;
@@ -423,124 +423,124 @@ static TASH_FORCE_INLINE int8_t tash_sm_ends_with_fast(void *s, void *needle) {
         if (n == 3) return 1;
         return p[3] == b->data[3] ? 1 : 0;
     }
-    return tash_sm_ends_with(s, needle);
+    return stone_sm_ends_with(s, needle);
 }
 
-static TASH_FORCE_INLINE int64_t tash_sm_byte_at_fast(void *s, int64_t i) {
-    TashString *a = (TashString *)s;
-    if (TASH_LIKELY(a != NULL && i >= 0 && i < a->len)) return (unsigned char)a->data[i];
-    return tash_sm_byte_at(s, i);
+static STONE_FORCE_INLINE int64_t stone_sm_byte_at_fast(void *s, int64_t i) {
+    StoneString *a = (StoneString *)s;
+    if (STONE_LIKELY(a != NULL && i >= 0 && i < a->len)) return (unsigned char)a->data[i];
+    return stone_sm_byte_at(s, i);
 }
 
-static TASH_FORCE_INLINE void *tash_json_rb_jstr_fast(int64_t value, void *key, void *fallback) {
-    int64_t v = tash_json_lookup_fast(value, key);
-    if (TASH_LIKELY(v != 0)) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)v;
-        if (TASH_LIKELY(n->kind == 4 && n->sval != NULL)) return n->sval;
-        if (n->kind == 0) return tash_str_empty();
+static STONE_FORCE_INLINE void *stone_json_rb_jstr_fast(int64_t value, void *key, void *fallback) {
+    int64_t v = stone_json_lookup_fast(value, key);
+    if (STONE_LIKELY(v != 0)) {
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)v;
+        if (STONE_LIKELY(n->kind == 4 && n->sval != NULL)) return n->sval;
+        if (n->kind == 0) return stone_str_empty();
     } else {
         return fallback;
     }
-    return tash_json_rb_jstr(value, key, fallback);
+    return stone_json_rb_jstr(value, key, fallback);
 }
 
-static TASH_FORCE_INLINE void *tash_json_rb_to_s_fast(int64_t value) {
-    if (TASH_LIKELY(value != 0)) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
-        if (TASH_LIKELY(n->kind == 4 && n->sval != NULL)) return n->sval;
-        if (n->kind == 0) return tash_str_empty();
+static STONE_FORCE_INLINE void *stone_json_rb_to_s_fast(int64_t value) {
+    if (STONE_LIKELY(value != 0)) {
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
+        if (STONE_LIKELY(n->kind == 4 && n->sval != NULL)) return n->sval;
+        if (n->kind == 0) return stone_str_empty();
     }
-    return tash_json_rb_to_s(value);
+    return stone_json_rb_to_s(value);
 }
 
-static TASH_FORCE_INLINE int8_t tash_json_as_bool_fast(int64_t value) {
+static STONE_FORCE_INLINE int8_t stone_json_as_bool_fast(int64_t value) {
     if (value != 0) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
-        if (TASH_LIKELY(n->kind == 1)) return n->bval != 0 ? 1 : 0;
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
+        if (STONE_LIKELY(n->kind == 1)) return n->bval != 0 ? 1 : 0;
     }
-    return tash_json_as_bool(value);
+    return stone_json_as_bool(value);
 }
 
-static TASH_FORCE_INLINE int64_t tash_json_as_int_fast(int64_t value) {
+static STONE_FORCE_INLINE int64_t stone_json_as_int_fast(int64_t value) {
     if (value != 0) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
-        if (TASH_LIKELY(n->kind == 2)) return n->ival;
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
+        if (STONE_LIKELY(n->kind == 2)) return n->ival;
         if (n->kind == 3) return (int64_t)n->fval;
     }
-    return tash_json_as_int(value);
+    return stone_json_as_int(value);
 }
 
-static TASH_FORCE_INLINE int64_t tash_json_object_len_fast(int64_t value) {
+static STONE_FORCE_INLINE int64_t stone_json_object_len_fast(int64_t value) {
     if (value != 0) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
-        if (TASH_LIKELY(n->kind == 6)) return n->count;
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
+        if (STONE_LIKELY(n->kind == 6)) return n->count;
     }
-    return tash_json_object_len(value);
+    return stone_json_object_len(value);
 }
 
-static TASH_FORCE_INLINE int64_t tash_json_array_len_fast(int64_t value) {
+static STONE_FORCE_INLINE int64_t stone_json_array_len_fast(int64_t value) {
     if (value != 0) {
-        const TashJsonNodeFast *n = (const TashJsonNodeFast *)(intptr_t)value;
-        if (TASH_LIKELY(n->kind == 5)) return n->count;
+        const StoneJsonNodeFast *n = (const StoneJsonNodeFast *)(intptr_t)value;
+        if (STONE_LIKELY(n->kind == 5)) return n->count;
     }
-    return tash_json_array_len(value);
+    return stone_json_array_len(value);
 }
 
-extern void *tash_json_null_ptr;
-extern void *tash_json_true_ptr;
-extern void *tash_json_false_ptr;
-extern void *tash_array_empty_int_ptr;
+extern void *stone_json_null_ptr;
+extern void *stone_json_true_ptr;
+extern void *stone_json_false_ptr;
+extern void *stone_array_empty_int_ptr;
 
-static TASH_FORCE_INLINE void *tash_array_empty_int_fast(void) {
-    return tash_array_empty_int_ptr;
+static STONE_FORCE_INLINE void *stone_array_empty_int_fast(void) {
+    return stone_array_empty_int_ptr;
 }
 
-static TASH_FORCE_INLINE int64_t tash_json_null_fast(void) {
-    return (int64_t)(intptr_t)tash_json_null_ptr;
+static STONE_FORCE_INLINE int64_t stone_json_null_fast(void) {
+    return (int64_t)(intptr_t)stone_json_null_ptr;
 }
 
-static TASH_FORCE_INLINE int64_t tash_json_from_bool_fast(int8_t value) {
-    return (int64_t)(intptr_t)(value ? tash_json_true_ptr : tash_json_false_ptr);
+static STONE_FORCE_INLINE int64_t stone_json_from_bool_fast(int8_t value) {
+    return (int64_t)(intptr_t)(value ? stone_json_true_ptr : stone_json_false_ptr);
 }
 
 /* Generated C prefers inline fast paths; native tinygen objects link the
    out-of-line runtime symbols of the same names. */
-#define tash_str_eq tash_str_eq_fast
-#define tash_str_hash tash_str_hash_fast
-#define tash_str_len tash_str_len_fast
-#define tash_str_data tash_str_data_fast
-#define tash_buf_append tash_buf_append_fast
-#define tash_buf_append_escaped tash_buf_append_escaped_fast
-#define tash_json_null tash_json_null_fast
-#define tash_json_from_bool tash_json_from_bool_fast
-#define tash_array_empty_int tash_array_empty_int_fast
-#define tash_json_from_string tash_json_from_string_fast
-#define tash_process_tick tash_process_tick_fast
-#define tash_json_is_null tash_json_is_null_fast
-#define tash_json_is_bool tash_json_is_bool_fast
-#define tash_json_is_int tash_json_is_int_fast
-#define tash_json_is_float tash_json_is_float_fast
-#define tash_json_is_string tash_json_is_string_fast
-#define tash_json_is_array tash_json_is_array_fast
-#define tash_json_is_object tash_json_is_object_fast
-#define tash_json_lookup tash_json_lookup_fast
-#define tash_json_field tash_json_field_fast
-#define tash_json_has tash_json_has_fast
-#define tash_json_marker tash_json_marker_fast
-#define tash_json_truthy tash_json_truthy_fast
-#define tash_json_as_string tash_json_as_string_fast
-#define tash_json_as_bool tash_json_as_bool_fast
-#define tash_json_as_int tash_json_as_int_fast
-#define tash_json_object_len tash_json_object_len_fast
-#define tash_json_array_len tash_json_array_len_fast
-#define tash_json_rb_jstr tash_json_rb_jstr_fast
-#define tash_json_rb_to_s tash_json_rb_to_s_fast
-#define tash_json_object_append tash_json_object_append_fast
-#define tash_array_push tash_array_push_fast
-#define tash_sm_starts_with tash_sm_starts_with_fast
-#define tash_sm_ends_with tash_sm_ends_with_fast
-#define tash_sm_byte_at tash_sm_byte_at_fast
-#define tash_str_concat tash_str_concat_fast
-#define tash_array_len tash_array_len_fast
+#define stone_str_eq stone_str_eq_fast
+#define stone_str_hash stone_str_hash_fast
+#define stone_str_len stone_str_len_fast
+#define stone_str_data stone_str_data_fast
+#define stone_buf_append stone_buf_append_fast
+#define stone_buf_append_escaped stone_buf_append_escaped_fast
+#define stone_json_null stone_json_null_fast
+#define stone_json_from_bool stone_json_from_bool_fast
+#define stone_array_empty_int stone_array_empty_int_fast
+#define stone_json_from_string stone_json_from_string_fast
+#define stone_process_tick stone_process_tick_fast
+#define stone_json_is_null stone_json_is_null_fast
+#define stone_json_is_bool stone_json_is_bool_fast
+#define stone_json_is_int stone_json_is_int_fast
+#define stone_json_is_float stone_json_is_float_fast
+#define stone_json_is_string stone_json_is_string_fast
+#define stone_json_is_array stone_json_is_array_fast
+#define stone_json_is_object stone_json_is_object_fast
+#define stone_json_lookup stone_json_lookup_fast
+#define stone_json_field stone_json_field_fast
+#define stone_json_has stone_json_has_fast
+#define stone_json_marker stone_json_marker_fast
+#define stone_json_truthy stone_json_truthy_fast
+#define stone_json_as_string stone_json_as_string_fast
+#define stone_json_as_bool stone_json_as_bool_fast
+#define stone_json_as_int stone_json_as_int_fast
+#define stone_json_object_len stone_json_object_len_fast
+#define stone_json_array_len stone_json_array_len_fast
+#define stone_json_rb_jstr stone_json_rb_jstr_fast
+#define stone_json_rb_to_s stone_json_rb_to_s_fast
+#define stone_json_object_append stone_json_object_append_fast
+#define stone_array_push stone_array_push_fast
+#define stone_sm_starts_with stone_sm_starts_with_fast
+#define stone_sm_ends_with stone_sm_ends_with_fast
+#define stone_sm_byte_at stone_sm_byte_at_fast
+#define stone_str_concat stone_str_concat_fast
+#define stone_array_len stone_array_len_fast
 
 #endif

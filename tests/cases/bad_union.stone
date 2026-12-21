@@ -1,0 +1,28 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+module A
+  x : Int
+
+  def initialize(@x : Int)
+  end
+end
+
+module B
+  y : Int
+
+  def initialize(@y : Int)
+  end
+end
+
+module C
+  z : Int
+
+  def initialize(@z : Int)
+  end
+end
+
+alias U = A | B
+
+def main : Int
+  u : U = C.new(1)
+  0
+end

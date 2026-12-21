@@ -1,2 +1,0 @@
-# Public entry point for `Std::Buf` (defined in ./system/buf.tash).
-require "./system/buf.tash"

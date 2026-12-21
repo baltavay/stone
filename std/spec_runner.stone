@@ -1,0 +1,2 @@
+# Public entry point for `Std::SpecRunner` (defined in ./system/spec_runner.stone).
+require "./system/spec_runner.stone"

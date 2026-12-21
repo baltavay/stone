@@ -1,0 +1,245 @@
+# BEAM-inspired lightweight processes: spawn, mailboxes, receive, timers.
+require "./term.stone"
+
+module Std::Process
+
+  # Spawns a lightweight process and returns its opaque pid handle.
+  def self.spawn(f : Proc(Void)) : Int
+    Std::Process.spawn_raw(f)
+  end
+
+  # Spawns a process registered under `name`; returns 0 when the name is taken.
+  def self.spawn_named(name : String, f : Proc(Void)) : Int
+    Std::Process.spawn_named_raw(name, f)
+  end
+
+  # Spawns a process on the dirty scheduler pool for blocking C/FFI work.
+  def self.spawn_dirty(f : Proc(Void)) : Int
+    Std::Process.spawn_dirty_raw(f)
+  end
+
+  # Spawns a named process on the dirty scheduler pool.
+  def self.spawn_dirty_named(name : String, f : Proc(Void)) : Int
+    Std::Process.spawn_dirty_named_raw(name, f)
+  end
+
+  # Spawns a process linked to the caller.
+  def self.spawn_link(f : Proc(Void)) : Int
+    Std::Process.spawn_link_raw(f)
+  end
+
+  # Returns the current process pid.
+  def self.current : Int
+    Std::Process.current_raw
+  end
+
+  # Sends a message string to a process. Messages are copied.
+  def self.send(pid : Int, message : String) : Bool
+    Std::Process.send_raw(pid, message)
+  end
+
+  # Sends a message string to a registered process name.
+  def self.send_named(name : String, message : String) : Bool
+    Std::Process.send_named_raw(name, message)
+  end
+
+  # Blocks until the current process's mailbox has a message.
+  def self.receive : String
+    Std::Process.receive_raw
+  end
+
+  # Returns a message without blocking, if one is queued.
+  def self.try_receive : Option(String)
+    Std::Process.try_receive_raw
+  end
+
+  # Waits up to `ms` milliseconds for a message.
+  def self.receive_timeout(ms : Int) : Option(String)
+    Std::Process.receive_timeout_raw(ms)
+  end
+
+  # Waits for the first message matching `predicate`.
+  def self.receive_if(predicate : Proc(String, Bool)) : String
+    Std::Process.receive_if_raw(predicate)
+  end
+
+  # Waits up to `ms` milliseconds for the first message matching `predicate`.
+  # Non-matching messages remain in the mailbox.
+  def self.receive_if_timeout(predicate : Proc(String, Bool), ms : Int) : Option(String)
+    Std::Process.receive_if_timeout_raw(predicate, ms)
+  end
+
+  # Returns the pid registered under `name`, if any.
+  def self.whereis(name : String) : Option(Int)
+    Std::Process.whereis_raw(name)
+  end
+
+  # Suspends the current process for `ms` milliseconds without blocking a
+  # scheduler worker.
+  def self.sleep(ms : Int) : Void
+    Std::Process.sleep_raw(ms)
+  end
+
+  # Gives other processes a chance to run.
+  def self.yield_now : Void
+    Std::Process.yield_raw
+  end
+
+  # Returns true when the process is still active.
+  def self.alive?(pid : Int) : Bool
+    Std::Process.alive_raw(pid)
+  end
+
+  # Returns true when the process terminated with an unhandled panic/exception.
+  def self.failed?(pid : Int) : Bool
+    Std::Process.failed_raw(pid)
+  end
+
+  # Monitors a process; a `DOWN:<pid>:<reason>` message is delivered to the
+  # caller when the target exits.
+  def self.monitor(pid : Int) : Bool
+    Std::Process.monitor_raw(pid)
+  end
+
+  # Removes a monitor previously installed on `pid`.
+  def self.demonitor(pid : Int) : Bool
+    Std::Process.demonitor_raw(pid)
+  end
+
+  # Monitors `pid` and returns a monitor reference. The caller receives a
+  # structured `DOWN` map term with `event`, `ref`, `pid`, and `reason`.
+  def self.monitor_ref(pid : Int) : Int
+    Std::Process.monitor_ref_raw(pid)
+  end
+
+  # Removes a structured monitor by reference.
+  def self.demonitor_ref(ref : Int) : Bool
+    Std::Process.demonitor_ref_raw(ref)
+  end
+
+  # Returns a map term describing process state, mailbox length, reductions,
+  # flags, and registered name.
+  def self.info(pid : Int) : Std::Term::Base
+    Std::Term.wrap(Std::Process.info_raw(pid))
+  end
+
+  # Links the current process to `pid` (bidirectional failure signal).
+  def self.link(pid : Int) : Bool
+    Std::Process.link_raw(pid)
+  end
+
+  # Removes the link between the current process and `pid`.
+  def self.unlink(pid : Int) : Bool
+    Std::Process.unlink_raw(pid)
+  end
+
+  # Enables or disables receipt of EXIT messages for linked process exits;
+  # returns the previous setting.
+  def self.trap_exit(enabled : Bool) : Bool
+    Std::Process.trap_exit_raw(enabled)
+  end
+
+  # Sends an exit signal (`normal`, `kill`, or an abnormal reason) to `pid`.
+  def self.exit(pid : Int, reason : String) : Bool
+    Std::Process.exit_raw(pid, reason)
+  end
+
+  # Terminates the current process with `reason` (`normal` or abnormal).
+  def self.exit_current(reason : String) : Void
+    Std::Process.exit_self_raw(reason)
+  end
+
+  # Stores a string in the current process's private dictionary and returns
+  # the previous value, if any.
+  def self.put(key : String, value : String) : Option(String)
+    Std::Process.put_raw(key, value)
+  end
+
+  # Reads a string from the current process's private dictionary.
+  def self.get(key : String) : Option(String)
+    Std::Process.get_raw(key)
+  end
+
+  # Removes a key from the current process's private dictionary and returns
+  # its previous value, if any.
+  def self.erase(key : String) : Option(String)
+    Std::Process.erase_raw(key)
+  end
+
+  # Clears the current process's private dictionary.
+  def self.erase_all : Void
+    Std::Process.erase_all_raw
+  end
+
+  # Sends `message` to `pid` after `ms` milliseconds and returns a timer id
+  # (0 when the target is dead or invalid). The timer does not block a scheduler.
+  def self.send_after(ms : Int, pid : Int, message : String) : Int
+    Std::Process.send_after_raw(ms, pid, message)
+  end
+
+  # Cancels a pending `send_after` timer; returns false if it already fired.
+  def self.cancel_timer(timer_id : Int) : Bool
+    Std::Process.cancel_timer_raw(timer_id)
+  end
+
+  # Returns the number of live processes.
+  def self.count : Int
+    Std::Process.count_raw
+  end
+
+  # Sends a copied term to `pid`.
+  def self.send_term(pid : Int, term : Std::Term::Base) : Bool
+    Std::Process.send_term_raw(pid, term.handle)
+  end
+
+  # Sends a copied term to a registered process name.
+  def self.send_named_term(name : String, term : Std::Term::Base) : Bool
+    Std::Process.send_named_term_raw(name, term.handle)
+  end
+
+  # Blocks until the current process's mailbox has a term message.
+  def self.receive_term : Std::Term::Base
+    Std::Term.wrap(Std::Process.receive_term_raw)
+  end
+
+  # Returns a term message without blocking, if one is queued.
+  def self.try_receive_term : Option(Std::Term::Base)
+    raw = Std::Process.try_receive_term_raw
+    if raw.some?
+      Some(Std::Term.wrap(raw.value))
+    else
+      None
+    end
+  end
+
+  # Waits up to `ms` milliseconds for a term message.
+  def self.receive_term_timeout(ms : Int) : Option(Std::Term::Base)
+    raw = Std::Process.receive_term_timeout_raw(ms)
+    if raw.some?
+      Some(Std::Term.wrap(raw.value))
+    else
+      None
+    end
+  end
+
+  # Waits for the first term message matching `predicate`.
+  def self.receive_term_if(predicate : Proc(Std::Term::Base, Bool)) : Std::Term::Base
+    raw_pred : Proc(Int, Bool) = proc do |handle|
+      predicate.call(Std::Term.wrap(handle))
+    end
+    Std::Term.wrap(Std::Process.receive_term_if_raw(raw_pred))
+  end
+
+  # Waits up to `ms` milliseconds for the first term matching `predicate`.
+  def self.receive_term_if_timeout(predicate : Proc(Std::Term::Base, Bool), ms : Int) : Option(Std::Term::Base)
+    raw_pred : Proc(Int, Bool) = proc do |handle|
+      predicate.call(Std::Term.wrap(handle))
+    end
+    raw = Std::Process.receive_term_if_timeout_raw(raw_pred, ms)
+    if raw.some?
+      Some(Std::Term.wrap(raw.value))
+    else
+      None
+    end
+  end
+end

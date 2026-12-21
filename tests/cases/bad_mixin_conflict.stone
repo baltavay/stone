@@ -1,0 +1,21 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+module A
+
+  def same : Int
+    1
+  end
+end
+
+module B
+
+  def same : Int
+    2
+  end
+end
+
+module C
+  include A
+  include B
+end
+
+puts "unreachable"

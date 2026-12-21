@@ -1,0 +1,29 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [
+    {
+      "name": "stone",
+      "camelcase": "stone",
+      "title": "stone",
+      "scope": "source.stone",
+      "file-types": ["stone"],
+      "injection-regex": "^stone$",
+      "class-name": "TreeSitterstone",
+      "highlights": ["queries/highlights.scm"]
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0-dev",
+    "license": "MIT",
+    "description": "Tree-sitter grammar and highlighting queries for stone",
+    "authors": [
+      {
+        "name": "Maksatbek Mansurov",
+        "email": "maksat.mansurov@gmail.com"
+      }
+    ],
+    "links": {
+      "repository": "https://github.com/baltavay/stone"
+    }
+  }
+}

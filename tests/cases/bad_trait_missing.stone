@@ -1,0 +1,10 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+module Named
+
+  abstract def label : String
+end
+
+module Bad
+  include Named
+end
+puts Bad.new

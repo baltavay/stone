@@ -1,0 +1,2 @@
+# Public entry point for `Std::Html` (defined in ./system/html.stone).
+require "./system/html.stone"

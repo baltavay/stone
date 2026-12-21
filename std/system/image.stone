@@ -1,0 +1,14 @@
+# Responsive WebP image-generation intrinsic.
+# API:
+#   generate(source_path, output_dir, stem, ext, desktop_crop_json,
+#     mobile_crop_json) -> String
+# Returns JSON `{"ok":true,"variants":{...},"crops":{...}}` on success or
+# `{"ok":false,"error":"..."}` on failure.
+module Std::Image
+end
+
+# Processes an image with crop, resize and quality options.
+# Args: source_path, destination_path, options_json.
+# Options JSON: crop {x,y,width,height} normalized, resize {width,height,mode,allow_upscale},
+# quality (1-100), format ("webp"/"jpg"/"png"), strip (bool), auto_orient (bool).
+# Returns JSON {"ok":true,"path":...,"width":...,"height":...} or {"ok":false,"error":...}.

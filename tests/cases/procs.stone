@@ -1,0 +1,69 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+def apply(x : Int, f : Proc(Int, Int)) : Int
+  f.call(x)
+end
+
+def forward(x : Int, f : Proc(Int, Int)) : Int
+  apply(x, f)
+end
+
+def make_counter : Proc(Int, Int)
+  count = 0
+  proc do |delta|
+    count = count + delta
+    count
+  end
+end
+
+module Greeter
+
+  def self.make(prefix : String) : Proc(String, String)
+    proc do |name|
+      "#{prefix} #{name}"
+    end
+  end
+
+  def self.run(x : Int, f : Proc(Int, Int)) : Int
+    f.call(x) + 100
+  end
+end
+
+module Acc
+  x : Int
+
+  def initialize(@x : Int)
+  end
+
+  def adder : Proc(Int, Int)
+    proc do |d|
+      @x + d
+    end
+  end
+end
+
+double : Proc(Int, Int) = proc do |x|
+  x * 2
+end
+puts double.call(21)
+puts apply(7, double)
+puts apply(3) do |v|
+  v * 2
+end
+puts forward(4) do |v|
+  v + 1
+end
+
+c : Proc(Int, Int) = make_counter
+puts c.call(1)
+puts c.call(2)
+puts c.call(3)
+
+g : Proc(String, String) = Greeter::make("Hi")
+puts g.call("Bob")
+puts Greeter.run(5) do |v|
+  v * 3
+end
+
+acc = Acc.new(10)
+a : Proc(Int, Int) = acc.adder
+puts a.call(5)

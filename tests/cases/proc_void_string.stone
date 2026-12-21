@@ -1,0 +1,18 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+module Runner
+
+  def self.run(f : Proc(Int, String)) : String
+    f.call(1)
+  end
+end
+
+puts "[" + Runner.run do |x|
+  puts x
+end + "]"
+puts "[" + Runner.run do |x|
+  if x > 0
+    "yes"
+  else
+    puts "no"
+  end
+end + "]"

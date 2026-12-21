@@ -1,0 +1,2 @@
+# Public entry point for `Std::Compression` (defined in ./system/compression.stone).
+require "./system/compression.stone"

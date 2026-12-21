@@ -1,2 +1,0 @@
-# Public entry point for `Std::Session` (defined in ./system/session.tash).
-require "./system/session.tash"

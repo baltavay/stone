@@ -6,16 +6,16 @@ PORT="${PORT:-8080}"
 DURATION="${DURATION:-5s}"
 CONCURRENCY="${CONCURRENCY:-16}"
 # The load generator shares the box with the server; two workers avoids oversubscription.
-export TASH_HTTP_WORKERS="${TASH_HTTP_WORKERS:-2}"
+export STONE_HTTP_WORKERS="${STONE_HTTP_WORKERS:-2}"
 BIN="$ROOT/build/hello_web"
-SRC="$ROOT/examples/hello_web.tash"
+SRC="$ROOT/examples/hello_web.stone"
 
 mkdir -p "$ROOT/build"
 if [[ "$PORT" != "8080" ]]; then
-    sed "s/bind_tcp(8080)/bind_tcp($PORT)/" "$SRC" > "$ROOT/build/hello_web_port.tash"
-    SRC="$ROOT/build/hello_web_port.tash"
+    sed "s/bind_tcp(8080)/bind_tcp($PORT)/" "$SRC" > "$ROOT/build/hello_web_port.stone"
+    SRC="$ROOT/build/hello_web_port.stone"
 fi
-"$ROOT/build/tashc" --release "$SRC" -o "$BIN"
+"$ROOT/build/stonec" --release "$SRC" -o "$BIN"
 
 SERVER_PID=""
 cleanup() {

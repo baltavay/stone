@@ -1,0 +1,25 @@
+require "./support/spec_helper"
+
+describe "language" do
+  it "supports Symbol literals, equality, interpolation, hashes and case" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "see_other\nyes\nsee_other\ntrue\ntrue\nstatus=see_other\n200\n303\n201\n303"
+      SpecHelper.check_both(tmp, "symbols", SpecHelper.fixture("tests/cases/symbols.stone"), expected)
+    end
+  end
+
+
+  it "copies fields and initialize from field-bearing mixins" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "hi Bob\nhi Bob!\nhi Ann\nAnn:7"
+      SpecHelper.check_program(tmp, "mixins_fields", SpecHelper.fixture("tests/cases/mixins_fields.stone"), expected, false)
+    end
+  end
+
+  it "supports single-quoted strings and Ruby-style double-quoted interpolation" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "single \#{1 + 1} \\n \\ ' done\nplain \#@name\ndouble 2 \t \"quoted\"\nescaped \#{not interpolation}\nHi Bob / 3"
+      SpecHelper.check_both(tmp, "strings", SpecHelper.fixture("tests/cases/strings.stone"), expected)
+    end
+  end
+end

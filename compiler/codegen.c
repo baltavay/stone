@@ -1,4 +1,4 @@
-#include "tashc.h"
+#include "stonec.h"
 #include "tinygen.h"
 
 #include <ctype.h>
@@ -1195,334 +1195,335 @@ typedef struct RuntimeDef {
 } RuntimeDef;
 
 static const RuntimeDef RUNTIME_DEFS[] = {
-    { "tash_alloc", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_trait_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_trait_data", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_trait_type", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_str_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_str_empty", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_str_concat", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_str_concat3", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR, 0 } },
-    { "tash_str_concat4", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
-    { "tash_str_eq", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_int_to_str", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_float_to_str", TYG_PTR, 1, { TYG_F64, 0, 0, 0 } },
-    { "tash_bool_to_str", TYG_PTR, 1, { TYG_I8, 0, 0, 0 } },
-    { "tash_puts_str", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_puts_i64", TYG_VOID, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_puts_f64", TYG_VOID, 1, { TYG_F64, 0, 0, 0 } },
-    { "tash_puts_bool", TYG_VOID, 1, { TYG_I8, 0, 0, 0 } },
-    { "tash_union_new", TYG_PTR, 2, { TYG_I32, TYG_PTR, 0, 0 } },
-    { "tash_result_new", TYG_PTR, 2, { TYG_I32, TYG_I64, 0, 0 } },
-    { "tash_result_tag", TYG_I32, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_result_payload", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_panic", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_array_new", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_array_empty_int", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_array_with_len", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_array_with_len_atomic", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_array_push", TYG_VOID, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_array_get", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_array_get_fast", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_array_get_unchecked", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_array_set", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_array_set_fast", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_array_set_unchecked", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_array_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_array_len_fast", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_array_pop", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_array_clear", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_slice_new", TYG_PTR, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_slice_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_slice_get", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_slice_set", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_hash_new", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_hash_has", TYG_I8, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_hash_get", TYG_I64, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_hash_delete", TYG_I8, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
-    { "tash_hash_set", TYG_VOID, 4, { TYG_PTR, TYG_I64, TYG_I64, TYG_I64 } },
-    { "tash_hash_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_hash_key_at", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_hash_value_at", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_hash_clear", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_proc_new", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_proc_fn", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_proc_env", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_spawn_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_spawn_dirty_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_spawn_dirty_named_raw", TYG_I64, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_process_spawn_named_raw", TYG_I64, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_process_spawn_link_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_link_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_unlink_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_trap_exit_raw", TYG_I8, 1, { TYG_I8, 0, 0, 0 } },
-    { "tash_process_exit_raw", TYG_I8, 2, { TYG_I64, TYG_PTR, 0, 0 } },
-    { "tash_process_exit_self_raw", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_self", TYG_I64, 0, { 0, 0, 0, 0 } },
-    { "tash_process_send_raw", TYG_I8, 2, { TYG_I64, TYG_PTR, 0, 0 } },
-    { "tash_process_send_named_raw", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_process_send_term_raw", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_process_send_named_term_raw", TYG_I8, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_process_receive_term_raw", TYG_I64, 0, { 0, 0, 0, 0 } },
-    { "tash_process_try_receive_term_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_process_receive_term_timeout_raw", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_receive_term_if_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_receive_term_if_timeout_raw", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_process_receive_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_process_try_receive_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_process_receive_timeout_raw", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_receive_if_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_receive_if_timeout_raw", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
-    { "tash_process_whereis_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_sleep_raw", TYG_VOID, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_yield_raw", TYG_VOID, 0, { 0, 0, 0, 0 } },
-    { "tash_process_alive_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_failed_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_monitor_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_demonitor_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_monitor_ref_raw", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_demonitor_ref_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_info_raw", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_register_factory_raw", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_process_unregister_factory_raw", TYG_I8, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_spawn_factory_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_put_raw", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_process_get_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_erase_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_process_erase_all_raw", TYG_VOID, 0, { 0, 0, 0, 0 } },
-    { "tash_process_send_after_raw", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_PTR, 0 } },
-    { "tash_process_cancel_timer_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_process_count_raw", TYG_I64, 0, { 0, 0, 0, 0 } },
-    { "tash_process_tick", TYG_VOID, 0, { 0, 0, 0, 0 } },
-    { "tash_ets_create", TYG_I64, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
-    { "tash_ets_find", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_ets_delete", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_ets_name", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_ets_kind", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_ets_insert", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_ets_lookup_count", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_ets_lookup_at", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_I64, 0 } },
-    { "tash_ets_get", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_ets_member", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_ets_count", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_ets_delete_key", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_ets_delete_term", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_ets_delete_all", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_ets_all_count", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_ets_all_at", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_node_start", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_I64, 0 } },
-    { "tash_node_connect", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_I64, 0 } },
-    { "tash_node_send", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_PTR, 0 } },
-    { "tash_node_send_term", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_I64, 0 } },
-    { "tash_node_disconnect", TYG_I8, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_node_stop", TYG_I8, 0, { 0, 0, 0, 0 } },
-    { "tash_node_local_name", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_try_begin", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_try_end", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_exc_raise", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_exc_take", TYG_PTR, 0, { 0, 0, 0, 0 } },
-    { "tash_exc_reraise", TYG_VOID, 0, { 0, 0, 0, 0 } },
-    { "tash_exc_pop", TYG_VOID, 0, { 0, 0, 0, 0 } },
-    { "tash_str_len", TYG_I64, 1, { TYG_PTR } },
-    { "tash_sm_byte_at", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
-    { "tash_str_hash", TYG_I64, 1, { TYG_PTR } },
-    { "tash_sm_substring", TYG_PTR, 3, { TYG_PTR, TYG_I64, TYG_I64 } },
-    { "tash_sm_contains", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_sm_starts_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_sm_ends_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_sm_index_of", TYG_I64, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_sm_strip", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_sm_blank", TYG_I8, 1, { TYG_PTR } },
-    { "tash_sm_collapse_ws", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_sm_downcase", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_sm_to_i", TYG_I64, 1, { TYG_PTR } },
-    { "tash_json_parse", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_json_stringify", TYG_PTR, 1, { TYG_I64 } },
-    { "tash_json_kind", TYG_I64, 1, { TYG_I64 } },
-    { "tash_json_is_null", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_is_bool", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_is_int", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_is_float", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_is_string", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_is_array", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_is_object", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_as_bool", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_as_int", TYG_I64, 1, { TYG_I64 } },
-    { "tash_json_as_float", TYG_F64, 1, { TYG_I64 } },
-    { "tash_json_as_string", TYG_PTR, 1, { TYG_I64 } },
-    { "tash_json_array_len", TYG_I64, 1, { TYG_I64 } },
-    { "tash_json_array_get", TYG_I64, 2, { TYG_I64, TYG_I64 } },
-    { "tash_json_object_len", TYG_I64, 1, { TYG_I64 } },
-    { "tash_json_object_key", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
-    { "tash_json_object_value", TYG_I64, 2, { TYG_I64, TYG_I64 } },
-    { "tash_json_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
-    { "tash_json_lookup", TYG_I64, 2, { TYG_I64, TYG_PTR } },
-    { "tash_json_field", TYG_I64, 2, { TYG_I64, TYG_PTR } },
-    { "tash_json_marker", TYG_I64, 1, { TYG_I64 } },
-    { "tash_json_get_str", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
-    { "tash_json_rb_jstr", TYG_PTR, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
-    { "tash_json_rb_to_s", TYG_PTR, 1, { TYG_I64 } },
-    { "tash_json_get_int", TYG_I64, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
-    { "tash_json_get_bool", TYG_I8, 3, { TYG_I64, TYG_PTR, TYG_I8 } },
-    { "tash_json_get_obj", TYG_I64, 2, { TYG_I64, TYG_PTR } },
-    { "tash_json_get_arr", TYG_I64, 2, { TYG_I64, TYG_PTR } },
-    { "tash_json_has", TYG_I8, 2, { TYG_I64, TYG_PTR } },
-    { "tash_json_null", TYG_I64, 0, { 0 } },
-    { "tash_json_truthy", TYG_I8, 1, { TYG_I64 } },
-    { "tash_json_from_bool", TYG_I64, 1, { TYG_I8 } },
-    { "tash_json_from_int", TYG_I64, 1, { TYG_I64 } },
-    { "tash_json_from_float", TYG_I64, 1, { TYG_F64 } },
-    { "tash_json_from_string", TYG_I64, 1, { TYG_PTR } },
-    { "tash_json_array_new", TYG_I64, 0, { 0 } },
-    { "tash_json_array_push", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_json_object_new", TYG_I64, 0, { 0 } },
-    { "tash_json_object_new_capacity", TYG_I64, 1, { TYG_I64 } },
-    { "tash_json_object_set", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
-    { "tash_json_object_append", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
-    { "tash_json_escape", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_json_merge", TYG_I64, 2, { TYG_I64, TYG_I64 } },
-    { "tash_term_atom", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_term_string", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_term_binary", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
-    { "tash_term_int", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_float", TYG_I64, 1, { TYG_F64, 0, 0, 0 } },
-    { "tash_term_pid", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_tuple_new", TYG_I64, 0, { 0, 0, 0, 0 } },
-    { "tash_term_list_new", TYG_I64, 0, { 0, 0, 0, 0 } },
-    { "tash_term_map_new", TYG_I64, 0, { 0, 0, 0, 0 } },
-    { "tash_term_tuple_add", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_term_list_add", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_term_map_put", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_I64, 0 } },
-    { "tash_term_is_atom", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_int", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_float", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_string", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_binary", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_pid", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_tuple", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_list", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_is_map", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_as_atom", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_as_string", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_as_binary", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_as_int", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_as_float", TYG_F64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_as_pid", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_tuple_len", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_tuple_get", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_term_list_len", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_list_get", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_term_map_len", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
-    { "tash_term_map_key", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_term_map_value", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_term_map_get", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_term_equal", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
-    { "tash_buf_new", TYG_I64, 0, { 0 } },
-    { "tash_buf_reserve", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_buf_append", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
-    { "tash_buf_append_int", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_buf_append_byte", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_buf_append_escaped", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
-    { "tash_buf_append_attr", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
-    { "tash_buf_append_opts_attrs", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_buf_append_expr", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_buf_append_raw_expr", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_buf_to_string", TYG_PTR, 1, { TYG_I64 } },
-    { "tash_buf_take_string", TYG_PTR, 1, { TYG_I64 } },
-    { "tash_html_escape", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_url_decode", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_url_encode", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_url_query_get", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_crypto_sha256_hex", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_crypto_hmac_sha256_hex", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_crypto_hmac_sha1_hex", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_crypto_pbkdf2_hmac_sha1", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_I64, TYG_I64 } },
-    { "tash_crypto_pbkdf2_hmac_sha256", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_I64, TYG_I64 } },
-    { "tash_base64_encode", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_base64_decode", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_env_get", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_env_set", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_env_int", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
-    { "tash_app_configure", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
-    { "tash_app_db", TYG_I64, 0, { 0 } },
-    { "tash_app_root", TYG_PTR, 0, { 0 } },
-    { "tash_web_set_application", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_web_application", TYG_PTR, 0, { 0 } },
-    { "tash_cache_get", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_cache_set", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_cache_clear", TYG_VOID, 0, { 0 } },
-    { "tash_cache_clear_prefix", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_handle_cache_get", TYG_I64, 1, { TYG_PTR } },
-    { "tash_handle_cache_set", TYG_VOID, 2, { TYG_PTR, TYG_I64 } },
-    { "tash_gzip_compress", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_crc32", TYG_I64, 1, { TYG_PTR } },
-    { "tash_content_hash", TYG_I64, 1, { TYG_PTR } },
-    { "tash_spec_begin_group", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_spec_end_group", TYG_VOID, 0, { 0 } },
-    { "tash_spec_add_example", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_spec_before_each", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_spec_after_each", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_spec_before_all", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_spec_after_all", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_spec_fail", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_spec_pending", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_bcrypt_verify", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_bcrypt_hash", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_session_create", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
-    { "tash_session_user", TYG_I64, 1, { TYG_PTR } },
-    { "tash_session_destroy", TYG_VOID, 1, { TYG_PTR } },
-    { "tash_fs_write", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_fs_read", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_fs_remove", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_fs_mkdirs", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_fs_run", TYG_I8, 1, { TYG_PTR } },
-    { "tash_fs_capture", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_fs_exists", TYG_I8, 1, { TYG_PTR } },
-    { "tash_fs_copy", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_fs_list", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_fs_size", TYG_I64, 1, { TYG_PTR } },
-    { "tash_image_generate", TYG_PTR, 6, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
-    { "tash_sqlite_open", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_sqlite_close", TYG_VOID, 1, { TYG_I64 } },
-    { "tash_sqlite_exec", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
-    { "tash_sqlite_query", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
-    { "tash_sqlite_rows", TYG_I64, 1, { TYG_I64 } },
-    { "tash_sqlite_cols", TYG_I64, 1, { TYG_I64 } },
-    { "tash_sqlite_get", TYG_PTR, 3, { TYG_I64, TYG_I64, TYG_I64 } },
-    { "tash_sqlite_get_int", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_I64 } },
-    { "tash_sqlite_is_null", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_I64 } },
-    { "tash_sqlite_free_result", TYG_VOID, 1, { TYG_I64 } },
-    { "tash_sqlite_quote", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_redis_connect", TYG_PTR, 2, { TYG_PTR, TYG_I64 } },
-    { "tash_redis_close", TYG_VOID, 1, { TYG_I64 } },
-    { "tash_redis_cmd", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
-    { "tash_redis_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
-    { "tash_redis_set", TYG_PTR, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
-    { "tash_redis_del", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
-    { "tash_http_server_with_handler", TYG_I64, 1, { TYG_PTR } },
-    { "tash_http_bind_tcp", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
-    { "tash_http_run", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
-    { "tash_http_close", TYG_VOID, 1, { TYG_I64 } },
-    { "tash_http_serve_static", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
-    { "tash_http_stream_start", TYG_I8, 4, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
-    { "tash_http_websocket_start", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
-    { "tash_http_stream_write", TYG_I8, 2, { TYG_I64, TYG_PTR } },
-    { "tash_http_stream_close", TYG_I8, 1, { TYG_I64 } },
-    { "tash_http_stream_closed", TYG_I8, 1, { TYG_I64 } },
-    { "tash_http_ws_send_text", TYG_I8, 2, { TYG_I64, TYG_PTR } },
-    { "tash_http_ws_send_binary", TYG_I8, 2, { TYG_I64, TYG_PTR } },
-    { "tash_http_ws_recv", TYG_PTR, 1, { TYG_I64 } },
-    { "tash_http_ws_close", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_PTR } },
-    { "tash_http_enable_http2", TYG_VOID, 2, { TYG_I64, TYG_I8 } },
-    { "tash_http_enable_page_cache", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
-    { "tash_http_fast_cache_key", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_now_ms", TYG_I64, 0, { 0 } },
-    { "tash_time_year_str", TYG_PTR, 0, { 0 } },
-    { "tash_sleep_ms", TYG_VOID, 1, { TYG_I64 } },
-    { "tash_crypto_sha1_hex", TYG_PTR, 1, { TYG_PTR } },
-    { "tash_crypto_random_hex", TYG_PTR, 1, { TYG_I64 } },
-    { "tash_crypto_aes_encrypt", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
-    { "tash_crypto_aes_decrypt", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "stone_alloc", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_trait_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_trait_data", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_trait_type", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_str_new", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_str_empty", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_str_concat", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_str_concat3", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR, 0 } },
+    { "stone_str_concat4", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "stone_str_eq", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_int_to_str", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_float_to_str", TYG_PTR, 1, { TYG_F64, 0, 0, 0 } },
+    { "stone_bool_to_str", TYG_PTR, 1, { TYG_I8, 0, 0, 0 } },
+    { "stone_puts_str", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_puts_i64", TYG_VOID, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_puts_f64", TYG_VOID, 1, { TYG_F64, 0, 0, 0 } },
+    { "stone_puts_bool", TYG_VOID, 1, { TYG_I8, 0, 0, 0 } },
+    { "stone_union_new", TYG_PTR, 2, { TYG_I32, TYG_PTR, 0, 0 } },
+    { "stone_result_new", TYG_PTR, 2, { TYG_I32, TYG_I64, 0, 0 } },
+    { "stone_result_tag", TYG_I32, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_result_payload", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_panic", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_array_new", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_array_empty_int", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_array_with_len", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_array_with_len_atomic", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_array_push", TYG_VOID, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_array_get", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_array_get_fast", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_array_get_unchecked", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_array_set", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_array_set_fast", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_array_set_unchecked", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_array_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_array_len_fast", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_array_pop", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_array_clear", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_slice_new", TYG_PTR, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_slice_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_slice_get", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_slice_set", TYG_VOID, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_hash_new", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_hash_has", TYG_I8, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_hash_get", TYG_I64, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_hash_delete", TYG_I8, 3, { TYG_PTR, TYG_I64, TYG_I64, 0 } },
+    { "stone_hash_set", TYG_VOID, 4, { TYG_PTR, TYG_I64, TYG_I64, TYG_I64 } },
+    { "stone_hash_len", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_hash_key_at", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_hash_value_at", TYG_I64, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_hash_clear", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_proc_new", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_proc_fn", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_proc_env", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_spawn_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_spawn_dirty_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_spawn_dirty_named_raw", TYG_I64, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_process_spawn_named_raw", TYG_I64, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_process_spawn_link_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_link_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_unlink_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_trap_exit_raw", TYG_I8, 1, { TYG_I8, 0, 0, 0 } },
+    { "stone_process_exit_raw", TYG_I8, 2, { TYG_I64, TYG_PTR, 0, 0 } },
+    { "stone_process_exit_self_raw", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_self", TYG_I64, 0, { 0, 0, 0, 0 } },
+    { "stone_process_send_raw", TYG_I8, 2, { TYG_I64, TYG_PTR, 0, 0 } },
+    { "stone_process_send_named_raw", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_process_send_term_raw", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_process_send_named_term_raw", TYG_I8, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_process_receive_term_raw", TYG_I64, 0, { 0, 0, 0, 0 } },
+    { "stone_process_try_receive_term_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_process_receive_term_timeout_raw", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_receive_term_if_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_receive_term_if_timeout_raw", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_process_receive_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_process_try_receive_raw", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_process_receive_timeout_raw", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_receive_if_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_receive_if_timeout_raw", TYG_PTR, 2, { TYG_PTR, TYG_I64, 0, 0 } },
+    { "stone_process_whereis_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_sleep_raw", TYG_VOID, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_yield_raw", TYG_VOID, 0, { 0, 0, 0, 0 } },
+    { "stone_process_alive_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_failed_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_monitor_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_demonitor_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_monitor_ref_raw", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_demonitor_ref_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_info_raw", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_register_factory_raw", TYG_I8, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_process_unregister_factory_raw", TYG_I8, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_spawn_factory_raw", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_put_raw", TYG_PTR, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_process_get_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_erase_raw", TYG_PTR, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_process_erase_all_raw", TYG_VOID, 0, { 0, 0, 0, 0 } },
+    { "stone_process_send_after_raw", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_PTR, 0 } },
+    { "stone_process_cancel_timer_raw", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_process_count_raw", TYG_I64, 0, { 0, 0, 0, 0 } },
+    { "stone_process_tick", TYG_VOID, 0, { 0, 0, 0, 0 } },
+    { "stone_ets_create", TYG_I64, 2, { TYG_PTR, TYG_PTR, 0, 0 } },
+    { "stone_ets_find", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_ets_delete", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_ets_name", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_ets_kind", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_ets_insert", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_ets_lookup_count", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_ets_lookup_at", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_I64, 0 } },
+    { "stone_ets_get", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_ets_member", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_ets_count", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_ets_delete_key", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_ets_delete_term", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_ets_delete_all", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_ets_all_count", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_ets_all_at", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_node_start", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_I64, 0 } },
+    { "stone_node_connect", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_I64, 0 } },
+    { "stone_node_send", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_PTR, 0 } },
+    { "stone_node_send_term", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_I64, 0 } },
+    { "stone_node_disconnect", TYG_I8, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_node_stop", TYG_I8, 0, { 0, 0, 0, 0 } },
+    { "stone_node_local_name", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_try_begin", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_try_end", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_exc_raise", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_exc_take", TYG_PTR, 0, { 0, 0, 0, 0 } },
+    { "stone_exc_reraise", TYG_VOID, 0, { 0, 0, 0, 0 } },
+    { "stone_exc_pop", TYG_VOID, 0, { 0, 0, 0, 0 } },
+    { "stone_str_len", TYG_I64, 1, { TYG_PTR } },
+    { "stone_sm_byte_at", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
+    { "stone_str_hash", TYG_I64, 1, { TYG_PTR } },
+    { "stone_sm_substring", TYG_PTR, 3, { TYG_PTR, TYG_I64, TYG_I64 } },
+    { "stone_sm_contains", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_sm_starts_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_sm_ends_with", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_sm_index_of", TYG_I64, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_sm_strip", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_sm_blank", TYG_I8, 1, { TYG_PTR } },
+    { "stone_sm_collapse_ws", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_sm_downcase", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_sm_to_i", TYG_I64, 1, { TYG_PTR } },
+    { "stone_json_parse", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_json_stringify", TYG_PTR, 1, { TYG_I64 } },
+    { "stone_json_kind", TYG_I64, 1, { TYG_I64 } },
+    { "stone_json_is_null", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_is_bool", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_is_int", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_is_float", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_is_string", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_is_array", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_is_object", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_as_bool", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_as_int", TYG_I64, 1, { TYG_I64 } },
+    { "stone_json_as_float", TYG_F64, 1, { TYG_I64 } },
+    { "stone_json_as_string", TYG_PTR, 1, { TYG_I64 } },
+    { "stone_json_array_len", TYG_I64, 1, { TYG_I64 } },
+    { "stone_json_array_get", TYG_I64, 2, { TYG_I64, TYG_I64 } },
+    { "stone_json_object_len", TYG_I64, 1, { TYG_I64 } },
+    { "stone_json_object_key", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
+    { "stone_json_object_value", TYG_I64, 2, { TYG_I64, TYG_I64 } },
+    { "stone_json_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "stone_json_lookup", TYG_I64, 2, { TYG_I64, TYG_PTR } },
+    { "stone_json_field", TYG_I64, 2, { TYG_I64, TYG_PTR } },
+    { "stone_json_marker", TYG_I64, 1, { TYG_I64 } },
+    { "stone_json_get_str", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "stone_json_rb_jstr", TYG_PTR, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
+    { "stone_json_rb_to_s", TYG_PTR, 1, { TYG_I64 } },
+    { "stone_json_get_int", TYG_I64, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
+    { "stone_json_get_bool", TYG_I8, 3, { TYG_I64, TYG_PTR, TYG_I8 } },
+    { "stone_json_get_obj", TYG_I64, 2, { TYG_I64, TYG_PTR } },
+    { "stone_json_get_arr", TYG_I64, 2, { TYG_I64, TYG_PTR } },
+    { "stone_json_has", TYG_I8, 2, { TYG_I64, TYG_PTR } },
+    { "stone_json_null", TYG_I64, 0, { 0 } },
+    { "stone_json_truthy", TYG_I8, 1, { TYG_I64 } },
+    { "stone_json_from_bool", TYG_I64, 1, { TYG_I8 } },
+    { "stone_json_from_int", TYG_I64, 1, { TYG_I64 } },
+    { "stone_json_from_float", TYG_I64, 1, { TYG_F64 } },
+    { "stone_json_from_string", TYG_I64, 1, { TYG_PTR } },
+    { "stone_json_array_new", TYG_I64, 0, { 0 } },
+    { "stone_json_array_push", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_json_object_new", TYG_I64, 0, { 0 } },
+    { "stone_json_object_new_capacity", TYG_I64, 1, { TYG_I64 } },
+    { "stone_json_object_set", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
+    { "stone_json_object_append", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_I64 } },
+    { "stone_json_escape", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_json_merge", TYG_I64, 2, { TYG_I64, TYG_I64 } },
+    { "stone_term_atom", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_term_string", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_term_binary", TYG_I64, 1, { TYG_PTR, 0, 0, 0 } },
+    { "stone_term_int", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_float", TYG_I64, 1, { TYG_F64, 0, 0, 0 } },
+    { "stone_term_pid", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_tuple_new", TYG_I64, 0, { 0, 0, 0, 0 } },
+    { "stone_term_list_new", TYG_I64, 0, { 0, 0, 0, 0 } },
+    { "stone_term_map_new", TYG_I64, 0, { 0, 0, 0, 0 } },
+    { "stone_term_tuple_add", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_term_list_add", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_term_map_put", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_I64, 0 } },
+    { "stone_term_is_atom", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_int", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_float", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_string", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_binary", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_pid", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_tuple", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_list", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_is_map", TYG_I8, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_as_atom", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_as_string", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_as_binary", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_as_int", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_as_float", TYG_F64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_as_pid", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_tuple_len", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_tuple_get", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_term_list_len", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_list_get", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_term_map_len", TYG_I64, 1, { TYG_I64, 0, 0, 0 } },
+    { "stone_term_map_key", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_term_map_value", TYG_I64, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_term_map_get", TYG_PTR, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_term_equal", TYG_I8, 2, { TYG_I64, TYG_I64, 0, 0 } },
+    { "stone_buf_new", TYG_I64, 0, { 0 } },
+    { "stone_buf_reserve", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_buf_append", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
+    { "stone_buf_append_int", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_buf_append_byte", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_buf_append_escaped", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
+    { "stone_buf_append_attr", TYG_VOID, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
+    { "stone_buf_append_opts_attrs", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_buf_append_expr", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_buf_append_raw_expr", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_buf_to_string", TYG_PTR, 1, { TYG_I64 } },
+    { "stone_buf_take_string", TYG_PTR, 1, { TYG_I64 } },
+    { "stone_html_escape", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_url_decode", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_url_encode", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_url_query_get", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_crypto_sha256_hex", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_crypto_hmac_sha256_hex", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_crypto_hmac_sha1_hex", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_crypto_pbkdf2_hmac_sha1", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_I64, TYG_I64 } },
+    { "stone_crypto_pbkdf2_hmac_sha256", TYG_PTR, 4, { TYG_PTR, TYG_PTR, TYG_I64, TYG_I64 } },
+    { "stone_base64_encode", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_base64_decode", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_env_get", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_env_set", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_env_int", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
+    { "stone_app_configure", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
+    { "stone_app_db", TYG_I64, 0, { 0 } },
+    { "stone_app_root", TYG_PTR, 0, { 0 } },
+    { "stone_web_set_application", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_web_application", TYG_PTR, 0, { 0 } },
+    { "stone_cache_get", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_cache_set", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_cache_clear", TYG_VOID, 0, { 0 } },
+    { "stone_cache_clear_prefix", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_handle_cache_get", TYG_I64, 1, { TYG_PTR } },
+    { "stone_handle_cache_set", TYG_VOID, 2, { TYG_PTR, TYG_I64 } },
+    { "stone_gzip_compress", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_crc32", TYG_I64, 1, { TYG_PTR } },
+    { "stone_content_hash", TYG_I64, 1, { TYG_PTR } },
+    { "stone_spec_begin_group", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_spec_end_group", TYG_VOID, 0, { 0 } },
+    { "stone_spec_add_example", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_spec_before_each", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_spec_after_each", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_spec_before_all", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_spec_after_all", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_spec_fail", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_spec_pending", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_bcrypt_verify", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_bcrypt_hash", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_session_create", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
+    { "stone_session_user", TYG_I64, 1, { TYG_PTR } },
+    { "stone_session_destroy", TYG_VOID, 1, { TYG_PTR } },
+    { "stone_fs_write", TYG_PTR, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_fs_read", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_fs_remove", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_fs_mkdirs", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_fs_run", TYG_I8, 1, { TYG_PTR } },
+    { "stone_fs_capture", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_fs_exists", TYG_I8, 1, { TYG_PTR } },
+    { "stone_fs_copy", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_fs_list", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_fs_size", TYG_I64, 1, { TYG_PTR } },
+    { "stone_image_generate", TYG_PTR, 6, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "stone_image_process", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "stone_sqlite_open", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_sqlite_close", TYG_VOID, 1, { TYG_I64 } },
+    { "stone_sqlite_exec", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "stone_sqlite_query", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "stone_sqlite_rows", TYG_I64, 1, { TYG_I64 } },
+    { "stone_sqlite_cols", TYG_I64, 1, { TYG_I64 } },
+    { "stone_sqlite_get", TYG_PTR, 3, { TYG_I64, TYG_I64, TYG_I64 } },
+    { "stone_sqlite_get_int", TYG_I64, 3, { TYG_I64, TYG_I64, TYG_I64 } },
+    { "stone_sqlite_is_null", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_I64 } },
+    { "stone_sqlite_free_result", TYG_VOID, 1, { TYG_I64 } },
+    { "stone_sqlite_quote", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_redis_connect", TYG_PTR, 2, { TYG_PTR, TYG_I64 } },
+    { "stone_redis_close", TYG_VOID, 1, { TYG_I64 } },
+    { "stone_redis_cmd", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "stone_redis_get", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "stone_redis_set", TYG_PTR, 3, { TYG_I64, TYG_PTR, TYG_PTR } },
+    { "stone_redis_del", TYG_PTR, 2, { TYG_I64, TYG_PTR } },
+    { "stone_http_server_with_handler", TYG_I64, 1, { TYG_PTR } },
+    { "stone_http_bind_tcp", TYG_PTR, 2, { TYG_I64, TYG_I64 } },
+    { "stone_http_run", TYG_VOID, 2, { TYG_I64, TYG_I64 } },
+    { "stone_http_close", TYG_VOID, 1, { TYG_I64 } },
+    { "stone_http_serve_static", TYG_I8, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "stone_http_stream_start", TYG_I8, 4, { TYG_PTR, TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "stone_http_websocket_start", TYG_I8, 2, { TYG_PTR, TYG_PTR } },
+    { "stone_http_stream_write", TYG_I8, 2, { TYG_I64, TYG_PTR } },
+    { "stone_http_stream_close", TYG_I8, 1, { TYG_I64 } },
+    { "stone_http_stream_closed", TYG_I8, 1, { TYG_I64 } },
+    { "stone_http_ws_send_text", TYG_I8, 2, { TYG_I64, TYG_PTR } },
+    { "stone_http_ws_send_binary", TYG_I8, 2, { TYG_I64, TYG_PTR } },
+    { "stone_http_ws_recv", TYG_PTR, 1, { TYG_I64 } },
+    { "stone_http_ws_close", TYG_I8, 3, { TYG_I64, TYG_I64, TYG_PTR } },
+    { "stone_http_enable_http2", TYG_VOID, 2, { TYG_I64, TYG_I8 } },
+    { "stone_http_enable_page_cache", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
+    { "stone_http_fast_cache_key", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_now_ms", TYG_I64, 0, { 0 } },
+    { "stone_time_year_str", TYG_PTR, 0, { 0 } },
+    { "stone_sleep_ms", TYG_VOID, 1, { TYG_I64 } },
+    { "stone_crypto_sha1_hex", TYG_PTR, 1, { TYG_PTR } },
+    { "stone_crypto_random_hex", TYG_PTR, 1, { TYG_I64 } },
+    { "stone_crypto_aes_encrypt", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
+    { "stone_crypto_aes_decrypt", TYG_PTR, 3, { TYG_PTR, TYG_PTR, TYG_PTR } },
 };
 
 typedef struct StdFunctionDef {
@@ -1534,264 +1535,265 @@ typedef struct StdFunctionDef {
 } StdFunctionDef;
 
 static const StdFunctionDef STD_FUNCTIONS[] = {
-    { "Std::Json.parse", "tash_json_parse", "Result(Int,String)", 1, { "String" } },
-    { "Std::Json.stringify", "tash_json_stringify", "String", 1, { "Int" } },
-    { "Std::Json.kind", "tash_json_kind", "Int", 1, { "Int" } },
-    { "Std::Json.is_null", "tash_json_is_null", "Bool", 1, { "Int" } },
-    { "Std::Json.is_bool", "tash_json_is_bool", "Bool", 1, { "Int" } },
-    { "Std::Json.is_int", "tash_json_is_int", "Bool", 1, { "Int" } },
-    { "Std::Json.is_float", "tash_json_is_float", "Bool", 1, { "Int" } },
-    { "Std::Json.is_string", "tash_json_is_string", "Bool", 1, { "Int" } },
-    { "Std::Json.is_array", "tash_json_is_array", "Bool", 1, { "Int" } },
-    { "Std::Json.is_object", "tash_json_is_object", "Bool", 1, { "Int" } },
-    { "Std::Json.as_bool", "tash_json_as_bool", "Bool", 1, { "Int" } },
-    { "Std::Json.as_int", "tash_json_as_int", "Int", 1, { "Int" } },
-    { "Std::Json.as_float", "tash_json_as_float", "Float", 1, { "Int" } },
-    { "Std::Json.as_string", "tash_json_as_string", "String", 1, { "Int" } },
-    { "Std::Json.array_len", "tash_json_array_len", "Int", 1, { "Int" } },
-    { "Std::Json.array_get", "tash_json_array_get", "Int", 2, { "Int", "Int" } },
-    { "Std::Json.object_len", "tash_json_object_len", "Int", 1, { "Int" } },
-    { "Std::Json.object_key", "tash_json_object_key", "String", 2, { "Int", "Int" } },
-    { "Std::Json.object_value", "tash_json_object_value", "Int", 2, { "Int", "Int" } },
-    { "Std::Json.get", "tash_json_get", "Option(Int)", 2, { "Int", "String" } },
-    { "Std::Json.lookup", "tash_json_lookup", "Int", 2, { "Int", "String" } },
-    { "Std::Json.lookup", "tash_json_lookup", "Int", 2, { "Int", "String" } },
-    { "Std::Json.field", "tash_json_field", "Int", 2, { "Int", "String" } },
-    { "Std::Array.empty_int", "tash_array_empty_int", "Array(Int)", 0, { 0 } },
-    { "Std::Json.marker", "tash_json_marker", "Int", 1, { "Int" } },
-    { "Std::Json.get_str", "tash_json_get_str", "String", 2, { "Int", "String" } },
-    { "Std::Json.rb_jstr", "tash_json_rb_jstr", "String", 3, { "Int", "String", "String" } },
-    { "Std::Json.rb_to_s", "tash_json_rb_to_s", "String", 1, { "Int" } },
-    { "Std::Json.get_int", "tash_json_get_int", "Int", 3, { "Int", "String", "Int" } },
-    { "Std::Json.get_bool", "tash_json_get_bool", "Bool", 3, { "Int", "String", "Bool" } },
-    { "Std::Json.get_obj", "tash_json_get_obj", "Int", 2, { "Int", "String" } },
-    { "Std::Json.get_arr", "tash_json_get_arr", "Int", 2, { "Int", "String" } },
-    { "Std::Json.has", "tash_json_has", "Bool", 2, { "Int", "String" } },
-    { "Std::Json.null", "tash_json_null", "Int", 0, { 0 } },
-    { "Std::Json.truthy", "tash_json_truthy", "Bool", 1, { "Int" } },
-    { "Std::Json.from_bool", "tash_json_from_bool", "Int", 1, { "Bool" } },
-    { "Std::Json.from_int", "tash_json_from_int", "Int", 1, { "Int" } },
-    { "Std::Json.from_float", "tash_json_from_float", "Int", 1, { "Float" } },
-    { "Std::Json.from_string", "tash_json_from_string", "Int", 1, { "String" } },
-    { "Std::Json.array_new", "tash_json_array_new", "Int", 0, { 0 } },
-    { "Std::Json.array_push", "tash_json_array_push", "Void", 2, { "Int", "Int" } },
-    { "Std::Json.object_new", "tash_json_object_new", "Int", 0, { 0 } },
-    { "Std::Json.object_new_capacity", "tash_json_object_new_capacity", "Int", 1, { "Int" } },
-    { "Std::Json.object_set", "tash_json_object_set", "Void", 3, { "Int", "String", "Int" } },
-    { "Std::Json.object_append", "tash_json_object_append", "Void", 3, { "Int", "String", "Int" } },
-    { "Std::Json.escape", "tash_json_escape", "String", 1, { "String" } },
-    { "Std::Json.merge", "tash_json_merge", "Int", 2, { "Int", "Int" } },
-    { "Std::Sqlite.open", "tash_sqlite_open", "Result(Int,String)", 1, { "String" } },
-    { "Std::Sqlite.close", "tash_sqlite_close", "Void", 1, { "Int" } },
-    { "Std::Sqlite.exec", "tash_sqlite_exec", "Result(Int,String)", 2, { "Int", "String" } },
-    { "Std::Sqlite.query", "tash_sqlite_query", "Result(Int,String)", 2, { "Int", "String" } },
-    { "Std::Sqlite.rows", "tash_sqlite_rows", "Int", 1, { "Int" } },
-    { "Std::Sqlite.cols", "tash_sqlite_cols", "Int", 1, { "Int" } },
-    { "Std::Sqlite.get", "tash_sqlite_get", "String", 3, { "Int", "Int", "Int" } },
-    { "Std::Sqlite.get_int", "tash_sqlite_get_int", "Int", 3, { "Int", "Int", "Int" } },
-    { "Std::Sqlite.is_null", "tash_sqlite_is_null", "Bool", 3, { "Int", "Int", "Int" } },
-    { "Std::Sqlite.free_result", "tash_sqlite_free_result", "Void", 1, { "Int" } },
-    { "Std::Sqlite.quote", "tash_sqlite_quote", "String", 1, { "String" } },
-    { "Std::Redis.connect", "tash_redis_connect", "Result(Int,String)", 2, { "String", "Int" } },
-    { "Std::Redis.close", "tash_redis_close", "Void", 1, { "Int" } },
-    { "Std::Redis.cmd", "tash_redis_cmd", "Result(String,String)", 2, { "Int", "String" } },
-    { "Std::Redis.get", "tash_redis_get", "Result(String,String)", 2, { "Int", "String" } },
-    { "Std::Redis.set", "tash_redis_set", "Result(String,String)", 3, { "Int", "String", "String" } },
-    { "Std::Redis.del", "tash_redis_del", "Result(Int,String)", 2, { "Int", "String" } },
-    { "Std::Http.bind_tcp", "tash_http_bind_tcp", "String", 2, { "Int", "Int" } },
-    { "Std::Http.run", "tash_http_run", "Void", 2, { "Int", "Int" } },
-    { "Std::Http.close", "tash_http_close", "Void", 1, { "Int" } },
-    { "Std::Http.serve_static", "tash_http_serve_static", "Bool", 3, { "Std::Http::Context", "String", "String" } },
-    { "Std::Http.stream_start", "tash_http_stream_start", "Bool", 4, { "Std::Http::Context", "Proc(Int, Void)", "String", "String" } },
-    { "Std::Http.websocket_start", "tash_http_websocket_start", "Bool", 2, { "Std::Http::Context", "Proc(Int, Void)" } },
-    { "Std::Http.stream_write", "tash_http_stream_write", "Bool", 2, { "Int", "String" } },
-    { "Std::Http.stream_close", "tash_http_stream_close", "Bool", 1, { "Int" } },
-    { "Std::Http.stream_closed", "tash_http_stream_closed", "Bool", 1, { "Int" } },
-    { "Std::Http.ws_send_text", "tash_http_ws_send_text", "Bool", 2, { "Int", "String" } },
-    { "Std::Http.ws_send_binary", "tash_http_ws_send_binary", "Bool", 2, { "Int", "String" } },
-    { "Std::Http.ws_recv", "tash_http_ws_recv", "String", 1, { "Int" } },
-    { "Std::Http.ws_close", "tash_http_ws_close", "Bool", 3, { "Int", "Int", "String" } },
-    { "Std::Http.enable_http2", "tash_http_enable_http2", "Void", 2, { "Int", "Bool" } },
-    { "Std::Http.enable_page_cache", "tash_http_enable_page_cache", "Void", 2, { "Int", "String" } },
-    { "Std::Http.fast_cache_key", "tash_http_fast_cache_key", "String", 1, { "Std::Http::Context" } },
-    { "Std::Term.atom_new_raw", "tash_term_atom", "Int", 1, { "String" } },
-    { "Std::Term.string_new_raw", "tash_term_string", "Int", 1, { "String" } },
-    { "Std::Term.binary_new_raw", "tash_term_binary", "Int", 1, { "String" } },
-    { "Std::Term.int_new_raw", "tash_term_int", "Int", 1, { "Int" } },
-    { "Std::Term.float_new_raw", "tash_term_float", "Int", 1, { "Float" } },
-    { "Std::Term.pid_new_raw", "tash_term_pid", "Int", 1, { "Int" } },
-    { "Std::Term.tuple_new_raw", "tash_term_tuple_new", "Int", 0, { 0 } },
-    { "Std::Term.list_new_raw", "tash_term_list_new", "Int", 0, { 0 } },
-    { "Std::Term.map_new_raw", "tash_term_map_new", "Int", 0, { 0 } },
-    { "Std::Term.tuple_add_raw", "tash_term_tuple_add", "Bool", 2, { "Int", "Int" } },
-    { "Std::Term.list_add_raw", "tash_term_list_add", "Bool", 2, { "Int", "Int" } },
-    { "Std::Term.map_put_raw", "tash_term_map_put", "Bool", 3, { "Int", "Int", "Int" } },
-    { "Std::Term.is_atom_raw", "tash_term_is_atom", "Bool", 1, { "Int" } },
-    { "Std::Term.is_int_raw", "tash_term_is_int", "Bool", 1, { "Int" } },
-    { "Std::Term.is_float_raw", "tash_term_is_float", "Bool", 1, { "Int" } },
-    { "Std::Term.is_string_raw", "tash_term_is_string", "Bool", 1, { "Int" } },
-    { "Std::Term.is_binary_raw", "tash_term_is_binary", "Bool", 1, { "Int" } },
-    { "Std::Term.is_pid_raw", "tash_term_is_pid", "Bool", 1, { "Int" } },
-    { "Std::Term.is_tuple_raw", "tash_term_is_tuple", "Bool", 1, { "Int" } },
-    { "Std::Term.is_list_raw", "tash_term_is_list", "Bool", 1, { "Int" } },
-    { "Std::Term.is_map_raw", "tash_term_is_map", "Bool", 1, { "Int" } },
-    { "Std::Term.atom_value_raw", "tash_term_as_atom", "String", 1, { "Int" } },
-    { "Std::Term.string_value_raw", "tash_term_as_string", "String", 1, { "Int" } },
-    { "Std::Term.binary_value_raw", "tash_term_as_binary", "String", 1, { "Int" } },
-    { "Std::Term.int_value_raw", "tash_term_as_int", "Int", 1, { "Int" } },
-    { "Std::Term.float_value_raw", "tash_term_as_float", "Float", 1, { "Int" } },
-    { "Std::Term.pid_value_raw", "tash_term_as_pid", "Int", 1, { "Int" } },
-    { "Std::Term.tuple_len_raw", "tash_term_tuple_len", "Int", 1, { "Int" } },
-    { "Std::Term.tuple_get_raw", "tash_term_tuple_get", "Int", 2, { "Int", "Int" } },
-    { "Std::Term.list_len_raw", "tash_term_list_len", "Int", 1, { "Int" } },
-    { "Std::Term.list_get_raw", "tash_term_list_get", "Int", 2, { "Int", "Int" } },
-    { "Std::Term.map_len_raw", "tash_term_map_len", "Int", 1, { "Int" } },
-    { "Std::Term.map_key_raw", "tash_term_map_key", "Int", 2, { "Int", "Int" } },
-    { "Std::Term.map_value_raw", "tash_term_map_value", "Int", 2, { "Int", "Int" } },
-    { "Std::Term.map_get_raw", "tash_term_map_get", "Option(Int)", 2, { "Int", "Int" } },
-    { "Std::Term.equal_raw", "tash_term_equal", "Bool", 2, { "Int", "Int" } },
-    { "Std::Process.spawn_raw", "tash_process_spawn_raw", "Int", 1, { "Proc(Void)" } },
-    { "Std::Process.spawn_dirty_raw", "tash_process_spawn_dirty_raw", "Int", 1, { "Proc(Void)" } },
-    { "Std::Process.spawn_dirty_named_raw", "tash_process_spawn_dirty_named_raw", "Int", 2, { "String", "Proc(Void)" } },
-    { "Std::Process.spawn_named_raw", "tash_process_spawn_named_raw", "Int", 2, { "String", "Proc(Void)" } },
-    { "Std::Process.spawn_link_raw", "tash_process_spawn_link_raw", "Int", 1, { "Proc(Void)" } },
-    { "Std::Process.link_raw", "tash_process_link_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.unlink_raw", "tash_process_unlink_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.trap_exit_raw", "tash_process_trap_exit_raw", "Bool", 1, { "Bool" } },
-    { "Std::Process.exit_raw", "tash_process_exit_raw", "Bool", 2, { "Int", "String" } },
-    { "Std::Process.exit_self_raw", "tash_process_exit_self_raw", "Void", 1, { "String" } },
-    { "Std::Process.current_raw", "tash_process_self", "Int", 0, { 0 } },
-    { "Std::Process.send_raw", "tash_process_send_raw", "Bool", 2, { "Int", "String" } },
-    { "Std::Process.send_named_raw", "tash_process_send_named_raw", "Bool", 2, { "String", "String" } },
-    { "Std::Process.send_term_raw", "tash_process_send_term_raw", "Bool", 2, { "Int", "Int" } },
-    { "Std::Process.send_named_term_raw", "tash_process_send_named_term_raw", "Bool", 2, { "String", "Int" } },
-    { "Std::Process.receive_term_raw", "tash_process_receive_term_raw", "Int", 0, { 0 } },
-    { "Std::Process.try_receive_term_raw", "tash_process_try_receive_term_raw", "Option(Int)", 0, { 0 } },
-    { "Std::Process.receive_term_timeout_raw", "tash_process_receive_term_timeout_raw", "Option(Int)", 1, { "Int" } },
-    { "Std::Process.receive_term_if_raw", "tash_process_receive_term_if_raw", "Int", 1, { "Proc(Int,Bool)" } },
-    { "Std::Process.receive_term_if_timeout_raw", "tash_process_receive_term_if_timeout_raw", "Option(Int)", 2, { "Proc(Int,Bool)", "Int" } },
-    { "Std::Process.receive_raw", "tash_process_receive_raw", "String", 0, { 0 } },
-    { "Std::Process.try_receive_raw", "tash_process_try_receive_raw", "Option(String)", 0, { 0 } },
-    { "Std::Process.receive_timeout_raw", "tash_process_receive_timeout_raw", "Option(String)", 1, { "Int" } },
-    { "Std::Process.receive_if_raw", "tash_process_receive_if_raw", "String", 1, { "Proc(String,Bool)" } },
-    { "Std::Process.receive_if_timeout_raw", "tash_process_receive_if_timeout_raw", "Option(String)", 2, { "Proc(String,Bool)", "Int" } },
-    { "Std::Process.whereis_raw", "tash_process_whereis_raw", "Option(Int)", 1, { "String" } },
-    { "Std::Process.sleep_raw", "tash_process_sleep_raw", "Void", 1, { "Int" } },
-    { "Std::Process.yield_raw", "tash_process_yield_raw", "Void", 0, { 0 } },
-    { "Std::Process.alive_raw", "tash_process_alive_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.failed_raw", "tash_process_failed_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.monitor_raw", "tash_process_monitor_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.demonitor_raw", "tash_process_demonitor_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.monitor_ref_raw", "tash_process_monitor_ref_raw", "Int", 1, { "Int" } },
-    { "Std::Process.demonitor_ref_raw", "tash_process_demonitor_ref_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.info_raw", "tash_process_info_raw", "Int", 1, { "Int" } },
-    { "Std::Supervisor.register_factory_raw", "tash_process_register_factory_raw", "Bool", 2, { "String", "Proc(Void)" } },
-    { "Std::Supervisor.unregister_factory_raw", "tash_process_unregister_factory_raw", "Bool", 1, { "String" } },
-    { "Std::Supervisor.spawn_registered_raw", "tash_process_spawn_factory_raw", "Int", 1, { "String" } },
-    { "Std::Process.put_raw", "tash_process_put_raw", "Option(String)", 2, { "String", "String" } },
-    { "Std::Process.get_raw", "tash_process_get_raw", "Option(String)", 1, { "String" } },
-    { "Std::Process.erase_raw", "tash_process_erase_raw", "Option(String)", 1, { "String" } },
-    { "Std::Process.erase_all_raw", "tash_process_erase_all_raw", "Void", 0, { 0 } },
-    { "Std::Process.send_after_raw", "tash_process_send_after_raw", "Int", 3, { "Int", "Int", "String" } },
-    { "Std::Process.cancel_timer_raw", "tash_process_cancel_timer_raw", "Bool", 1, { "Int" } },
-    { "Std::Process.count_raw", "tash_process_count_raw", "Int", 0, { 0 } },
-    { "Std::Ets::Table.create_raw", "tash_ets_create", "Int", 2, { "String", "String" } },
-    { "Std::Ets::Table.find_raw", "tash_ets_find", "Int", 1, { "String" } },
-    { "Std::Ets::Table.delete_raw", "tash_ets_delete", "Bool", 1, { "Int" } },
-    { "Std::Ets::Table.name_raw", "tash_ets_name", "String", 1, { "Int" } },
-    { "Std::Ets::Table.kind_raw", "tash_ets_kind", "String", 1, { "Int" } },
-    { "Std::Ets::Table.insert_raw", "tash_ets_insert", "Bool", 2, { "Int", "Int" } },
-    { "Std::Ets::Table.lookup_count_raw", "tash_ets_lookup_count", "Int", 2, { "Int", "Int" } },
-    { "Std::Ets::Table.lookup_at_raw", "tash_ets_lookup_at", "Int", 3, { "Int", "Int", "Int" } },
-    { "Std::Ets::Table.get_raw", "tash_ets_get", "Int", 2, { "Int", "Int" } },
-    { "Std::Ets::Table.member_raw", "tash_ets_member", "Bool", 2, { "Int", "Int" } },
-    { "Std::Ets::Table.count_raw", "tash_ets_count", "Int", 1, { "Int" } },
-    { "Std::Ets::Table.delete_key_raw", "tash_ets_delete_key", "Int", 2, { "Int", "Int" } },
-    { "Std::Ets::Table.delete_term_raw", "tash_ets_delete_term", "Bool", 2, { "Int", "Int" } },
-    { "Std::Ets::Table.delete_all_raw", "tash_ets_delete_all", "Int", 1, { "Int" } },
-    { "Std::Ets::Table.all_count_raw", "tash_ets_all_count", "Int", 1, { "Int" } },
-    { "Std::Ets::Table.all_at_raw", "tash_ets_all_at", "Int", 2, { "Int", "Int" } },
-    { "Std::Node.start_raw", "tash_node_start", "Result(Int,String)", 3, { "String", "String", "Int" } },
-    { "Std::Node.connect_raw", "tash_node_connect", "Result(Int,String)", 3, { "String", "String", "Int" } },
-    { "Std::Node.send_raw", "tash_node_send", "Bool", 3, { "String", "String", "String" } },
-    { "Std::Node.send_term_raw", "tash_node_send_term", "Bool", 3, { "String", "String", "Int" } },
-    { "Std::Node.disconnect_raw", "tash_node_disconnect", "Bool", 1, { "String" } },
-    { "Std::Node.stop_raw", "tash_node_stop", "Bool", 0, { 0 } },
-    { "Std::Node.local_name_raw", "tash_node_local_name", "String", 0, { 0 } },
-    { "Std::Time.now_ms", "tash_now_ms", "Int", 0, { 0 } },
-    { "Std::Time.year", "tash_time_year_str", "String", 0, { 0 } },
-    { "Std::Time.sleep_ms", "tash_sleep_ms", "Void", 1, { "Int" } },
-    { "Std::Crypto.sha1_hex", "tash_crypto_sha1_hex", "String", 1, { "String" } },
-    { "Std::Crypto.random_hex", "tash_crypto_random_hex", "String", 1, { "Int" } },
-    { "Std::Crypto.aes_encrypt", "tash_crypto_aes_encrypt", "String", 3, { "String", "String", "String" } },
-    { "Std::Crypto.aes_decrypt", "tash_crypto_aes_decrypt", "String", 3, { "String", "String", "String" } },
-    { "Std::Compression.gzip", "tash_gzip_compress", "String", 1, { "String" } },
-    { "Std::Compression.crc32", "tash_crc32", "Int", 1, { "String" } },
-    { "Std::Compression.content_hash", "tash_content_hash", "Int", 1, { "String" } },
-    { "Std::SpecRunner.begin_group", "tash_spec_begin_group", "Void", 1, { "String" } },
-    { "Std::SpecRunner.end_group", "tash_spec_end_group", "Void", 0, { 0 } },
-    { "Std::SpecRunner.add_example", "tash_spec_add_example", "Void", 2, { "String", "Proc(Void)" } },
-    { "Std::SpecRunner.before_each", "tash_spec_before_each", "Void", 1, { "Proc(Void)" } },
-    { "Std::SpecRunner.after_each", "tash_spec_after_each", "Void", 1, { "Proc(Void)" } },
-    { "Std::SpecRunner.before_all", "tash_spec_before_all", "Void", 1, { "Proc(Void)" } },
-    { "Std::SpecRunner.after_all", "tash_spec_after_all", "Void", 1, { "Proc(Void)" } },
-    { "Std::SpecRunner.fail", "tash_spec_fail", "Void", 1, { "String" } },
-    { "Std::SpecRunner.pending", "tash_spec_pending", "Void", 1, { "String" } },
-    { "Std::Buf.new", "tash_buf_new", "Int", 0, { 0 } },
-    { "Std::Buf.reserve", "tash_buf_reserve", "Void", 2, { "Int", "Int" } },
-    { "Std::Buf.append", "tash_buf_append", "Void", 2, { "Int", "String" } },
-    { "Std::Buf.append_int", "tash_buf_append_int", "Void", 2, { "Int", "Int" } },
-    { "Std::Buf.append_byte", "tash_buf_append_byte", "Void", 2, { "Int", "Int" } },
-    { "Std::Buf.append_escaped", "tash_buf_append_escaped", "Void", 2, { "Int", "String" } },
-    { "Std::Buf.append_attr", "tash_buf_append_attr", "Void", 3, { "Int", "String", "String" } },
-    { "Std::Buf.append_opts_attrs", "tash_buf_append_opts_attrs", "Void", 2, { "Int", "Int" } },
-    { "Std::Buf.append_expr", "tash_buf_append_expr", "Void", 2, { "Int", "Int" } },
-    { "Std::Buf.append_raw_expr", "tash_buf_append_raw_expr", "Void", 2, { "Int", "Int" } },
-    { "Std::Buf.to_string", "tash_buf_to_string", "String", 1, { "Int" } },
-    { "Std::Buf.take", "tash_buf_take_string", "String", 1, { "Int" } },
-    { "Std::Html.escape", "tash_html_escape", "String", 1, { "String" } },
-    { "Std::Url.decode", "tash_url_decode", "String", 1, { "String" } },
-    { "Std::Url.encode", "tash_url_encode", "String", 1, { "String" } },
-    { "Std::Url.query_get", "tash_url_query_get", "String", 2, { "String", "String" } },
-    { "Std::Crypto.sha256_hex", "tash_crypto_sha256_hex", "String", 1, { "String" } },
-    { "Std::Crypto.hmac_sha256_hex", "tash_crypto_hmac_sha256_hex", "String", 2, { "String", "String" } },
-    { "Std::Crypto.hmac_sha1_hex", "tash_crypto_hmac_sha1_hex", "String", 2, { "String", "String" } },
-    { "Std::Crypto.pbkdf2_hmac_sha1", "tash_crypto_pbkdf2_hmac_sha1", "String", 4, { "String", "String", "Int", "Int" } },
-    { "Std::Crypto.pbkdf2_hmac_sha256", "tash_crypto_pbkdf2_hmac_sha256", "String", 4, { "String", "String", "Int", "Int" } },
-    { "Std::Crypto.base64_encode", "tash_base64_encode", "String", 1, { "String" } },
-    { "Std::Crypto.base64_decode", "tash_base64_decode", "String", 1, { "String" } },
-    { "Std::Env.get", "tash_env_get", "String", 1, { "String" } },
-    { "Std::Env.set", "tash_env_set", "Void", 2, { "String", "String" } },
-    { "Std::Env.get_int", "tash_env_int", "Int", 2, { "String", "Int" } },
-    { "Std::App.configure", "tash_app_configure", "Void", 2, { "Int", "String" } },
-    { "Std::App.db", "tash_app_db", "Int", 0, { 0 } },
-    { "Std::App.root", "tash_app_root", "String", 0, { 0 } },
-    { "Std::App.set_application", "tash_web_set_application", "Void", 1, { "Std::App::Application" } },
-    { "Std::App.application", "tash_web_application", "Std::App::Application", 0, { 0 } },
-    { "Std::Web.set_application", "tash_web_set_application", "Void", 1, { "Std::Web::Application" } },
-    { "Std::Web.application", "tash_web_application", "Std::Web::Application", 0, { 0 } },
-    { "Std::Cache.get", "tash_cache_get", "String", 1, { "String" } },
-    { "Std::Cache.set", "tash_cache_set", "Void", 2, { "String", "String" } },
-    { "Std::Cache.clear", "tash_cache_clear", "Void", 0, { 0 } },
-    { "Std::Cache.clear_prefix", "tash_cache_clear_prefix", "Void", 1, { "String" } },
-    { "Std::Cache.get_handle", "tash_handle_cache_get", "Int", 1, { "String" } },
-    { "Std::Cache.set_handle", "tash_handle_cache_set", "Void", 2, { "String", "Int" } },
-    { "Std::Auth.bcrypt_verify", "tash_bcrypt_verify", "Bool", 2, { "String", "String" } },
-    { "Std::Auth.bcrypt_hash", "tash_bcrypt_hash", "String", 1, { "String" } },
-    { "Std::Session.create", "tash_session_create", "String", 2, { "Int", "Int" } },
-    { "Std::Session.user_id", "tash_session_user", "Int", 1, { "String" } },
-    { "Std::Session.destroy", "tash_session_destroy", "Void", 1, { "String" } },
-    { "Std::Fs.write", "tash_fs_write", "Result(Int,String)", 2, { "String", "String" } },
-    { "Std::Fs.read", "tash_fs_read", "String", 1, { "String" } },
-    { "Std::Fs.remove", "tash_fs_remove", "Result(Int,String)", 1, { "String" } },
-    { "Std::Fs.mkdirs", "tash_fs_mkdirs", "Result(Int,String)", 1, { "String" } },
-    { "Std::Fs.run", "tash_fs_run", "Bool", 1, { "String" } },
-    { "Std::Fs.capture", "tash_fs_capture", "String", 1, { "String" } },
-    { "Std::Fs.exists", "tash_fs_exists", "Bool", 1, { "String" } },
-    { "Std::Fs.copy", "tash_fs_copy", "Bool", 2, { "String", "String" } },
-    { "Std::Fs.list", "tash_fs_list", "String", 1, { "String" } },
-    { "Std::Fs.size", "tash_fs_size", "Int", 1, { "String" } },
-    { "Std::Image.generate", "tash_image_generate", "String", 6, { "String", "String", "String", "String", "String", "String" } },
+    { "Std::Json.parse", "stone_json_parse", "Result(Int,String)", 1, { "String" } },
+    { "Std::Json.stringify", "stone_json_stringify", "String", 1, { "Int" } },
+    { "Std::Json.kind", "stone_json_kind", "Int", 1, { "Int" } },
+    { "Std::Json.is_null", "stone_json_is_null", "Bool", 1, { "Int" } },
+    { "Std::Json.is_bool", "stone_json_is_bool", "Bool", 1, { "Int" } },
+    { "Std::Json.is_int", "stone_json_is_int", "Bool", 1, { "Int" } },
+    { "Std::Json.is_float", "stone_json_is_float", "Bool", 1, { "Int" } },
+    { "Std::Json.is_string", "stone_json_is_string", "Bool", 1, { "Int" } },
+    { "Std::Json.is_array", "stone_json_is_array", "Bool", 1, { "Int" } },
+    { "Std::Json.is_object", "stone_json_is_object", "Bool", 1, { "Int" } },
+    { "Std::Json.as_bool", "stone_json_as_bool", "Bool", 1, { "Int" } },
+    { "Std::Json.as_int", "stone_json_as_int", "Int", 1, { "Int" } },
+    { "Std::Json.as_float", "stone_json_as_float", "Float", 1, { "Int" } },
+    { "Std::Json.as_string", "stone_json_as_string", "String", 1, { "Int" } },
+    { "Std::Json.array_len", "stone_json_array_len", "Int", 1, { "Int" } },
+    { "Std::Json.array_get", "stone_json_array_get", "Int", 2, { "Int", "Int" } },
+    { "Std::Json.object_len", "stone_json_object_len", "Int", 1, { "Int" } },
+    { "Std::Json.object_key", "stone_json_object_key", "String", 2, { "Int", "Int" } },
+    { "Std::Json.object_value", "stone_json_object_value", "Int", 2, { "Int", "Int" } },
+    { "Std::Json.get", "stone_json_get", "Option(Int)", 2, { "Int", "String" } },
+    { "Std::Json.lookup", "stone_json_lookup", "Int", 2, { "Int", "String" } },
+    { "Std::Json.lookup", "stone_json_lookup", "Int", 2, { "Int", "String" } },
+    { "Std::Json.field", "stone_json_field", "Int", 2, { "Int", "String" } },
+    { "Std::Array.empty_int", "stone_array_empty_int", "Array(Int)", 0, { 0 } },
+    { "Std::Json.marker", "stone_json_marker", "Int", 1, { "Int" } },
+    { "Std::Json.get_str", "stone_json_get_str", "String", 2, { "Int", "String" } },
+    { "Std::Json.rb_jstr", "stone_json_rb_jstr", "String", 3, { "Int", "String", "String" } },
+    { "Std::Json.rb_to_s", "stone_json_rb_to_s", "String", 1, { "Int" } },
+    { "Std::Json.get_int", "stone_json_get_int", "Int", 3, { "Int", "String", "Int" } },
+    { "Std::Json.get_bool", "stone_json_get_bool", "Bool", 3, { "Int", "String", "Bool" } },
+    { "Std::Json.get_obj", "stone_json_get_obj", "Int", 2, { "Int", "String" } },
+    { "Std::Json.get_arr", "stone_json_get_arr", "Int", 2, { "Int", "String" } },
+    { "Std::Json.has", "stone_json_has", "Bool", 2, { "Int", "String" } },
+    { "Std::Json.null", "stone_json_null", "Int", 0, { 0 } },
+    { "Std::Json.truthy", "stone_json_truthy", "Bool", 1, { "Int" } },
+    { "Std::Json.from_bool", "stone_json_from_bool", "Int", 1, { "Bool" } },
+    { "Std::Json.from_int", "stone_json_from_int", "Int", 1, { "Int" } },
+    { "Std::Json.from_float", "stone_json_from_float", "Int", 1, { "Float" } },
+    { "Std::Json.from_string", "stone_json_from_string", "Int", 1, { "String" } },
+    { "Std::Json.array_new", "stone_json_array_new", "Int", 0, { 0 } },
+    { "Std::Json.array_push", "stone_json_array_push", "Void", 2, { "Int", "Int" } },
+    { "Std::Json.object_new", "stone_json_object_new", "Int", 0, { 0 } },
+    { "Std::Json.object_new_capacity", "stone_json_object_new_capacity", "Int", 1, { "Int" } },
+    { "Std::Json.object_set", "stone_json_object_set", "Void", 3, { "Int", "String", "Int" } },
+    { "Std::Json.object_append", "stone_json_object_append", "Void", 3, { "Int", "String", "Int" } },
+    { "Std::Json.escape", "stone_json_escape", "String", 1, { "String" } },
+    { "Std::Json.merge", "stone_json_merge", "Int", 2, { "Int", "Int" } },
+    { "Std::Sqlite.open", "stone_sqlite_open", "Result(Int,String)", 1, { "String" } },
+    { "Std::Sqlite.close", "stone_sqlite_close", "Void", 1, { "Int" } },
+    { "Std::Sqlite.exec", "stone_sqlite_exec", "Result(Int,String)", 2, { "Int", "String" } },
+    { "Std::Sqlite.query", "stone_sqlite_query", "Result(Int,String)", 2, { "Int", "String" } },
+    { "Std::Sqlite.rows", "stone_sqlite_rows", "Int", 1, { "Int" } },
+    { "Std::Sqlite.cols", "stone_sqlite_cols", "Int", 1, { "Int" } },
+    { "Std::Sqlite.get", "stone_sqlite_get", "String", 3, { "Int", "Int", "Int" } },
+    { "Std::Sqlite.get_int", "stone_sqlite_get_int", "Int", 3, { "Int", "Int", "Int" } },
+    { "Std::Sqlite.is_null", "stone_sqlite_is_null", "Bool", 3, { "Int", "Int", "Int" } },
+    { "Std::Sqlite.free_result", "stone_sqlite_free_result", "Void", 1, { "Int" } },
+    { "Std::Sqlite.quote", "stone_sqlite_quote", "String", 1, { "String" } },
+    { "Std::Redis.connect", "stone_redis_connect", "Result(Int,String)", 2, { "String", "Int" } },
+    { "Std::Redis.close", "stone_redis_close", "Void", 1, { "Int" } },
+    { "Std::Redis.cmd", "stone_redis_cmd", "Result(String,String)", 2, { "Int", "String" } },
+    { "Std::Redis.get", "stone_redis_get", "Result(String,String)", 2, { "Int", "String" } },
+    { "Std::Redis.set", "stone_redis_set", "Result(String,String)", 3, { "Int", "String", "String" } },
+    { "Std::Redis.del", "stone_redis_del", "Result(Int,String)", 2, { "Int", "String" } },
+    { "Std::Http.bind_tcp", "stone_http_bind_tcp", "String", 2, { "Int", "Int" } },
+    { "Std::Http.run", "stone_http_run", "Void", 2, { "Int", "Int" } },
+    { "Std::Http.close", "stone_http_close", "Void", 1, { "Int" } },
+    { "Std::Http.serve_static", "stone_http_serve_static", "Bool", 3, { "Std::Http::Context", "String", "String" } },
+    { "Std::Http.stream_start", "stone_http_stream_start", "Bool", 4, { "Std::Http::Context", "Proc(Int, Void)", "String", "String" } },
+    { "Std::Http.websocket_start", "stone_http_websocket_start", "Bool", 2, { "Std::Http::Context", "Proc(Int, Void)" } },
+    { "Std::Http.stream_write", "stone_http_stream_write", "Bool", 2, { "Int", "String" } },
+    { "Std::Http.stream_close", "stone_http_stream_close", "Bool", 1, { "Int" } },
+    { "Std::Http.stream_closed", "stone_http_stream_closed", "Bool", 1, { "Int" } },
+    { "Std::Http.ws_send_text", "stone_http_ws_send_text", "Bool", 2, { "Int", "String" } },
+    { "Std::Http.ws_send_binary", "stone_http_ws_send_binary", "Bool", 2, { "Int", "String" } },
+    { "Std::Http.ws_recv", "stone_http_ws_recv", "String", 1, { "Int" } },
+    { "Std::Http.ws_close", "stone_http_ws_close", "Bool", 3, { "Int", "Int", "String" } },
+    { "Std::Http.enable_http2", "stone_http_enable_http2", "Void", 2, { "Int", "Bool" } },
+    { "Std::Http.enable_page_cache", "stone_http_enable_page_cache", "Void", 2, { "Int", "String" } },
+    { "Std::Http.fast_cache_key", "stone_http_fast_cache_key", "String", 1, { "Std::Http::Context" } },
+    { "Std::Term.atom_new_raw", "stone_term_atom", "Int", 1, { "String" } },
+    { "Std::Term.string_new_raw", "stone_term_string", "Int", 1, { "String" } },
+    { "Std::Term.binary_new_raw", "stone_term_binary", "Int", 1, { "String" } },
+    { "Std::Term.int_new_raw", "stone_term_int", "Int", 1, { "Int" } },
+    { "Std::Term.float_new_raw", "stone_term_float", "Int", 1, { "Float" } },
+    { "Std::Term.pid_new_raw", "stone_term_pid", "Int", 1, { "Int" } },
+    { "Std::Term.tuple_new_raw", "stone_term_tuple_new", "Int", 0, { 0 } },
+    { "Std::Term.list_new_raw", "stone_term_list_new", "Int", 0, { 0 } },
+    { "Std::Term.map_new_raw", "stone_term_map_new", "Int", 0, { 0 } },
+    { "Std::Term.tuple_add_raw", "stone_term_tuple_add", "Bool", 2, { "Int", "Int" } },
+    { "Std::Term.list_add_raw", "stone_term_list_add", "Bool", 2, { "Int", "Int" } },
+    { "Std::Term.map_put_raw", "stone_term_map_put", "Bool", 3, { "Int", "Int", "Int" } },
+    { "Std::Term.is_atom_raw", "stone_term_is_atom", "Bool", 1, { "Int" } },
+    { "Std::Term.is_int_raw", "stone_term_is_int", "Bool", 1, { "Int" } },
+    { "Std::Term.is_float_raw", "stone_term_is_float", "Bool", 1, { "Int" } },
+    { "Std::Term.is_string_raw", "stone_term_is_string", "Bool", 1, { "Int" } },
+    { "Std::Term.is_binary_raw", "stone_term_is_binary", "Bool", 1, { "Int" } },
+    { "Std::Term.is_pid_raw", "stone_term_is_pid", "Bool", 1, { "Int" } },
+    { "Std::Term.is_tuple_raw", "stone_term_is_tuple", "Bool", 1, { "Int" } },
+    { "Std::Term.is_list_raw", "stone_term_is_list", "Bool", 1, { "Int" } },
+    { "Std::Term.is_map_raw", "stone_term_is_map", "Bool", 1, { "Int" } },
+    { "Std::Term.atom_value_raw", "stone_term_as_atom", "String", 1, { "Int" } },
+    { "Std::Term.string_value_raw", "stone_term_as_string", "String", 1, { "Int" } },
+    { "Std::Term.binary_value_raw", "stone_term_as_binary", "String", 1, { "Int" } },
+    { "Std::Term.int_value_raw", "stone_term_as_int", "Int", 1, { "Int" } },
+    { "Std::Term.float_value_raw", "stone_term_as_float", "Float", 1, { "Int" } },
+    { "Std::Term.pid_value_raw", "stone_term_as_pid", "Int", 1, { "Int" } },
+    { "Std::Term.tuple_len_raw", "stone_term_tuple_len", "Int", 1, { "Int" } },
+    { "Std::Term.tuple_get_raw", "stone_term_tuple_get", "Int", 2, { "Int", "Int" } },
+    { "Std::Term.list_len_raw", "stone_term_list_len", "Int", 1, { "Int" } },
+    { "Std::Term.list_get_raw", "stone_term_list_get", "Int", 2, { "Int", "Int" } },
+    { "Std::Term.map_len_raw", "stone_term_map_len", "Int", 1, { "Int" } },
+    { "Std::Term.map_key_raw", "stone_term_map_key", "Int", 2, { "Int", "Int" } },
+    { "Std::Term.map_value_raw", "stone_term_map_value", "Int", 2, { "Int", "Int" } },
+    { "Std::Term.map_get_raw", "stone_term_map_get", "Option(Int)", 2, { "Int", "Int" } },
+    { "Std::Term.equal_raw", "stone_term_equal", "Bool", 2, { "Int", "Int" } },
+    { "Std::Process.spawn_raw", "stone_process_spawn_raw", "Int", 1, { "Proc(Void)" } },
+    { "Std::Process.spawn_dirty_raw", "stone_process_spawn_dirty_raw", "Int", 1, { "Proc(Void)" } },
+    { "Std::Process.spawn_dirty_named_raw", "stone_process_spawn_dirty_named_raw", "Int", 2, { "String", "Proc(Void)" } },
+    { "Std::Process.spawn_named_raw", "stone_process_spawn_named_raw", "Int", 2, { "String", "Proc(Void)" } },
+    { "Std::Process.spawn_link_raw", "stone_process_spawn_link_raw", "Int", 1, { "Proc(Void)" } },
+    { "Std::Process.link_raw", "stone_process_link_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.unlink_raw", "stone_process_unlink_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.trap_exit_raw", "stone_process_trap_exit_raw", "Bool", 1, { "Bool" } },
+    { "Std::Process.exit_raw", "stone_process_exit_raw", "Bool", 2, { "Int", "String" } },
+    { "Std::Process.exit_self_raw", "stone_process_exit_self_raw", "Void", 1, { "String" } },
+    { "Std::Process.current_raw", "stone_process_self", "Int", 0, { 0 } },
+    { "Std::Process.send_raw", "stone_process_send_raw", "Bool", 2, { "Int", "String" } },
+    { "Std::Process.send_named_raw", "stone_process_send_named_raw", "Bool", 2, { "String", "String" } },
+    { "Std::Process.send_term_raw", "stone_process_send_term_raw", "Bool", 2, { "Int", "Int" } },
+    { "Std::Process.send_named_term_raw", "stone_process_send_named_term_raw", "Bool", 2, { "String", "Int" } },
+    { "Std::Process.receive_term_raw", "stone_process_receive_term_raw", "Int", 0, { 0 } },
+    { "Std::Process.try_receive_term_raw", "stone_process_try_receive_term_raw", "Option(Int)", 0, { 0 } },
+    { "Std::Process.receive_term_timeout_raw", "stone_process_receive_term_timeout_raw", "Option(Int)", 1, { "Int" } },
+    { "Std::Process.receive_term_if_raw", "stone_process_receive_term_if_raw", "Int", 1, { "Proc(Int,Bool)" } },
+    { "Std::Process.receive_term_if_timeout_raw", "stone_process_receive_term_if_timeout_raw", "Option(Int)", 2, { "Proc(Int,Bool)", "Int" } },
+    { "Std::Process.receive_raw", "stone_process_receive_raw", "String", 0, { 0 } },
+    { "Std::Process.try_receive_raw", "stone_process_try_receive_raw", "Option(String)", 0, { 0 } },
+    { "Std::Process.receive_timeout_raw", "stone_process_receive_timeout_raw", "Option(String)", 1, { "Int" } },
+    { "Std::Process.receive_if_raw", "stone_process_receive_if_raw", "String", 1, { "Proc(String,Bool)" } },
+    { "Std::Process.receive_if_timeout_raw", "stone_process_receive_if_timeout_raw", "Option(String)", 2, { "Proc(String,Bool)", "Int" } },
+    { "Std::Process.whereis_raw", "stone_process_whereis_raw", "Option(Int)", 1, { "String" } },
+    { "Std::Process.sleep_raw", "stone_process_sleep_raw", "Void", 1, { "Int" } },
+    { "Std::Process.yield_raw", "stone_process_yield_raw", "Void", 0, { 0 } },
+    { "Std::Process.alive_raw", "stone_process_alive_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.failed_raw", "stone_process_failed_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.monitor_raw", "stone_process_monitor_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.demonitor_raw", "stone_process_demonitor_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.monitor_ref_raw", "stone_process_monitor_ref_raw", "Int", 1, { "Int" } },
+    { "Std::Process.demonitor_ref_raw", "stone_process_demonitor_ref_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.info_raw", "stone_process_info_raw", "Int", 1, { "Int" } },
+    { "Std::Supervisor.register_factory_raw", "stone_process_register_factory_raw", "Bool", 2, { "String", "Proc(Void)" } },
+    { "Std::Supervisor.unregister_factory_raw", "stone_process_unregister_factory_raw", "Bool", 1, { "String" } },
+    { "Std::Supervisor.spawn_registered_raw", "stone_process_spawn_factory_raw", "Int", 1, { "String" } },
+    { "Std::Process.put_raw", "stone_process_put_raw", "Option(String)", 2, { "String", "String" } },
+    { "Std::Process.get_raw", "stone_process_get_raw", "Option(String)", 1, { "String" } },
+    { "Std::Process.erase_raw", "stone_process_erase_raw", "Option(String)", 1, { "String" } },
+    { "Std::Process.erase_all_raw", "stone_process_erase_all_raw", "Void", 0, { 0 } },
+    { "Std::Process.send_after_raw", "stone_process_send_after_raw", "Int", 3, { "Int", "Int", "String" } },
+    { "Std::Process.cancel_timer_raw", "stone_process_cancel_timer_raw", "Bool", 1, { "Int" } },
+    { "Std::Process.count_raw", "stone_process_count_raw", "Int", 0, { 0 } },
+    { "Std::Ets::Table.create_raw", "stone_ets_create", "Int", 2, { "String", "String" } },
+    { "Std::Ets::Table.find_raw", "stone_ets_find", "Int", 1, { "String" } },
+    { "Std::Ets::Table.delete_raw", "stone_ets_delete", "Bool", 1, { "Int" } },
+    { "Std::Ets::Table.name_raw", "stone_ets_name", "String", 1, { "Int" } },
+    { "Std::Ets::Table.kind_raw", "stone_ets_kind", "String", 1, { "Int" } },
+    { "Std::Ets::Table.insert_raw", "stone_ets_insert", "Bool", 2, { "Int", "Int" } },
+    { "Std::Ets::Table.lookup_count_raw", "stone_ets_lookup_count", "Int", 2, { "Int", "Int" } },
+    { "Std::Ets::Table.lookup_at_raw", "stone_ets_lookup_at", "Int", 3, { "Int", "Int", "Int" } },
+    { "Std::Ets::Table.get_raw", "stone_ets_get", "Int", 2, { "Int", "Int" } },
+    { "Std::Ets::Table.member_raw", "stone_ets_member", "Bool", 2, { "Int", "Int" } },
+    { "Std::Ets::Table.count_raw", "stone_ets_count", "Int", 1, { "Int" } },
+    { "Std::Ets::Table.delete_key_raw", "stone_ets_delete_key", "Int", 2, { "Int", "Int" } },
+    { "Std::Ets::Table.delete_term_raw", "stone_ets_delete_term", "Bool", 2, { "Int", "Int" } },
+    { "Std::Ets::Table.delete_all_raw", "stone_ets_delete_all", "Int", 1, { "Int" } },
+    { "Std::Ets::Table.all_count_raw", "stone_ets_all_count", "Int", 1, { "Int" } },
+    { "Std::Ets::Table.all_at_raw", "stone_ets_all_at", "Int", 2, { "Int", "Int" } },
+    { "Std::Node.start_raw", "stone_node_start", "Result(Int,String)", 3, { "String", "String", "Int" } },
+    { "Std::Node.connect_raw", "stone_node_connect", "Result(Int,String)", 3, { "String", "String", "Int" } },
+    { "Std::Node.send_raw", "stone_node_send", "Bool", 3, { "String", "String", "String" } },
+    { "Std::Node.send_term_raw", "stone_node_send_term", "Bool", 3, { "String", "String", "Int" } },
+    { "Std::Node.disconnect_raw", "stone_node_disconnect", "Bool", 1, { "String" } },
+    { "Std::Node.stop_raw", "stone_node_stop", "Bool", 0, { 0 } },
+    { "Std::Node.local_name_raw", "stone_node_local_name", "String", 0, { 0 } },
+    { "Std::Time.now_ms", "stone_now_ms", "Int", 0, { 0 } },
+    { "Std::Time.year", "stone_time_year_str", "String", 0, { 0 } },
+    { "Std::Time.sleep_ms", "stone_sleep_ms", "Void", 1, { "Int" } },
+    { "Std::Crypto.sha1_hex", "stone_crypto_sha1_hex", "String", 1, { "String" } },
+    { "Std::Crypto.random_hex", "stone_crypto_random_hex", "String", 1, { "Int" } },
+    { "Std::Crypto.aes_encrypt", "stone_crypto_aes_encrypt", "String", 3, { "String", "String", "String" } },
+    { "Std::Crypto.aes_decrypt", "stone_crypto_aes_decrypt", "String", 3, { "String", "String", "String" } },
+    { "Std::Compression.gzip", "stone_gzip_compress", "String", 1, { "String" } },
+    { "Std::Compression.crc32", "stone_crc32", "Int", 1, { "String" } },
+    { "Std::Compression.content_hash", "stone_content_hash", "Int", 1, { "String" } },
+    { "Std::SpecRunner.begin_group", "stone_spec_begin_group", "Void", 1, { "String" } },
+    { "Std::SpecRunner.end_group", "stone_spec_end_group", "Void", 0, { 0 } },
+    { "Std::SpecRunner.add_example", "stone_spec_add_example", "Void", 2, { "String", "Proc(Void)" } },
+    { "Std::SpecRunner.before_each", "stone_spec_before_each", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.after_each", "stone_spec_after_each", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.before_all", "stone_spec_before_all", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.after_all", "stone_spec_after_all", "Void", 1, { "Proc(Void)" } },
+    { "Std::SpecRunner.fail", "stone_spec_fail", "Void", 1, { "String" } },
+    { "Std::SpecRunner.pending", "stone_spec_pending", "Void", 1, { "String" } },
+    { "Std::Buf.new", "stone_buf_new", "Int", 0, { 0 } },
+    { "Std::Buf.reserve", "stone_buf_reserve", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append", "stone_buf_append", "Void", 2, { "Int", "String" } },
+    { "Std::Buf.append_int", "stone_buf_append_int", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append_byte", "stone_buf_append_byte", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append_escaped", "stone_buf_append_escaped", "Void", 2, { "Int", "String" } },
+    { "Std::Buf.append_attr", "stone_buf_append_attr", "Void", 3, { "Int", "String", "String" } },
+    { "Std::Buf.append_opts_attrs", "stone_buf_append_opts_attrs", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append_expr", "stone_buf_append_expr", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.append_raw_expr", "stone_buf_append_raw_expr", "Void", 2, { "Int", "Int" } },
+    { "Std::Buf.to_string", "stone_buf_to_string", "String", 1, { "Int" } },
+    { "Std::Buf.take", "stone_buf_take_string", "String", 1, { "Int" } },
+    { "Std::Html.escape", "stone_html_escape", "String", 1, { "String" } },
+    { "Std::Url.decode", "stone_url_decode", "String", 1, { "String" } },
+    { "Std::Url.encode", "stone_url_encode", "String", 1, { "String" } },
+    { "Std::Url.query_get", "stone_url_query_get", "String", 2, { "String", "String" } },
+    { "Std::Crypto.sha256_hex", "stone_crypto_sha256_hex", "String", 1, { "String" } },
+    { "Std::Crypto.hmac_sha256_hex", "stone_crypto_hmac_sha256_hex", "String", 2, { "String", "String" } },
+    { "Std::Crypto.hmac_sha1_hex", "stone_crypto_hmac_sha1_hex", "String", 2, { "String", "String" } },
+    { "Std::Crypto.pbkdf2_hmac_sha1", "stone_crypto_pbkdf2_hmac_sha1", "String", 4, { "String", "String", "Int", "Int" } },
+    { "Std::Crypto.pbkdf2_hmac_sha256", "stone_crypto_pbkdf2_hmac_sha256", "String", 4, { "String", "String", "Int", "Int" } },
+    { "Std::Crypto.base64_encode", "stone_base64_encode", "String", 1, { "String" } },
+    { "Std::Crypto.base64_decode", "stone_base64_decode", "String", 1, { "String" } },
+    { "Std::Env.get", "stone_env_get", "String", 1, { "String" } },
+    { "Std::Env.set", "stone_env_set", "Void", 2, { "String", "String" } },
+    { "Std::Env.get_int", "stone_env_int", "Int", 2, { "String", "Int" } },
+    { "Std::App.configure", "stone_app_configure", "Void", 2, { "Int", "String" } },
+    { "Std::App.db", "stone_app_db", "Int", 0, { 0 } },
+    { "Std::App.root", "stone_app_root", "String", 0, { 0 } },
+    { "Std::App.set_application", "stone_web_set_application", "Void", 1, { "Std::App::Application" } },
+    { "Std::App.application", "stone_web_application", "Std::App::Application", 0, { 0 } },
+    { "Std::Web.set_application", "stone_web_set_application", "Void", 1, { "Std::Web::Application" } },
+    { "Std::Web.application", "stone_web_application", "Std::Web::Application", 0, { 0 } },
+    { "Std::Cache.get", "stone_cache_get", "String", 1, { "String" } },
+    { "Std::Cache.set", "stone_cache_set", "Void", 2, { "String", "String" } },
+    { "Std::Cache.clear", "stone_cache_clear", "Void", 0, { 0 } },
+    { "Std::Cache.clear_prefix", "stone_cache_clear_prefix", "Void", 1, { "String" } },
+    { "Std::Cache.get_handle", "stone_handle_cache_get", "Int", 1, { "String" } },
+    { "Std::Cache.set_handle", "stone_handle_cache_set", "Void", 2, { "String", "Int" } },
+    { "Std::Auth.bcrypt_verify", "stone_bcrypt_verify", "Bool", 2, { "String", "String" } },
+    { "Std::Auth.bcrypt_hash", "stone_bcrypt_hash", "String", 1, { "String" } },
+    { "Std::Session.create", "stone_session_create", "String", 2, { "Int", "Int" } },
+    { "Std::Session.user_id", "stone_session_user", "Int", 1, { "String" } },
+    { "Std::Session.destroy", "stone_session_destroy", "Void", 1, { "String" } },
+    { "Std::Fs.write", "stone_fs_write", "Result(Int,String)", 2, { "String", "String" } },
+    { "Std::Fs.read", "stone_fs_read", "String", 1, { "String" } },
+    { "Std::Fs.remove", "stone_fs_remove", "Result(Int,String)", 1, { "String" } },
+    { "Std::Fs.mkdirs", "stone_fs_mkdirs", "Result(Int,String)", 1, { "String" } },
+    { "Std::Fs.run", "stone_fs_run", "Bool", 1, { "String" } },
+    { "Std::Fs.capture", "stone_fs_capture", "String", 1, { "String" } },
+    { "Std::Fs.exists", "stone_fs_exists", "Bool", 1, { "String" } },
+    { "Std::Fs.copy", "stone_fs_copy", "Bool", 2, { "String", "String" } },
+    { "Std::Fs.list", "stone_fs_list", "String", 1, { "String" } },
+    { "Std::Fs.size", "stone_fs_size", "Int", 1, { "String" } },
+    { "Std::Image.generate", "stone_image_generate", "String", 6, { "String", "String", "String", "String", "String", "String" } },
+    { "Std::Image.process", "stone_image_process", "String", 3, { "String", "String", "String" } },
 };
 
 static const StdFunctionDef *find_std_function(const char *name) {
@@ -2106,7 +2108,7 @@ static CVal coerce_value(Ctx *ctx, CVal v, Type target, int line) {
             fatal_line(line, "type mismatch: expected %s, got %s", type_str(target), type_str(v.type));
         }
         tyg_val args[2] = { v.val, iconst(ctx, TYG_I64, (int64_t)cm->type_id) };
-        tyg_val box = runtime_call(ctx, "tash_trait_new", args, 2);
+        tyg_val box = runtime_call(ctx, "stone_trait_new", args, 2);
         return cval(box, target);
     }
     if (v.type.kind == TY_TRAIT && target.kind == TY_TRAIT) {
@@ -2140,7 +2142,7 @@ static CVal coerce_value(Ctx *ctx, CVal v, Type target, int line) {
         tyg_val args[2];
         args[0] = iconst(ctx, TYG_I32, tag);
         args[1] = v.val;
-        tyg_val ptr = runtime_call(ctx, "tash_union_new", args, 2);
+        tyg_val ptr = runtime_call(ctx, "stone_union_new", args, 2);
         return cval(ptr, target);
     }
     fatal_line(line, "type mismatch: expected %s, got %s", type_str(target), type_str(v.type));
@@ -2194,7 +2196,7 @@ static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected) {
     CVal v = compile_expr_raw(ctx, e);
     if (expected != NULL && v.type.kind == TY_VOID &&
         ctx->void_as_empty_string && expected->kind == TY_STRING) {
-        return cval(runtime_call(ctx, "tash_str_empty", NULL, 0), ty_string());
+        return cval(runtime_call(ctx, "stone_str_empty", NULL, 0), ty_string());
     }
     if (expected != NULL && !(v.type.kind == TY_VOID && tyg_block_terminated(ctx->p))) {
         return coerce_value(ctx, v, *expected, e->line);
@@ -2219,7 +2221,7 @@ static CVal compile_constructor(Ctx *ctx, Expr *e, Type *expected) {
         CVal v = compile_expr(ctx, args[0], &inner);
         tyg_val bits = encode_payload(ctx, v);
         tyg_val cargs[2] = { iconst(ctx, TYG_I32, 0), bits };
-        tyg_val box = runtime_call(ctx, "tash_result_new", cargs, 2);
+        tyg_val box = runtime_call(ctx, "stone_result_new", cargs, 2);
         return cval(box, *expected);
     }
     if (expected == NULL) {
@@ -2237,7 +2239,7 @@ static CVal compile_constructor(Ctx *ctx, Expr *e, Type *expected) {
     CVal v = compile_expr(ctx, args[0], &payload_type);
     tyg_val bits = encode_payload(ctx, v);
     tyg_val cargs[2] = { iconst(ctx, TYG_I32, is_err ? 1 : 0), bits };
-    tyg_val box = runtime_call(ctx, "tash_result_new", cargs, 2);
+    tyg_val box = runtime_call(ctx, "stone_result_new", cargs, 2);
     return cval(box, *expected);
 }
 
@@ -2249,7 +2251,7 @@ static CVal compile_none(Ctx *ctx, Expr *e, Type *expected) {
         fatal_line(e->line, "None requires Option(T), got %s", type_str(*expected));
     }
     tyg_val cargs[2] = { iconst(ctx, TYG_I32, 1), iconst(ctx, TYG_I64, 0) };
-    tyg_val box = runtime_call(ctx, "tash_result_new", cargs, 2);
+    tyg_val box = runtime_call(ctx, "stone_result_new", cargs, 2);
     return cval(box, *expected);
 }
 
@@ -2275,13 +2277,13 @@ static CVal compile_try(Ctx *ctx, Expr *e, Type *expected) {
         }
     }
     tyg_val tag_args[1] = { r.val };
-    tyg_val tag = runtime_call(ctx, "tash_result_tag", tag_args, 1);
+    tyg_val tag = runtime_call(ctx, "stone_result_tag", tag_args, 1);
     tyg_val okcond = cmp(ctx, TYG_EQ, tag, iconst(ctx, TYG_I32, 0));
     tyg_if_not(ctx->p, okcond);
     tyg_ret(ctx->p, r.val);
     tyg_endif(ctx->p);
     tyg_val payload_args[1] = { r.val };
-    tyg_val bits = runtime_call(ctx, "tash_result_payload", payload_args, 1);
+    tyg_val bits = runtime_call(ctx, "stone_result_payload", payload_args, 1);
     CVal out = decode_payload(ctx, bits, r.type.args[0]);
     if (expected != NULL) out = coerce_value(ctx, out, *expected, e->line);
     return out;
@@ -2312,7 +2314,7 @@ static tyg_val emit_string_constant(Ctx *ctx, const char *text, size_t len) {
     }
     tyg_sym data_sym = TYG_NO_SYM;
     if (len > 0) {
-        data_sym = tyg_symbol_local(c->m, "tash_str_data", 0);
+        data_sym = tyg_symbol_local(c->m, "stone_str_data", 0);
         if (data_sym == TYG_NO_SYM) tinygen_die(c, "string data symbol");
         char *data = xcalloc(len + 1, 1);
         memcpy(data, text, len);
@@ -2320,7 +2322,7 @@ static tyg_val emit_string_constant(Ctx *ctx, const char *text, size_t len) {
         free(data);
         if (rc != 0) tinygen_die(c, "string data");
     }
-    tyg_sym lit = tyg_symbol_local(c->m, "tash_str_lit", 0);
+    tyg_sym lit = tyg_symbol_local(c->m, "stone_str_lit", 0);
     if (lit == TYG_NO_SYM) tinygen_die(c, "string literal symbol");
     if (tyg_data_begin(c->m, lit, TYG_SECTION_DATA, 8) != 0) {
         tinygen_die(c, "string literal data begin");
@@ -2348,19 +2350,19 @@ static tyg_val emit_to_string(Ctx *ctx, CVal v, int line) {
     tyg_val args[1];
     if (v.type.kind == TY_INT64) {
         args[0] = v.val;
-        return runtime_call(ctx, "tash_int_to_str", args, 1);
+        return runtime_call(ctx, "stone_int_to_str", args, 1);
     }
     if (v.type.kind == TY_INT32) {
         args[0] = convert(ctx, TYG_SEXT, TYG_I64, v.val);
-        return runtime_call(ctx, "tash_int_to_str", args, 1);
+        return runtime_call(ctx, "stone_int_to_str", args, 1);
     }
     if (v.type.kind == TY_FLOAT64) {
         args[0] = v.val;
-        return runtime_call(ctx, "tash_float_to_str", args, 1);
+        return runtime_call(ctx, "stone_float_to_str", args, 1);
     }
     if (v.type.kind == TY_BOOL) {
         args[0] = v.val;
-        return runtime_call(ctx, "tash_bool_to_str", args, 1);
+        return runtime_call(ctx, "stone_bool_to_str", args, 1);
     }
     fatal_line(line, "cannot interpolate value of type %s", type_str(v.type));
 }
@@ -2387,7 +2389,7 @@ static CVal compile_array_lit(Ctx *ctx, Expr *e, Type *expected) {
         infer = true;
         memset(&elem, 0, sizeof(elem));
     }
-    tyg_val arr = runtime_call(ctx, "tash_array_new", NULL, 0);
+    tyg_val arr = runtime_call(ctx, "stone_array_new", NULL, 0);
     tyg_local arrloc = new_local(ctx);
     store_local(ctx, arrloc, TYG_PTR, arr);
     int start = 0;
@@ -2396,14 +2398,14 @@ static CVal compile_array_lit(Ctx *ctx, Expr *e, Type *expected) {
         elem = first.type;
         tyg_val bits = encode_payload(ctx, first);
         tyg_val args[2] = { load_local(ctx, arrloc, TYG_PTR), bits };
-        runtime_call(ctx, "tash_array_push", args, 2);
+        runtime_call(ctx, "stone_array_push", args, 2);
         start = 1;
     }
     for (int i = start; i < e->u.array_lit.count; i++) {
         CVal v = compile_expr(ctx, e->u.array_lit.items[i], &elem);
         tyg_val bits = encode_payload(ctx, v);
         tyg_val args[2] = { load_local(ctx, arrloc, TYG_PTR), bits };
-        runtime_call(ctx, "tash_array_push", args, 2);
+        runtime_call(ctx, "stone_array_push", args, 2);
     }
     return cval(load_local(ctx, arrloc, TYG_PTR), ty_array(elem));
 }
@@ -2425,7 +2427,7 @@ static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected) {
         memset(&kt, 0, sizeof(kt));
         memset(&vt, 0, sizeof(vt));
     }
-    tyg_val hash = runtime_call(ctx, "tash_hash_new", NULL, 0);
+    tyg_val hash = runtime_call(ctx, "stone_hash_new", NULL, 0);
     tyg_local hloc = new_local(ctx);
     store_local(ctx, hloc, TYG_PTR, hash);
     int start = 0;
@@ -2438,7 +2440,7 @@ static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected) {
         tyg_val vb = encode_payload(ctx, v);
         tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
         tyg_val args[4] = { load_local(ctx, hloc, TYG_PTR), kb, vb, kk };
-        runtime_call(ctx, "tash_hash_set", args, 4);
+        runtime_call(ctx, "stone_hash_set", args, 4);
         start = 1;
     }
     for (int i = start; i < e->u.hash_lit.count; i++) {
@@ -2448,7 +2450,7 @@ static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected) {
         tyg_val vb = encode_payload(ctx, v);
         tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
         tyg_val args[4] = { load_local(ctx, hloc, TYG_PTR), kb, vb, kk };
-        runtime_call(ctx, "tash_hash_set", args, 4);
+        runtime_call(ctx, "stone_hash_set", args, 4);
     }
     return cval(load_local(ctx, hloc, TYG_PTR), ty_hash(kt, vt));
 }
@@ -2466,15 +2468,15 @@ static CVal compile_index(Ctx *ctx, Expr *e) {
         tyg_val len = bin(ctx, TYG_SUB, end.val, start.val);
         if (ie->u.index_expr.inclusive) len = bin(ctx, TYG_ADD, len, iconst(ctx, TYG_I64, 1));
         tyg_val args[3] = { base.val, start.val, len };
-        tyg_val slice = runtime_call(ctx, "tash_slice_new", args, 3);
+        tyg_val slice = runtime_call(ctx, "stone_slice_new", args, 3);
         return cval(slice, ty_slice(base.type.args[0]));
     }
     if (base.type.kind == TY_ARRAY || base.type.kind == TY_SLICE) {
         CVal idx = compile_expr(ctx, ie->u.index_expr.index, &int_type);
         tyg_val args[2] = { base.val, idx.val };
-        const char *fn = "tash_slice_get";
+        const char *fn = "stone_slice_get";
         if (base.type.kind == TY_ARRAY) {
-            fn = ctx_is_unchecked(ctx, ie) ? "tash_array_get_unchecked" : "tash_array_get_fast";
+            fn = ctx_is_unchecked(ctx, ie) ? "stone_array_get_unchecked" : "stone_array_get_fast";
         }
         tyg_val bits = runtime_call(ctx, fn, args, 2);
         return decode_payload(ctx, bits, base.type.args[0]);
@@ -2485,7 +2487,7 @@ static CVal compile_index(Ctx *ctx, Expr *e) {
         tyg_val kb = encode_payload(ctx, key);
         tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
         tyg_val args[3] = { base.val, kb, kk };
-        tyg_val bits = runtime_call(ctx, "tash_hash_get", args, 3);
+        tyg_val bits = runtime_call(ctx, "stone_hash_get", args, 3);
         return decode_payload(ctx, bits, base.type.args[1]);
     }
     fatal_line(e->line, "indexing requires Array, Slice, or Hash, got %s", type_str(base.type));
@@ -2497,15 +2499,15 @@ static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
     Type int_type = ty_int64();
     if (strcmp(name, "length") == 0 || strcmp(name, "size") == 0) {
         if (argc != 0) fatal_line(line, "%s#%s takes no arguments", type_str(t), name);
-        const char *fn = t.kind == TY_ARRAY ? "tash_array_len" :
-                         t.kind == TY_SLICE ? "tash_slice_len" : "tash_hash_len";
+        const char *fn = t.kind == TY_ARRAY ? "stone_array_len" :
+                         t.kind == TY_SLICE ? "stone_slice_len" : "stone_hash_len";
         tyg_val args2[1] = { base.val };
         return cval(runtime_call(ctx, fn, args2, 1), ty_int64());
     }
     if (strcmp(name, "empty?") == 0) {
         if (argc != 0) fatal_line(line, "%s#empty? takes no arguments", type_str(t));
-        const char *fn = t.kind == TY_ARRAY ? "tash_array_len" :
-                         t.kind == TY_SLICE ? "tash_slice_len" : "tash_hash_len";
+        const char *fn = t.kind == TY_ARRAY ? "stone_array_len" :
+                         t.kind == TY_SLICE ? "stone_slice_len" : "stone_hash_len";
         tyg_val args2[1] = { base.val };
         tyg_val n = runtime_call(ctx, fn, args2, 1);
         return cval(cmp(ctx, TYG_EQ, n, iconst(ctx, TYG_I64, 0)), ty_bool());
@@ -2513,7 +2515,7 @@ static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
     if (strcmp(name, "clear") == 0) {
         if (argc != 0) fatal_line(line, "%s#clear takes no arguments", type_str(t));
         if (t.kind == TY_SLICE) fatal_line(line, "Slice#clear is not supported");
-        const char *fn = t.kind == TY_ARRAY ? "tash_array_clear" : "tash_hash_clear";
+        const char *fn = t.kind == TY_ARRAY ? "stone_array_clear" : "stone_hash_clear";
         tyg_val args2[1] = { base.val };
         runtime_call(ctx, fn, args2, 1);
         return cval(0, ty_void());
@@ -2526,14 +2528,14 @@ static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
             CVal v = compile_expr(ctx, args[0], &elem);
             tyg_val bits = encode_payload(ctx, v);
             tyg_val args2[2] = { base.val, bits };
-            runtime_call(ctx, "tash_array_push", args2, 2);
+            runtime_call(ctx, "stone_array_push", args2, 2);
             return base;
         }
         if (strcmp(name, "pop") == 0) {
             if (t.kind != TY_ARRAY) fatal_line(line, "Slice#pop is not supported");
             if (argc != 0) fatal_line(line, "Array#pop takes no arguments");
             tyg_val args2[1] = { base.val };
-            tyg_val bits = runtime_call(ctx, "tash_array_pop", args2, 1);
+            tyg_val bits = runtime_call(ctx, "stone_array_pop", args2, 1);
             return decode_payload(ctx, bits, elem);
         }
         fatal_line(line, "%s has no method '%s'", type_str(t), name);
@@ -2546,7 +2548,7 @@ static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
             tyg_val kb = encode_payload(ctx, key);
             tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
             tyg_val args2[3] = { base.val, kb, kk };
-            tyg_val v = runtime_call(ctx, "tash_hash_has", args2, 3);
+            tyg_val v = runtime_call(ctx, "stone_hash_has", args2, 3);
             return cval(v, ty_bool());
         }
         if (strcmp(name, "delete") == 0 && argc == 1) {
@@ -2554,7 +2556,7 @@ static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
             tyg_val kb = encode_payload(ctx, key);
             tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
             tyg_val args2[3] = { base.val, kb, kk };
-            tyg_val v = runtime_call(ctx, "tash_hash_delete", args2, 3);
+            tyg_val v = runtime_call(ctx, "stone_hash_delete", args2, 3);
             return cval(v, ty_bool());
         }
         fatal_line(line, "Hash has no method '%s'", name);
@@ -2576,8 +2578,8 @@ static CVal compile_proc_call(Ctx *ctx, CVal base, Expr **args, int argc, int li
         vals[i] = v.val;
     }
     tyg_val pa[1] = { base.val };
-    tyg_val fn = runtime_call(ctx, "tash_proc_fn", pa, 1);
-    tyg_val env = runtime_call(ctx, "tash_proc_env", pa, 1);
+    tyg_val fn = runtime_call(ctx, "stone_proc_fn", pa, 1);
+    tyg_val env = runtime_call(ctx, "stone_proc_env", pa, 1);
     const tyg_type *sp[16];
     int n = 0;
     for (int i = 0; i < pc; i++) sp[n++] = tyg_scalar_type(ctx->c, pt.args[i]);
@@ -2607,8 +2609,8 @@ static CVal compile_string_lit(Ctx *ctx, Expr *e) {
             }
         }
         tyg_val out = part_count == 3
-            ? runtime_call(ctx, "tash_str_concat3", parts, 3)
-            : runtime_call(ctx, "tash_str_concat4", parts, 4);
+            ? runtime_call(ctx, "stone_str_concat3", parts, 3)
+            : runtime_call(ctx, "stone_str_concat4", parts, 4);
         return cval(out, ty_string());
     }
     CVal acc = { 0, ty_string() };
@@ -2627,7 +2629,7 @@ static CVal compile_string_lit(Ctx *ctx, Expr *e) {
             have = true;
         } else {
             tyg_val args[2] = { acc.val, part };
-            acc.val = runtime_call(ctx, "tash_str_concat", args, 2);
+            acc.val = runtime_call(ctx, "stone_str_concat", args, 2);
         }
     }
     if (!have) {
@@ -2978,7 +2980,7 @@ static CVal compile_new(Ctx *ctx, ModuleDecl *m, Expr **args, int argc, int line
     tyg_val tmp = new_local(ctx);
     tyg_val size_val = iconst(ctx, TYG_I64, m->struct_size);
     tyg_val args_alloc[1] = { size_val };
-    tyg_val ptr = runtime_call(ctx, "tash_alloc", args_alloc, 1);
+    tyg_val ptr = runtime_call(ctx, "stone_alloc", args_alloc, 1);
     store_local(ctx, tmp, TYG_PTR, ptr);
     emit_field_defaults(ctx, m, load_local(ctx, tmp, TYG_PTR));
 
@@ -3054,9 +3056,9 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
         if (argc == 1) {
             CVal msg = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
             tyg_val pargs[1] = { msg.val };
-            (void)runtime_call(ctx, "tash_exc_raise", pargs, 1);
+            (void)runtime_call(ctx, "stone_exc_raise", pargs, 1);
         } else {
-            (void)runtime_call(ctx, "tash_exc_reraise", NULL, 0);
+            (void)runtime_call(ctx, "stone_exc_reraise", NULL, 0);
         }
         tyg_trap(ctx->p);
         return cval(0, ty_void());
@@ -3065,7 +3067,7 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
         if (argc != 1) fatal_line(e->line, "panic expects exactly one String argument");
         CVal msg = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
         tyg_val pargs[1] = { msg.val };
-        (void)runtime_call(ctx, "tash_panic", pargs, 1);
+        (void)runtime_call(ctx, "stone_panic", pargs, 1);
         tyg_trap(ctx->p);
         return cval(0, ty_void());
     }
@@ -3075,19 +3077,19 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
         tyg_val cargs[1];
         if (v.type.kind == TY_STRING || v.type.kind == TY_SYMBOL) {
             cargs[0] = v.val;
-            (void)runtime_call(ctx, "tash_puts_str", cargs, 1);
+            (void)runtime_call(ctx, "stone_puts_str", cargs, 1);
         } else if (v.type.kind == TY_INT64) {
             cargs[0] = v.val;
-            (void)runtime_call(ctx, "tash_puts_i64", cargs, 1);
+            (void)runtime_call(ctx, "stone_puts_i64", cargs, 1);
         } else if (v.type.kind == TY_INT32) {
             cargs[0] = convert(ctx, TYG_SEXT, TYG_I64, v.val);
-            (void)runtime_call(ctx, "tash_puts_i64", cargs, 1);
+            (void)runtime_call(ctx, "stone_puts_i64", cargs, 1);
         } else if (v.type.kind == TY_FLOAT64) {
             cargs[0] = v.val;
-            (void)runtime_call(ctx, "tash_puts_f64", cargs, 1);
+            (void)runtime_call(ctx, "stone_puts_f64", cargs, 1);
         } else if (v.type.kind == TY_BOOL) {
             cargs[0] = v.val;
-            (void)runtime_call(ctx, "tash_puts_bool", cargs, 1);
+            (void)runtime_call(ctx, "stone_puts_bool", cargs, 1);
         } else {
             fatal_line(e->line, "puts cannot print type %s", type_str(v.type));
         }
@@ -3140,18 +3142,18 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
 static CVal apply_binary_values(Ctx *ctx, const char *op, CVal l, CVal r, int line) {
     if (strcmp(op, "+") == 0 && l.type.kind == TY_STRING && r.type.kind == TY_STRING) {
         tyg_val args[2] = { l.val, r.val };
-        return cval(runtime_call(ctx, "tash_str_concat", args, 2), ty_string());
+        return cval(runtime_call(ctx, "stone_str_concat", args, 2), ty_string());
     }
     if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
         if (l.type.kind == TY_STRING && r.type.kind == TY_STRING) {
             tyg_val args[2] = { l.val, r.val };
-            tyg_val eq = runtime_call(ctx, "tash_str_eq", args, 2);
+            tyg_val eq = runtime_call(ctx, "stone_str_eq", args, 2);
             if (strcmp(op, "!=") == 0) eq = cmp(ctx, TYG_EQ, eq, iconst(ctx, TYG_I8, 0));
             return cval(eq, ty_bool());
         }
         if (l.type.kind == TY_SYMBOL && r.type.kind == TY_SYMBOL) {
             tyg_val args[2] = { l.val, r.val };
-            tyg_val eq = runtime_call(ctx, "tash_str_eq", args, 2);
+            tyg_val eq = runtime_call(ctx, "stone_str_eq", args, 2);
             if (strcmp(op, "!=") == 0) eq = cmp(ctx, TYG_EQ, eq, iconst(ctx, TYG_I8, 0));
             return cval(eq, ty_bool());
         }
@@ -3291,13 +3293,13 @@ static CVal compile_ident(Ctx *ctx, Expr *e) {
 static void emit_panic_message(Ctx *ctx, const char *message) {
     tyg_val msg = emit_string_constant(ctx, message, (int64_t)strlen(message));
     tyg_val pargs[1] = { msg };
-    (void)runtime_call(ctx, "tash_panic", pargs, 1);
+    (void)runtime_call(ctx, "stone_panic", pargs, 1);
     tyg_trap(ctx->p);
 }
 
 static tyg_val result_box_tag(Ctx *ctx, CVal base) {
     tyg_val args[1] = { base.val };
-    return runtime_call(ctx, "tash_result_tag", args, 1);
+    return runtime_call(ctx, "stone_result_tag", args, 1);
 }
 
 static CVal result_box_extract(Ctx *ctx, CVal base, int expected_tag, Type payload_type,
@@ -3308,7 +3310,7 @@ static CVal result_box_extract(Ctx *ctx, CVal base, int expected_tag, Type paylo
     emit_panic_message(ctx, panic_message);
     tyg_endif(ctx->p);
     tyg_val args[1] = { base.val };
-    tyg_val bits = runtime_call(ctx, "tash_result_payload", args, 1);
+    tyg_val bits = runtime_call(ctx, "stone_result_payload", args, 1);
     return decode_payload(ctx, bits, payload_type);
 }
 
@@ -3364,31 +3366,31 @@ static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **
     if (strcmp(name, "length") == 0 || strcmp(name, "size") == 0) {
         if (argc != 0) fatal_line(line, "String#%s takes no arguments", name);
         tyg_val a[1] = { base.val };
-        return cval(runtime_call(ctx, "tash_str_len", a, 1), ty_int64());
+        return cval(runtime_call(ctx, "stone_str_len", a, 1), ty_int64());
     }
     if (strcmp(name, "byte_at") == 0) {
         if (argc != 1) fatal_line(line, "String#byte_at expects 1 argument");
         CVal idx = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64", NULL, 0 });
         tyg_val a[2] = { base.val, idx.val };
-        return cval(runtime_call(ctx, "tash_sm_byte_at", a, 2), ty_int64());
+        return cval(runtime_call(ctx, "stone_sm_byte_at", a, 2), ty_int64());
     }
     if (strcmp(name, "hash") == 0) {
         if (argc != 0) fatal_line(line, "String#hash takes no arguments");
         tyg_val a[1] = { base.val };
-        return cval(runtime_call(ctx, "tash_str_hash", a, 1), ty_int64());
+        return cval(runtime_call(ctx, "stone_str_hash", a, 1), ty_int64());
     }
     if (strcmp(name, "substring") == 0) {
         if (argc != 2) fatal_line(line, "String#substring expects 2 arguments");
         CVal start = compile_expr(ctx, args[0], &(Type){ TY_INT64, "Int64", NULL, 0 });
         CVal len = compile_expr(ctx, args[1], &(Type){ TY_INT64, "Int64", NULL, 0 });
         tyg_val a[3] = { base.val, start.val, len.val };
-        return cval(runtime_call(ctx, "tash_sm_substring", a, 3), ty_string());
+        return cval(runtime_call(ctx, "stone_sm_substring", a, 3), ty_string());
     }
     if (strcmp(name, "contains") == 0 || strcmp(name, "starts_with") == 0 || strcmp(name, "ends_with") == 0) {
         if (argc != 1) fatal_line(line, "String#%s expects 1 String argument", name);
         CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
-        const char *rt = strcmp(name, "contains") == 0 ? "tash_sm_contains" :
-                         strcmp(name, "starts_with") == 0 ? "tash_sm_starts_with" : "tash_sm_ends_with";
+        const char *rt = strcmp(name, "contains") == 0 ? "stone_sm_contains" :
+                         strcmp(name, "starts_with") == 0 ? "stone_sm_starts_with" : "stone_sm_ends_with";
         tyg_val a[2] = { base.val, needle.val };
         return cval(runtime_call(ctx, rt, a, 2), ty_bool());
     }
@@ -3396,32 +3398,32 @@ static CVal compile_string_method(Ctx *ctx, CVal base, const char *name, Expr **
         if (argc != 1) fatal_line(line, "String#index_of expects 1 String argument");
         CVal needle = compile_expr(ctx, args[0], &(Type){ TY_STRING, "String", NULL, 0 });
         tyg_val a[2] = { base.val, needle.val };
-        return cval(runtime_call(ctx, "tash_sm_index_of", a, 2), ty_int64());
+        return cval(runtime_call(ctx, "stone_sm_index_of", a, 2), ty_int64());
     }
     if (strcmp(name, "strip") == 0) {
         if (argc != 0) fatal_line(line, "String#strip takes no arguments");
         tyg_val a[1] = { base.val };
-        return cval(runtime_call(ctx, "tash_sm_strip", a, 1), ty_string());
+        return cval(runtime_call(ctx, "stone_sm_strip", a, 1), ty_string());
     }
     if (strcmp(name, "blank?") == 0) {
         if (argc != 0) fatal_line(line, "String#blank? takes no arguments");
         tyg_val a[1] = { base.val };
-        return cval(runtime_call(ctx, "tash_sm_blank", a, 1), ty_bool());
+        return cval(runtime_call(ctx, "stone_sm_blank", a, 1), ty_bool());
     }
     if (strcmp(name, "collapse_ws") == 0) {
         if (argc != 0) fatal_line(line, "String#collapse_ws takes no arguments");
         tyg_val a[1] = { base.val };
-        return cval(runtime_call(ctx, "tash_sm_collapse_ws", a, 1), ty_string());
+        return cval(runtime_call(ctx, "stone_sm_collapse_ws", a, 1), ty_string());
     }
     if (strcmp(name, "downcase") == 0) {
         if (argc != 0) fatal_line(line, "String#downcase takes no arguments");
         tyg_val a[1] = { base.val };
-        return cval(runtime_call(ctx, "tash_sm_downcase", a, 1), ty_string());
+        return cval(runtime_call(ctx, "stone_sm_downcase", a, 1), ty_string());
     }
     if (strcmp(name, "to_i") == 0) {
         if (argc != 0) fatal_line(line, "String#to_i takes no arguments");
         tyg_val a[1] = { base.val };
-        return cval(runtime_call(ctx, "tash_sm_to_i", a, 1), ty_int64());
+        return cval(runtime_call(ctx, "stone_sm_to_i", a, 1), ty_int64());
     }
     fatal_line(line, "String has no method '%s'", name);
     return cval(0, ty_void());
@@ -3468,7 +3470,7 @@ static CVal compile_array_constructor(Ctx *ctx, Expr *type_call, Expr **args, in
     if (elem.kind == TY_VOID) fatal_line(line, "Array element type cannot be Void");
     if (argc > 2) fatal_line(line, "Array.new expects at most 2 arguments, got %d", argc);
     if (argc == 0) {
-        tyg_val arr = runtime_call(ctx, "tash_array_new", NULL, 0);
+        tyg_val arr = runtime_call(ctx, "stone_array_new", NULL, 0);
         return cval(arr, ty_array(elem));
     }
 
@@ -3487,7 +3489,7 @@ static CVal compile_array_constructor(Ctx *ctx, Expr *type_call, Expr **args, in
     } else if (elem.kind == TY_BOOL) {
         fill = cval(iconst(ctx, TYG_I8, 0), elem);
     } else if (elem.kind == TY_STRING || elem.kind == TY_SYMBOL) {
-        tyg_val empty = runtime_call(ctx, "tash_str_empty", NULL, 0);
+        tyg_val empty = runtime_call(ctx, "stone_str_empty", NULL, 0);
         fill = cval(empty, elem);
     } else {
         fatal_line(line, "Array(%s).new requires an initial value", type_str(elem));
@@ -3497,7 +3499,7 @@ static CVal compile_array_constructor(Ctx *ctx, Expr *type_call, Expr **args, in
     tyg_val cargs[2] = { length.val, fill_bits };
     bool primitive = elem.kind == TY_INT64 || elem.kind == TY_INT32 ||
                      elem.kind == TY_FLOAT64 || elem.kind == TY_BOOL;
-    const char *allocfn = primitive ? "tash_array_with_len_atomic" : "tash_array_with_len";
+    const char *allocfn = primitive ? "stone_array_with_len_atomic" : "stone_array_with_len";
     tyg_val arr = runtime_call(ctx, allocfn, cargs, 2);
     return cval(arr, ty_array(elem));
 }
@@ -3525,7 +3527,7 @@ static CVal compile_is_a(Ctx *ctx, CVal base, Expr **args, int argc, int line) {
     ModuleDecl *src = program_find_module(ctx->c->prog, base.type.name);
     if (!src) fatal_line(line, "unknown trait '%s'", base.type.name);
     tyg_val tid_args[1] = { base.val };
-    tyg_val tid = runtime_call(ctx, "tash_trait_type", tid_args, 1);
+    tyg_val tid = runtime_call(ctx, "stone_trait_type", tid_args, 1);
     if (target.kind == TY_MODULE) {
         ModuleDecl *tm = program_find_module(ctx->c->prog, target.name);
         if (!tm) fatal_line(line, "unknown module type '%s'", target.name);
@@ -3580,8 +3582,8 @@ static CVal compile_trait_dispatch(Ctx *ctx, CVal base, const char *name,
         fatal_line(line, "trait '%s' has no implementing modules", trait->name);
     }
     tyg_val tid_args[1] = { base.val };
-    tyg_val tid = runtime_call(ctx, "tash_trait_type", tid_args, 1);
-    tyg_val data = runtime_call(ctx, "tash_trait_data", tid_args, 1);
+    tyg_val tid = runtime_call(ctx, "stone_trait_type", tid_args, 1);
+    tyg_val data = runtime_call(ctx, "stone_trait_data", tid_args, 1);
     tyg_local result_local = 0;
     if (ret.kind != TY_VOID) {
         result_local = new_local(ctx);
@@ -3748,7 +3750,7 @@ static CVal call_extended_instance(Ctx *ctx, ModuleDecl *m, const char *name,
                                    Expr **args, int argc, int line) {
     tyg_val size_v = iconst(ctx, TYG_I64, m->struct_size);
     tyg_val alloc_args[1] = { size_v };
-    tyg_val ptr = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+    tyg_val ptr = runtime_call(ctx, "stone_alloc", alloc_args, 1);
     return call_instance_method(ctx, m, ptr, name, args, argc, line);
 }
 
@@ -3952,7 +3954,7 @@ static tyg_val prepare_block_env(Ctx *ctx, BlockSpec *b) {
     if (slots == 0) return tyg_null(ctx->p);
     tyg_val size = iconst(ctx, TYG_I64, (int64_t)slots * 8);
     tyg_val a[1] = { size };
-    tyg_val envp = runtime_call(ctx, "tash_alloc", a, 1);
+    tyg_val envp = runtime_call(ctx, "stone_alloc", a, 1);
     tyg_local envl = new_local(ctx);
     store_local(ctx, envl, TYG_PTR, envp);
     for (int i = 0; i < b->capture_count; i++) {
@@ -4239,7 +4241,7 @@ static CVal compile_http_block_expr(Ctx *ctx, Expr *e) {
         fatal_line(e->line, "HTTP handler block expects one parameter: |context|");
     }
     resolve_module(ctx->c, m);
-    char *key = xasprintf("tash_http_context_handler_%d", ctx->c->anon_counter++);
+    char *key = xasprintf("stone_http_context_handler_%d", ctx->c->anon_counter++);
     DefDecl *h = xcalloc(1, sizeof(DefDecl));
     h->name = key;
     h->line = e->line;
@@ -4256,10 +4258,10 @@ static CVal compile_http_block_expr(Ctx *ctx, Expr *e) {
     }
     tyg_val fnptr = tyg_addr_of(ctx->p, tyg_at_sym(spec->sym, 0));
     tyg_val hargs[1] = { fnptr };
-    tyg_val handle = runtime_call(ctx, "tash_http_server_with_handler", hargs, 1);
+    tyg_val handle = runtime_call(ctx, "stone_http_server_with_handler", hargs, 1);
     tyg_val size_v = iconst(ctx, TYG_I64, m->struct_size);
     tyg_val alloc_args[1] = { size_v };
-    tyg_val ptr = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+    tyg_val ptr = runtime_call(ctx, "stone_alloc", alloc_args, 1);
     int fi = field_index(m, "handle");
     if (fi < 0) fatal_line(e->line, "module '%s' has no handle field", m->name);
     store_field_to_ptr(ctx, ptr, m, fi, cval(handle, ty_int64()));
@@ -4277,7 +4279,7 @@ static CVal compile_proc_lit(Ctx *ctx, Expr *e, Type *expected) {
     }
     Type ret = expected->args[pc];
     BlockSpec *block = build_block_spec(ctx, e);
-    char *key = xasprintf("tash_proc_%d", ctx->c->anon_counter++);
+    char *key = xasprintf("stone_proc_%d", ctx->c->anon_counter++);
     DefDecl *h = xcalloc(1, sizeof(DefDecl));
     h->name = key;
     h->line = e->line;
@@ -4302,7 +4304,7 @@ static CVal compile_proc_lit(Ctx *ctx, Expr *e, Type *expected) {
     tyg_val fnptr = tyg_addr_of(ctx->p, tyg_at_sym(spec->sym, 0));
     tyg_val env = prepare_block_env(ctx, block);
     tyg_val args[2] = { fnptr, env };
-    tyg_val proc = runtime_call(ctx, "tash_proc_new", args, 2);
+    tyg_val proc = runtime_call(ctx, "stone_proc_new", args, 2);
     return cval(proc, *expected);
 }
 
@@ -4391,7 +4393,7 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
                 FuncSpec *spec = ensure_block_method_spec(ctx, ext, me, block, false);
                 tyg_val sizev = iconst(ctx, TYG_I64, ext->struct_size);
                 tyg_val alloc_args[1] = { sizev };
-                tyg_val selfv = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+                tyg_val selfv = runtime_call(ctx, "stone_alloc", alloc_args, 1);
                 tyg_val prefix[1] = { selfv };
                 return invoke_block_spec(ctx, spec, prefix, 1, args, argc, block, e->line);
             }
@@ -4414,7 +4416,7 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
                 tyg_local tmp = new_local(ctx);
                 tyg_val sizev = iconst(ctx, TYG_I64, m->struct_size);
                 tyg_val alloc_args[1] = { sizev };
-                tyg_val ptr = runtime_call(ctx, "tash_alloc", alloc_args, 1);
+                tyg_val ptr = runtime_call(ctx, "stone_alloc", alloc_args, 1);
                 store_local(ctx, tmp, TYG_PTR, ptr);
                 emit_field_defaults(ctx, m, load_local(ctx, tmp, TYG_PTR));
                 tyg_val prefix[1] = { load_local(ctx, tmp, TYG_PTR) };
@@ -4565,7 +4567,7 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             CVal val;
             if (strcmp(op, "=") != 0) {
                 tyg_val ga[3] = { base.val, kb, kk };
-                tyg_val oldbits = runtime_call(ctx, "tash_hash_get", ga, 3);
+                tyg_val oldbits = runtime_call(ctx, "stone_hash_get", ga, 3);
                 CVal oldv = decode_payload(ctx, oldbits, vt);
                 CVal rhs = compile_expr(ctx, s->u.assign.value, &oldv.type);
                 CVal res = apply_binary_values(ctx, op[0] == '+' ? "+" : op[0] == '-' ? "-" : op[0] == '*' ? "*" : op[0] == '/' ? "/" : "%",
@@ -4576,7 +4578,7 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             }
             tyg_val vb = encode_payload(ctx, val);
             tyg_val sa[4] = { base.val, kb, vb, kk };
-            runtime_call(ctx, "tash_hash_set", sa, 4);
+            runtime_call(ctx, "stone_hash_set", sa, 4);
             return;
         }
         if (base.type.kind == TY_ARRAY || base.type.kind == TY_SLICE) {
@@ -4584,9 +4586,9 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             Type elem = base.type.args[0];
             CVal val;
             if (strcmp(op, "=") != 0) {
-                const char *getfn = "tash_slice_get";
+                const char *getfn = "stone_slice_get";
                 if (base.type.kind == TY_ARRAY) {
-                    getfn = ctx_is_unchecked(ctx, t) ? "tash_array_get_unchecked" : "tash_array_get_fast";
+                    getfn = ctx_is_unchecked(ctx, t) ? "stone_array_get_unchecked" : "stone_array_get_fast";
                 }
                 tyg_val ga[2] = { base.val, idx.val };
                 tyg_val oldbits = runtime_call(ctx, getfn, ga, 2);
@@ -4600,9 +4602,9 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
             }
             tyg_val bits = encode_payload(ctx, val);
             tyg_val sa[3] = { base.val, idx.val, bits };
-            const char *setfn = "tash_slice_set";
+            const char *setfn = "stone_slice_set";
             if (base.type.kind == TY_ARRAY) {
-                setfn = ctx_is_unchecked(ctx, t) ? "tash_array_set_unchecked" : "tash_array_set_fast";
+                setfn = ctx_is_unchecked(ctx, t) ? "stone_array_set_unchecked" : "stone_array_set_fast";
             }
             runtime_call(ctx, setfn, sa, 3);
             return;
@@ -4692,7 +4694,7 @@ static void emit_try_exit(Ctx *ctx) {
         TryFrame *f = ctx->try_stack;
         ctx->try_stack = f->prev;
         tyg_val ea[1] = { f->env };
-        runtime_call(ctx, "tash_try_end", ea, 1);
+        runtime_call(ctx, "stone_try_end", ea, 1);
         if (f->ensure_body != NULL) {
             compile_stmt_list(ctx, f->ensure_body);
             if (tyg_block_terminated(ctx->p)) break;
@@ -4774,7 +4776,7 @@ static CVal case_branch_result(Ctx *ctx, CVal v, Type *result, bool *have,
                                Type *expected, int line) {
     if (v.type.kind == TY_VOID) {
         if (ctx->void_as_empty_string) {
-            v = cval(runtime_call(ctx, "tash_str_empty", NULL, 0), ty_string());
+            v = cval(runtime_call(ctx, "stone_str_empty", NULL, 0), ty_string());
         } else {
             fatal_line(line, "expression branch has type Void");
         }
@@ -5690,7 +5692,7 @@ static bool build_access_guard(Ctx *ctx, Expr *e, LoopGuardInfo *info,
     }
     if (!found) {
         tyg_val arrp = load_local(ctx, bv->local, TYG_PTR);
-        len = runtime_call(ctx, "tash_array_len_fast", &arrp, 1);
+        len = runtime_call(ctx, "stone_array_len_fast", &arrp, 1);
         if (info->len_cache_count == info->len_cache_cap) {
             info->len_cache_cap = info->len_cache_cap ? info->len_cache_cap * 2 : 4;
             info->len_cache = xrealloc(info->len_cache,
@@ -5851,7 +5853,7 @@ static void compile_while_core(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, (LoopFrame){ 0 });
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
+    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
     compile_stmt_list(ctx, &s->u.while_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6006,7 +6008,7 @@ static void compile_do_while(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, frame);
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
+    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
     compile_stmt_list(ctx, &s->u.do_while_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6021,7 +6023,7 @@ static void compile_loop(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, (LoopFrame){ 0 });
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
+    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
     compile_stmt_list(ctx, &s->u.loop_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6095,7 +6097,7 @@ static void emit_counted_loop(Ctx *ctx, Type loop_type, CVal startv, CVal endv,
     emit_iter_cond_break(ctx, &frame);
     loop_push(ctx, frame);
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "tash_process_tick", NULL, 0);
+    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
     compile_stmt_list(ctx, body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6132,8 +6134,8 @@ static void compile_each(Ctx *ctx, Stmt *s) {
     tyg_local recv_local = new_local(ctx);
     store_local(ctx, recv_local, TYG_PTR, recv.val);
     tyg_val rpv = load_local(ctx, recv_local, TYG_PTR);
-    const char *lenfn = rt.kind == TY_HASH ? "tash_hash_len" :
-                        rt.kind == TY_ARRAY ? "tash_array_len" : "tash_slice_len";
+    const char *lenfn = rt.kind == TY_HASH ? "stone_hash_len" :
+                        rt.kind == TY_ARRAY ? "stone_array_len" : "stone_slice_len";
     tyg_val la[1] = { rpv };
     tyg_val lenv = runtime_call(ctx, lenfn, la, 1);
     tyg_local end_local = new_local(ctx);
@@ -6172,15 +6174,15 @@ static void compile_each(Ctx *ctx, Stmt *s) {
         tyg_val recvp = load_local(ctx, recv_local, TYG_PTR);
         if (rt.kind == TY_HASH) {
             tyg_val ka[2] = { recvp, idxv };
-            tyg_val kb = runtime_call(ctx, "tash_hash_key_at", ka, 2);
+            tyg_val kb = runtime_call(ctx, "stone_hash_key_at", ka, 2);
             CVal kv = decode_payload(ctx, kb, rt.args[0]);
             if (elem_local) store_local(ctx, elem_local, scalar_for_type(kv.type), kv.val);
             tyg_val va[2] = { recvp, idxv };
-            tyg_val vb = runtime_call(ctx, "tash_hash_value_at", va, 2);
+            tyg_val vb = runtime_call(ctx, "stone_hash_value_at", va, 2);
             CVal vv = decode_payload(ctx, vb, rt.args[1]);
             if (elem2_local) store_local(ctx, elem2_local, scalar_for_type(vv.type), vv.val);
         } else {
-            const char *getfn = rt.kind == TY_ARRAY ? "tash_array_get_fast" : "tash_slice_get";
+            const char *getfn = rt.kind == TY_ARRAY ? "stone_array_get_fast" : "stone_slice_get";
             tyg_val ga[2] = { recvp, idxv };
             tyg_val bits = runtime_call(ctx, getfn, ga, 2);
             CVal ev = decode_payload(ctx, bits, rt.args[0]);
@@ -6312,8 +6314,8 @@ static CVal compile_case_trait(Ctx *ctx, CVal sv, Expr *subject, CaseWhen *whens
     ModuleDecl *src = program_find_module(ctx->c->prog, sv.type.name);
     if (!src) fatal_line(line, "unknown trait '%s'", sv.type.name);
     tyg_val tid_args[1] = { sv.val };
-    tyg_val tid = runtime_call(ctx, "tash_trait_type", tid_args, 1);
-    tyg_val data = runtime_call(ctx, "tash_trait_data", tid_args, 1);
+    tyg_val tid = runtime_call(ctx, "stone_trait_type", tid_args, 1);
+    tyg_val data = runtime_call(ctx, "stone_trait_data", tid_args, 1);
     ModuleDecl **impls = NULL;
     int impl_count = 0;
     int total = ctx->c->prog->module_count;
@@ -6724,7 +6726,7 @@ static void compile_try_stmt(Ctx *ctx, Stmt *s) {
     StmtList *ensure_body = &s->u.try_stmt.ensure_body;
     bool has_rescue = s->u.try_stmt.has_rescue;
     bool has_ensure = s->u.try_stmt.has_ensure;
-    tyg_val env = runtime_call(ctx, "tash_try_begin", NULL, 0);
+    tyg_val env = runtime_call(ctx, "stone_try_begin", NULL, 0);
     tyg_val code = call_setjmp(ctx, env);
     tyg_val normal = cmp(ctx, TYG_EQ, code, iconst(ctx, TYG_I32, 0));
     tyg_if(ctx->p, normal);
@@ -6738,22 +6740,22 @@ static void compile_try_stmt(Ctx *ctx, Stmt *s) {
     ctx->try_stack = tf.prev;
     if (!tyg_block_terminated(ctx->p)) {
         tyg_val ea[1] = { env };
-        runtime_call(ctx, "tash_try_end", ea, 1);
+        runtime_call(ctx, "stone_try_end", ea, 1);
         if (has_ensure) compile_stmt_list(ctx, ensure_body);
     }
     tyg_else(ctx->p);
     if (!has_rescue) {
         if (has_ensure) compile_stmt_list(ctx, ensure_body);
         if (!tyg_block_terminated(ctx->p)) {
-            runtime_call(ctx, "tash_exc_reraise", NULL, 0);
+            runtime_call(ctx, "stone_exc_reraise", NULL, 0);
             tyg_trap(ctx->p);
         }
     } else if (has_ensure) {
-        tyg_val env2 = runtime_call(ctx, "tash_try_begin", NULL, 0);
+        tyg_val env2 = runtime_call(ctx, "stone_try_begin", NULL, 0);
         tyg_val code2 = call_setjmp(ctx, env2);
         tyg_val normal2 = cmp(ctx, TYG_EQ, code2, iconst(ctx, TYG_I32, 0));
         tyg_if(ctx->p, normal2);
-        tyg_val exc = runtime_call(ctx, "tash_exc_take", NULL, 0);
+        tyg_val exc = runtime_call(ctx, "stone_exc_take", NULL, 0);
         int saved_vars = ctx->var_count;
         if (s->u.try_stmt.rescue_var != NULL) {
             ctx_declare_local(ctx, s->u.try_stmt.rescue_var, ty_string(), exc);
@@ -6768,20 +6770,20 @@ static void compile_try_stmt(Ctx *ctx, Stmt *s) {
         ctx->try_stack = tf2.prev;
         ctx->var_count = saved_vars;
         if (!tyg_block_terminated(ctx->p)) {
-            runtime_call(ctx, "tash_exc_pop", NULL, 0);
+            runtime_call(ctx, "stone_exc_pop", NULL, 0);
             tyg_val ea2[1] = { env2 };
-            runtime_call(ctx, "tash_try_end", ea2, 1);
+            runtime_call(ctx, "stone_try_end", ea2, 1);
             compile_stmt_list(ctx, ensure_body);
         }
         tyg_else(ctx->p);
         compile_stmt_list(ctx, ensure_body);
         if (!tyg_block_terminated(ctx->p)) {
-            runtime_call(ctx, "tash_exc_reraise", NULL, 0);
+            runtime_call(ctx, "stone_exc_reraise", NULL, 0);
             tyg_trap(ctx->p);
         }
         tyg_endif(ctx->p);
     } else {
-        tyg_val exc = runtime_call(ctx, "tash_exc_take", NULL, 0);
+        tyg_val exc = runtime_call(ctx, "stone_exc_take", NULL, 0);
         int saved_vars = ctx->var_count;
         if (s->u.try_stmt.rescue_var != NULL) {
             ctx_declare_local(ctx, s->u.try_stmt.rescue_var, ty_string(), exc);
@@ -6789,7 +6791,7 @@ static void compile_try_stmt(Ctx *ctx, Stmt *s) {
         compile_stmt_list(ctx, rescue_body);
         ctx->var_count = saved_vars;
         if (!tyg_block_terminated(ctx->p)) {
-            runtime_call(ctx, "tash_exc_pop", NULL, 0);
+            runtime_call(ctx, "stone_exc_pop", NULL, 0);
         }
     }
     tyg_endif(ctx->p);
@@ -6948,7 +6950,7 @@ static FuncSpec *new_spec(Compiler *c, const char *key, DefDecl *decl, ModuleDec
 static char *mangle_generic(DefDecl *f, Subst *subst) {
     StrBuf sb;
     sb_init(&sb);
-    sb_puts(&sb, "tash_fn_");
+    sb_puts(&sb, "stone_fn_");
     sb_puts(&sb, f->name);
     for (int i = 0; i < f->forall_count; i++) {
         bool found = false;
@@ -6968,9 +6970,9 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
     if (generic) {
         key = mangle_generic(f, subst);
     } else if (strcmp(f->name, "main") == 0) {
-        key = xstrdup("tash_main");
+        key = xstrdup("stone_main");
     } else {
-        key = xasprintf("tash_fn_%s", f->name);
+        key = xasprintf("stone_fn_%s", f->name);
     }
     FuncSpec *existing = find_spec(ctx->c, key);
     if (existing) {
@@ -7001,7 +7003,7 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
 static char *mangle_generic_member(const char *prefix, ModuleDecl *m, DefDecl *d, Subst *subst) {
     StrBuf sb;
     sb_init(&sb);
-    sb_puts(&sb, "tash_");
+    sb_puts(&sb, "stone_");
     sb_puts(&sb, m->name);
     sb_puts(&sb, prefix);
     sb_puts(&sb, d->name);
@@ -7042,7 +7044,7 @@ static FuncSpec *ensure_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEntry *
     Subst local_subst = module_subst_merge(ctx, m, subst);
     Subst *use_subst = &local_subst;
     char *key = d->forall_count > 0 ? mangle_generic_member("_", m, d, subst)
-                                     : xasprintf("tash_%s_%s", m->name, d->name);
+                                     : xasprintf("stone_%s_%s", m->name, d->name);
     FuncSpec *existing = find_spec(ctx->c, key);
     if (existing) {
         free(key);
@@ -7082,7 +7084,7 @@ static FuncSpec *ensure_type_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEn
     Subst local_subst = module_subst_merge(ctx, m, subst);
     Subst *use_subst = &local_subst;
     char *key = d->forall_count > 0 ? mangle_generic_member("_type_", m, d, subst)
-                                     : xasprintf("tash_%s_type_%s", m->name, d->name);
+                                     : xasprintf("stone_%s_type_%s", m->name, d->name);
     FuncSpec *existing = find_spec(ctx->c, key);
     if (existing) {
         free(key);
@@ -7114,7 +7116,7 @@ static FuncSpec *ensure_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *t
 
 static FuncSpec *ensure_block_top_spec(Ctx *ctx, DefDecl *f, BlockSpec *block) {
     if (f->forall_count > 0) fatal_line(f->line, "generic functions with blocks are not supported");
-    char *key = xasprintf("tash_blk_%d", ctx->c->anon_counter++);
+    char *key = xasprintf("stone_blk_%d", ctx->c->anon_counter++);
     const char *saved_scope = ctx->c->scope;
     ctx->c->scope = NULL;
     Type ret = f->return_type ? resolve_type(ctx->c, f->return_type, NULL, f->line) : ty_void();
@@ -7136,7 +7138,7 @@ static FuncSpec *ensure_block_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *
                                           BlockSpec *block, bool init) {
     DefDecl *d = me->decl;
     if (d->forall_count > 0) fatal_line(d->line, "generic methods with blocks are not supported");
-    char *key = xasprintf("tash_blk_%d", ctx->c->anon_counter++);
+    char *key = xasprintf("stone_blk_%d", ctx->c->anon_counter++);
     const char *saved_scope = ctx->c->scope;
     ctx->c->scope = m->name;
     Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
@@ -7169,7 +7171,7 @@ static FuncSpec *ensure_block_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEn
                                                BlockSpec *block) {
     DefDecl *d = te->decl;
     if (d->forall_count > 0) fatal_line(d->line, "generic type methods with blocks are not supported");
-    char *key = xasprintf("tash_blk_%d", ctx->c->anon_counter++);
+    char *key = xasprintf("stone_blk_%d", ctx->c->anon_counter++);
     const char *saved_scope = ctx->c->scope;
     ctx->c->scope = m->name;
     Type ret = d->return_type ? resolve_type(ctx->c, d->return_type, NULL, d->line) : ty_void();
@@ -7269,7 +7271,7 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
         fatal_line(d->line, "function '%s' uses 'yield' but was called without a block", d->name);
     }
 
-    (void)runtime_call(&ctx, "tash_process_tick", NULL, 0);
+    (void)runtime_call(&ctx, "stone_process_tick", NULL, 0);
 
     int n = d->body.count;
     bool last_value = false;
@@ -7313,7 +7315,7 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
         if (spec->kind == FK_PROC && spec->ret_type.kind == TY_STRING) {
             v = compile_block_value(&ctx, &d->body, NULL, d->line);
             if (v.type.kind == TY_VOID) {
-                v = cval(runtime_call(&ctx, "tash_str_empty", NULL, 0), ty_string());
+                v = cval(runtime_call(&ctx, "stone_str_empty", NULL, 0), ty_string());
             } else {
                 v = coerce_value(&ctx, v, spec->ret_type, d->line);
             }
@@ -7332,7 +7334,7 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
                 tyg_ret_void(p);
             } else if (spec->kind == FK_PROC && spec->ret_type.kind == TY_STRING) {
                 persist_closure_captures(&ctx);
-                tyg_ret(p, runtime_call(&ctx, "tash_str_empty", NULL, 0));
+                tyg_ret(p, runtime_call(&ctx, "stone_str_empty", NULL, 0));
             } else {
                 fatal_line(d->line, "function '%s' may finish without returning %s", d->name, type_str(spec->ret_type));
             }
@@ -7355,7 +7357,7 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
 
     tyg_target target = emit_c ? tyg_c_target() : tyg_host_target();
     target.output = emit_c ? TYG_OUTPUT_C : TYG_OUTPUT_OBJECT;
-    c.m = tyg_module_new(target, "<tash>");
+    c.m = tyg_module_new(target, "<stone>");
     if (!c.m) fatal("tinygen: cannot create module for host target");
     tyg_module_language(c.m, 0x0C);
     tyg_c_header(c.m, "#include \"runtime.h\"\n#include \"runtime_inline.h\"\n");
@@ -7402,7 +7404,7 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
         script->name = xstrdup("<script>");
         script->body = prog->script;
         script->line = prog->script.items[0]->line;
-        (void)new_spec(&c, "tash_main", script, NULL, FK_SCRIPT, NULL, ty_int64(), NULL, 0, true, false);
+        (void)new_spec(&c, "stone_main", script, NULL, FK_SCRIPT, NULL, ty_int64(), NULL, 0, true, false);
     } else if (main_fn != NULL) {
         if (main_fn->forall_count > 0) fatal_line(main_fn->line, "main cannot be generic");
         (void)ensure_top_function(&bootstrap, main_fn, NULL);
@@ -7441,7 +7443,7 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
     }
 
     if (c.strlit_count > 0) {
-        tyg_sym tbl = tyg_symbol(c.m, "tash_app_strlits", TYG_SYM_GLOBAL);
+        tyg_sym tbl = tyg_symbol(c.m, "stone_app_strlits", TYG_SYM_GLOBAL);
         if (tbl != TYG_NO_SYM && tyg_data_begin(c.m, tbl, TYG_SECTION_DATA, 8) == 0) {
             for (size_t si = 0; si < c.strlit_cap; si++) {
                 if (c.strlits[si].text != NULL) tyg_data_ptr(c.m, c.strlits[si].lit, 0);

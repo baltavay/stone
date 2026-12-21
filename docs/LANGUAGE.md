@@ -1,12 +1,12 @@
-# Tash Language Reference (v0)
+# stone Language Reference (v0)
 
-**Tash** (source extension `.tash`, compiler `tashc`) is a statically typed,
+**stone** (source extension `.stone`, compiler `stonec`) is a statically typed,
 ahead-of-time compiled language with Ruby-like surface syntax, Crystal-like garbage-collected
 references, modules as the single user-defined type/mixin construct, and compile-time
 polymorphism. The backend is tinygen; generated programs are native objects or C99 plus a
 small C runtime and Boehm GC.
 
-This document describes both the language design and the exact v0 implemented by `tashc`.
+This document describes both the language design and the exact v0 implemented by `stonec`.
 Features that are part of the long-term C-parity target but not yet implemented are listed
 in the final Roadmap section and are **not** accepted by the v0 compiler.
 
@@ -37,8 +37,8 @@ in the final Roadmap section and are **not** accepted by the v0 compiler.
 Requirements: a C11 compiler, `make`, and Boehm GC (`libgc` / `gc.h`).
 
 ```sh
-make                     # builds tashc, chips, tash-lsp and runtime.o
-./build/tashc examples/hello.tash -o hello
+make                     # builds stonec, chips, stone-lsp and runtime.o
+./build/stonec examples/hello.stone -o hello
 ./hello
 ```
 
@@ -46,18 +46,18 @@ Compiler modes:
 
 | Command | Backend | Notes |
 |---|---|---|
-| `tashc input.tash -o out` | tinygen native object + `runtime.o` | default; fast compile |
-| `tashc --release input.tash -o out` | tinygen C99 → `cc -O2` + `runtime.c` | optimized release |
-| `tashc --emit-c input.tash -o out.c` | tinygen C99 only | writes generated C, does not link |
-| `tashc --check input.tash` | type-check only | parses, resolves `require`s, type-checks, emits diagnostics, links nothing |
-| `tashc --check --json-diagnostics input.tash` | type-check only | same as `--check` but diagnostics are one JSON object per line |
-| `tashc --check --library input.tash` | type-check only | allow a library file with no top-level statements/`def main` |
-| `tashc --check --override path source input.tash` | type-check only | use `source` instead of disk contents for required file `path` (editor unsaved buffers) |
+| `stonec input.stone -o out` | tinygen native object + `runtime.o` | default; fast compile |
+| `stonec --release input.stone -o out` | tinygen C99 → `cc -O2` + `runtime.c` | optimized release |
+| `stonec --emit-c input.stone -o out.c` | tinygen C99 only | writes generated C, does not link |
+| `stonec --check input.stone` | type-check only | parses, resolves `require`s, type-checks, emits diagnostics, links nothing |
+| `stonec --check --json-diagnostics input.stone` | type-check only | same as `--check` but diagnostics are one JSON object per line |
+| `stonec --check --library input.stone` | type-check only | allow a library file with no top-level statements/`def main` |
+| `stonec --check --override path source input.stone` | type-check only | use `source` instead of disk contents for required file `path` (editor unsaved buffers) |
 
 Rich diagnostics report `file:line:column`, the offending source line, and a caret span;
-see §15. `make test` builds everything and runs `./build/tash spec`, which discovers
-`spec/**/*_spec.tash` and executes the Crystal-style spec suite. Run specific files with
-`./build/tash spec spec/compiler_spec.tash`; `--release`, `--verbose`, `--fail-fast`, and
+see §15. `make test` builds everything and runs `./build/stone spec`, which discovers
+`spec/**/*_spec.stone` and executes the Crystal-style spec suite. Run specific files with
+`./build/stone spec spec/compiler_spec.stone`; `--release`, `--verbose`, `--fail-fast`, and
 `-e <pattern>` are supported.
 
 The compiler itself is written in C11 (`compiler/`), vendored tinygen
@@ -144,8 +144,8 @@ Rules:
 
 A program consists of source files loaded via compile-time `require`.
 
-```tash
-require "./lib/greeter"     # path relative to this file; ".tash" may be omitted
+```stone
+require "./lib/greeter"     # path relative to this file; ".stone" may be omitted
 
 module Point
   ...
@@ -161,19 +161,19 @@ end
 - `require` is compile-time and idempotent: each resolved file is parsed once and its
   declarations added to the program. There is no runtime require/load.
 - A relative require may point to a directory (`require "./models"`); the compiler
-  recursively loads every `.tash` file beneath it in sorted path order. This enables a
-  Rails-style single application manifest (for example `src/application.tash` requiring
+  recursively loads every `.stone` file beneath it in sorted path order. This enables a
+  Rails-style single application manifest (for example `src/application.stone` requiring
   `./core`, `./public`, `./admin`) so individual source files do not need their own
   `require` directives.
 - Relative requires (`require "./lib/greeter"`) resolve from the requiring file. A bare
   `require "name"` first tries a file relative to the requiring source, then resolves an
-  installed chip: `chips/<name>/src/<name>.tash` (with fallbacks `src/lib.tash`,
-  `<name>.tash`, `lib.tash`, `main.tash`); `require "name/sub"` resolves
-  `chips/name/src/sub.tash` (or `chips/name/src/name/sub.tash`).
+  installed chip: `chips/<name>/src/<name>.stone` (with fallbacks `src/lib.stone`,
+  `<name>.stone`, `lib.stone`, `main.stone`); `require "name/sub"` resolves
+  `chips/name/src/sub.stone` (or `chips/name/src/name/sub.stone`).
 - Chips are fetched into `<project>/chips/` by `chips install`; see §5.3.
 - Duplicate module, top-level function, or alias names are compile errors.
 - **Top-level statements are allowed** alongside declarations, like Crystal/Ruby:
-  ```tash
+  ```stone
   puts "Hello, world!"
   ```
   If a program has any top-level executable statements, they form an implicit script entry
@@ -192,7 +192,7 @@ end
 
 ### 5.1 Functions
 
-```tash
+```stone
 def add(a : Int, b : Int) : Int
   a + b
 end
@@ -212,7 +212,7 @@ end
 
 ### 5.2 Generic functions
 
-```tash
+```stone
 def identity(x : T) : T forall T
   x
 end
@@ -236,7 +236,7 @@ end
 
 ### 5.3 Chips and package requires
 
-Tash's package manager is `chips` (built as `build/chips` by `make`), modeled after
+stone's package manager is `chips` (built as `build/chips` by `make`), modeled after
 Crystal's shards. A project has a `chips.yml`, a generated `chips.lock`, and dependencies
 installed into `chips/<name>/`.
 
@@ -262,7 +262,7 @@ make
 ./build/chips version
 
 # app source:
-require "greeter"          # loads chips/greeter/src/greeter.tash
+require "greeter"          # loads chips/greeter/src/greeter.stone
 puts Greeter.message
 ```
 
@@ -274,7 +274,7 @@ puts Greeter.message
   transitive dependencies, clones into temporary directories, checks out the selected ref,
   records resolved commit SHAs in `chips.lock`, and moves repositories to `chips/<name>`.
   Existing locked commits are reused on a repeat install; `chips update` ignores them.
-- A chip repository provides its Tash entry at `src/<chip-name>.tash` (alternate fallback
+- A chip repository provides its stone entry at `src/<chip-name>.stone` (alternate fallback
   paths are listed above), and may `require` other chips by name. Relative requires inside a
   chip resolve relative to the chip file, then fallback to chip resolution.
 - Duplicate dependency names from different sources are an error; cycles are broken by the
@@ -285,12 +285,12 @@ puts Greeter.message
 
 ### 5.4 Standard library (`std`)
 
-Tash ships a deliberately small standard library in the compiler repository's `std/`
+stone ships a deliberately small standard library in the compiler repository's `std/`
 directory. It is organized by nested module domain:
 
 - `std/core/` — `Std::Core::Math`, `Std::Core::String`, `Std::Core::Assert`
   (the top-level `Std::Math`/`Std::String`/`Std::Assert` names remain available as
-  compatibility wrappers via `std/math.tash`, etc.)
+  compatibility wrappers via `std/math.stone`, etc.)
 - `std/data/` — `Std::Json`, `Std::Sqlite`, `Std::Redis`
 - `std/system/` — `Std::App`, `Std::Auth`, `Std::Buf`, `Std::Cache`, `Std::Crypto`,
   `Std::Env`, `Std::Ets`, `Std::Fs`, `Std::Html`, `Std::Image`, `Std::Node`, `Std::Process`, `Std::Session`,
@@ -299,14 +299,14 @@ directory. It is organized by nested module domain:
   `Std::Http::CookieJar`, `Std::Http::Status`, `Std::Http::Mime`,
   `Std::Http::Upload`, `Std::Http::Form`, `Std::Http::Multipart`,
   `Std::Http::Request`, `Std::Http::Response`, `Std::Http::Context`,
-  `Std::Http::Server` (split into one file per nested module; `std/http.tash` is the manifest)
-- `std/web/` — `Std::Web::*` MVC/router/middleware modules (`std/web.tash` manifest)
+  `Std::Http::Server` (split into one file per nested module; `std/http.stone` is the manifest)
+- `std/web/` — `Std::Web::*` MVC/router/middleware modules (`std/web.stone` manifest)
 
-A directory require loads every `.tash` file below it in sorted order, so
+A directory require loads every `.stone` file below it in sorted order, so
 `require "std/core"` loads all core modules at once. Existing module-focused paths keep
 working through thin wrapper files:
 
-```tash
+```stone
 require "std"                  # umbrella: math, string, assert, json, sqlite, redis, http, web
 require "std/core"             # canonical nested core modules
 require "std/math"             # compatibility wrapper for Std::Math
@@ -354,9 +354,9 @@ Behavior notes:
 `Std::Json` is a strict JSON parser/serializer backed by `runtime/std_runtime.c`. JSON values
 are opaque GC-managed `Int` handles; errors are returned as `Result(Int, String)`:
 
-```tash
+```stone
 require "std/json"
-r = Std::Json.parse("{\"name\":\"tash\",\"nums\":[1,2,3]}")
+r = Std::Json.parse("{\"name\":\"stone\",\"nums\":[1,2,3]}")
 if r.err?
   panic(r.error)
 end
@@ -375,7 +375,7 @@ puts Std::Json.stringify(v)
 
 Both clients are runtime-backed handles (`Int`) with `Result` errors:
 
-```tash
+```stone
 require "std/sqlite"
 db = Std::Sqlite.open("app.sqlite").value
 Std::Sqlite.exec(db, "CREATE TABLE IF NOT EXISTS t(id INTEGER PRIMARY KEY, name TEXT)")
@@ -390,16 +390,16 @@ Std::Sqlite.close(db)
 `exec` returns affected rows; `query` materializes rows/columns; `is_null` distinguishes SQL
 NULLs. `Std::Redis` speaks RESP2 over a TCP socket (`connect(host, port)` returns a connection
 handle): `cmd(conn, "PING")`, `set`, `get` (nil becomes `""`), `del`, `close`. RESP arrays are
-not supported by `cmd` yet. Linking a Tash binary requires `-lsqlite3` and `-pthread` (the
-normal `tashc` commands handle this).
+not supported by `cmd` yet. Linking a stone binary requires `-lsqlite3` and `-pthread` (the
+normal `stonec` commands handle this).
 
 ### HTTP server (Crystal-style handler)
 
 `Std::Http` is a nonblocking epoll HTTP/1.1 server with keep-alive, a worker-thread pool
-(default worker count = CPU count capped at 8; override with `TASH_HTTP_WORKERS`), compiled
+(default worker count = CPU count capped at 8; override with `STONE_HTTP_WORKERS`), compiled
 context handlers, and a Crystal-like API:
 
-```tash
+```stone
 require "std/http"
 
 server = Std::Http::Server.new do |context|
@@ -440,9 +440,9 @@ server.listen
 
 ### Processes and concurrency (`std/process`)
 
-Tash processes are BEAM-inspired lightweight processes with isolated stacks and mailboxes,
+stone processes are BEAM-inspired lightweight processes with isolated stacks and mailboxes,
 scheduled onto a pool of pthread scheduler workers. The runtime exposes a preemptive
-reduction counter (`tash_process_tick` at function entries and loop backedges), a timer
+reduction counter (`stone_process_tick` at function entries and loop backedges), a timer
 thread for `sleep`/receive timeouts, copied string messages, and copied structured terms
 (`Std::Term`). API design compares with
 the common models:
@@ -453,16 +453,16 @@ the common models:
 | Elixir | `spawn(fn -> ... end)` | `send(pid, msg)` | `receive do ... after ... end` |
 | Crystal | `spawn do ... end` (fiber) | `Channel#send` | `Channel#receive`, `select` |
 | Go | `go f()` (goroutine) | `ch <- v` | `<-ch`, `select` |
-| Tash | `Std::Process.spawn do ... end` | `Std::Process.send(pid, msg)` | `Std::Process.receive` / `receive_timeout` / `receive_if` |
+| stone | `Std::Process.spawn do ... end` | `Std::Process.send(pid, msg)` | `Std::Process.receive` / `receive_timeout` / `receive_if` |
 
-Tash deliberately adds no keywords or operators for concurrency: `!` is unary boolean
+stone deliberately adds no keywords or operators for concurrency: `!` is unary boolean
 negation, `yield` is the existing block keyword, and `receive`/`send` are ordinary method
 names. Spawn uses the existing trailing `do ... end` block → `Proc(Void)` conversion.
 `case` dispatches on received values, and a predicate-based `receive_if` gives selective
 receive without introducing pattern-matching syntax. Pids are opaque `Int` handles, matching
 other standard-library runtime handles.
 
-```tash
+```stone
 require "std/process"
 
 main = Std::Process.current
@@ -481,7 +481,7 @@ end
 
 - `Std::Process.spawn(f : Proc(Void)) : Int` and `spawn_named(name, f)` return a pid.
 - `spawn_dirty(f)` and `spawn_dirty_named(name, f)` place the process on a dedicated dirty
-  scheduler pool (`TASH_DIRTY_SCHEDULERS`, default 4, capped at 32) so blocking C/FFI work
+  scheduler pool (`STONE_DIRTY_SCHEDULERS`, default 4, capped at 32) so blocking C/FFI work
   does not occupy a normal scheduler worker. Dirty processes support the same links,
   monitors, mailboxes, timers, and failure containment as normal processes.
 - `send(pid, message : String) : Bool` copies the string into the target mailbox; a message
@@ -564,10 +564,10 @@ end
   local mailboxes; `disconnect` closes a remote link and `stop` closes the listener and
   all links. Node listeners and outgoing sends run on dedicated threads/blocking
   workers, not scheduler workers.
-- `TASH_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
-  at 32/64); `TASH_PROCESS_STACK_MAX_KB` sets the per-process stack limit (default
-  64 KiB, 1–16384 KiB); `TASH_PROCESS_STACK_KB` is a fallback limit when
-  `TASH_PROCESS_STACK_MAX_KB` is unset. Process stacks are carved from shared
+- `STONE_PROCESS_SCHEDULERS` overrides the scheduler worker count (default CPU count, capped
+  at 32/64); `STONE_PROCESS_STACK_MAX_KB` sets the per-process stack limit (default
+  64 KiB, 1–16384 KiB); `STONE_PROCESS_STACK_KB` is a fallback limit when
+  `STONE_PROCESS_STACK_MAX_KB` is unset. Process stacks are carved from shared
   power-of-two-slot mmap arenas (one VMA per arena, pages committed on touch, returned
   with `MADV_DONTNEED` on exit); runtime ticks enforce the stack limit and fail only the
   offending process with `stack_overflow` instead of crashing the runtime. Parked
@@ -575,8 +575,8 @@ end
   with `MADV_DONTNEED`, restoring the same virtual stack on resume; idle processes
   therefore need only a few hundred bytes of physical memory instead of a stack page.
   `Std::Process.info` reports `stack_bytes` (peak used) and `stack_reserved_bytes` (slot
-  size); `TASH_PROCESS_MAX` caps live processes (default 100000); `TASH_DIRTY_SCHEDULERS`
-  sizes the lazy dirty scheduler pool (default 4); `TASH_BLOCKING_WORKERS` sizes the
+  size); `STONE_PROCESS_MAX` caps live processes (default 100000); `STONE_DIRTY_SCHEDULERS`
+  sizes the lazy dirty scheduler pool (default 4); `STONE_BLOCKING_WORKERS` sizes the
   lazy C-work offload pool (default 4). Blocking filesystem calls (`Std::Fs.read`,
   `write`, `copy`, `list`, `run`, `capture`, `remove`), SQLite calls (`open`,
   `exec`, `query`), bcrypt hash/verify, and Redis connect/command calls called from
@@ -590,12 +590,12 @@ worker through an eventfd completion queue. HTTP/2 streams are multiplexed per
 connection and responses are submitted on the owning worker when each handler process
 finishes; connection teardown is deferred while streams are pending. Stream/WebSocket
 callbacks also run in isolated lightweight processes and socket waits park the process.
-A Tash-level `panic` or uncaught exception returns 500 or closes that connection without
+A stone-level `panic` or uncaught exception returns 500 or closes that connection without
 terminating the server. SSE and WebSocket callbacks run directly as lightweight processes
 (no per-connection pthread); a runtime cleanup callback closes the socket if the handler
 exits or panics. Implementation limits: structured `Std::Term` values cover atoms,
 strings, binaries, integers, floats, pids, tuples, lists, and maps, but not functions or
-references; Boehm GC and Tash objects are shared rather than per-process isolated, so native
+references; Boehm GC and stone objects are shared rather than per-process isolated, so native
 crashes/segfaults and capabilities that escape the process heap are not containable;
 per-process heaps and broader automatic classification of arbitrary C calls are
 not yet implemented (known blocking filesystem/SQLite calls are offloaded
@@ -607,7 +607,7 @@ page-backed slot arenas, avoiding per-process VMAs and syscalls; pages are commi
 lazily and released on process exit. A stackful C stack still costs at least one OS page
 per live process; BEAM-scale millions at BEAM-level density would require stackless or
 segmented stacks and per-process heaps. Stream/WebSocket socket waits park
-the handler process through a central I/O poller (`tash_process_await_fd`) instead of
+the handler process through a central I/O poller (`stone_process_await_fd`) instead of
 holding a scheduler worker inside `poll()`; the HTTP request listener still uses a pthread
 epoll worker pool, and other blocking calls can use `spawn_dirty`.
 
@@ -615,7 +615,7 @@ epoll worker pool, and other blocking calls can use `spawn_dirty`.
 
 `Std::Web` is a small Kemal/router.cr-style framework layered on `Std::Http`:
 
-```tash
+```stone
 require "std/web"
 
 module Auth
@@ -681,10 +681,10 @@ app.run(3004)
 
 #### MVC bases
 
-Tash has no classes, so MVC building blocks are fieldless helper modules that operate
+stone has no classes, so MVC building blocks are fieldless helper modules that operate
 on fields declared by the concrete controller/view/model module:
 
-```tash
+```stone
 module UsersController
   include Std::Web::Controller
   ctx : Std::Web::Context
@@ -745,7 +745,7 @@ end
   SQLite mutex contention across HTTP workers.
 - String methods: `strip`, `downcase` (ASCII + Cyrillic), and `to_i`.
 - `Std::Auth.bcrypt_verify(password, hash)` verifies bcrypt hashes (`crypt_r`); requires
-  linking `-lcrypt` (included by `tashc`).
+  linking `-lcrypt` (included by `stonec`).
 - `Std::Session.create(user_id, ttl_seconds)` returns an opaque session token;
   `Std::Session.user_id(token)` resolves it (0 if missing/expired); `Std::Session.destroy(token)`
   revokes it. The store is in-process with a mutex.
@@ -759,7 +759,7 @@ end
 Run the hello-world server and benchmark:
 
 ```sh
-./build/tashc --release examples/hello_web.tash -o build/hello_web
+./build/stonec --release examples/hello_web.stone -o build/hello_web
 ./build/hello_web &                    # port 8080
 oha -z 5s -c 16 --no-tui http://127.0.0.1:8080/
 bash bench/hello_web.sh                # builds, verifies, prints JSON metrics
@@ -767,9 +767,9 @@ bash bench/hello_web.sh                # builds, verifies, prints JSON metrics
 
 Resolution order for a `require` string is: relative to the requiring file, then the built-in
 `std` tree (only for `require "std"` and `std/...`), then installed chips. The compiler finds
-`std/` relative to the compiler executable's repository root (or `TASH_ROOT` if set), so it
-works when compiling from any working directory. Numeric/utility modules are pure Tash; JSON,
-SQLite, Redis, and HTTP live in the C runtime (`runtime/std_runtime.c`) because Tash v0 has no
+`std/` relative to the compiler executable's repository root (or `STONE_ROOT` if set), so it
+works when compiling from any working directory. Numeric/utility modules are pure stone; JSON,
+SQLite, Redis, and HTTP live in the C runtime (`runtime/std_runtime.c`) because stone v0 has no
 arrays/maps/FFI yet. Other domain modules should be created by users or as chips, not added to
 std by default.
 
@@ -780,7 +780,7 @@ std by default.
 There is no `class` or `struct`. `module` is the sole user declaration that can hold state
 and behavior.
 
-```tash
+```stone
 module Named
   def label : String
     "name=#{@name}"
@@ -815,7 +815,7 @@ end
 Modules can be nested or declared with a qualified path. The runtime/type name is the full
 `::` path; nested names are namespaces for types, type methods, instance methods, and mixins.
 
-```tash
+```stone
 module Outer
   module Mixin
     def label : String
@@ -911,7 +911,7 @@ x : Outer::Thing = t
   methods into the top-level script and top-level function scope, so they can be called
   without a receiver (type methods win if a module defines both with the same name;
   instance methods of modules with fields are not imported):
-  ```tash
+  ```stone
   module Dsl
     def self.greet(name : String) : Void
       puts "hi #{name}"
@@ -930,7 +930,7 @@ x : Outer::Thing = t
 - Any user function, instance method, type method, extended method, or block-taking
   `Module.new` initializer can be called with a trailing `do |params| ... end` block.
   Parentheses and parentheses-free call forms both work:
-  ```tash
+  ```stone
   def with_value(x : Int) : Int
     yield x * 2
   end
@@ -961,7 +961,7 @@ x : Outer::Thing = t
   variables persist across calls on the same Proc object. Call them with `p.call(args)`.
   A trailing `do ... end` block passed to a parameter of type `Proc(...)` is automatically
   converted to a Proc value, so blocks can be stored or forwarded:
-  ```tash
+  ```stone
   def apply(x : Int, f : Proc(Int, Int)) : Int
     f.call(x)
   end
@@ -993,7 +993,7 @@ x : Outer::Thing = t
 
 ## 7. Polymorphism
 
-Tash has no implementation inheritance. Polymorphism has four forms: monomorphized
+stone has no implementation inheritance. Polymorphism has four forms: monomorphized
 generics, static `includes` constraints, module traits with optional runtime interface
 values, and closed tagged unions.
 
@@ -1015,7 +1015,7 @@ static structural-style behavior without virtual tables.
 A module declaring an `abstract def` is a **trait module**. `abstract def` writes only the
 signature (no body and no `end` line):
 
-```tash
+```stone
 module Named
   abstract def label : String
 
@@ -1055,7 +1055,7 @@ end
 
 Using a trait module as a type creates a **trait/interface value**:
 
-```tash
+```stone
 def label_of(x : Named) : String
   x.label
 end
@@ -1087,7 +1087,7 @@ rects : Array(Named) = [Circle.new, Rect.new]
 
 ### 7.4 Tagged unions and `case`
 
-```tash
+```stone
 alias Shape = Circle | Rect
 
 def area_of(s : Shape) : Float
@@ -1128,7 +1128,7 @@ classes; tagged unions remain the closed set-of-types alternative.
 
 ### If / elsif / else, unless, ternary, modifiers
 
-```tash
+```stone
 if x < 0
   return "negative"
 elsif x == 0
@@ -1172,7 +1172,7 @@ end
 
 ### Loops
 
-```tash
+```stone
 while i <= n do
   total += i
   i += 1
@@ -1254,7 +1254,7 @@ end
 
 ### Case / switch
 
-```tash
+```stone
 case n
 when 1, 2
   puts "low"
@@ -1338,11 +1338,11 @@ end
 
 ## 10. Error handling
 
-Tash keeps explicit value-based errors (`Result`/`Option`/`try`/`panic`) and also provides
+stone keeps explicit value-based errors (`Result`/`Option`/`try`/`panic`) and also provides
 Ruby-style exceptions (`raise`/`rescue`/`ensure`) backed by runtime `setjmp`/`longjmp`
 handlers. Exceptions can be raised across function and method calls and caught at a
 `begin ... rescue ... ensure ... end` block:
-```tash
+```stone
 begin
   risky()
 rescue => e
@@ -1358,7 +1358,7 @@ handler. Uncaught exceptions print `Unhandled exception: <message>` to stderr an
 current process; the main process exits 1, while worker processes are contained by the
 process runtime. Handler state travels with the process across scheduler threads.
 
-```tash
+```stone
 module ParseError
   msg : String
   def initialize(@msg : String)
@@ -1436,7 +1436,7 @@ end
 
 - Runtime (`runtime/runtime.c` + `runtime/runtime.h`) is C linked into every executable.
 - GC is the Boehm conservative non-moving collector (`libgc`): allocations via
-  `GC_MALLOC`/`GC_MALLOC_ATOMIC`; `tash_alloc` returns zeroed memory; cycles are traced and
+  `GC_MALLOC`/`GC_MALLOC_ATOMIC`; `stone_alloc` returns zeroed memory; cycles are traced and
   collected; there are no finalizers/destructors and no manual free.
 - Module instances, strings, string interpolation results, and union boxes are GC-managed.
 - Because Boehm is conservative and non-moving, raw pointers into managed memory remain
@@ -1453,9 +1453,9 @@ end
 ## 12. Compilation model
 
 ```
-.tash files
+.stone files
   → lexer (compiler/lexer.c)
-  → recursive-descent parser → AST (compiler/parser.c, compiler/tashc.h)
+  → recursive-descent parser → AST (compiler/parser.c, compiler/stonec.h)
   → module/alias resolution + mixin flattening + ivar validation
   → integrated type checker + tinygen IR emitter (compiler/codegen.c)
        - monomorphizes generic functions
@@ -1466,10 +1466,10 @@ end
   → link with C runtime + Boehm GC (cc ... -lgc)
 ```
 
-- `tashc` (C11) links tinygen statically (`build/tinygen.o`); the runtime is prebuilt into
+- `stonec` (C11) links tinygen statically (`build/tinygen.o`); the runtime is prebuilt into
   `build/runtime.o` for native-object links and compiled directly from source in
   `--release` mode with `-O2`.
-- Top-level script statements become an implicit `tash_main` procedure (returning 0), or an
+- Top-level script statements become an implicit `stone_main` procedure (returning 0), or an
   explicit `def main : Int` is used when there are no top-level statements.
 - Every source function/type method/module method becomes a direct tinygen procedure with
   a static signature. No runtime symbol resolution, reflection, or interpreter is involved.
@@ -1552,7 +1552,7 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
 - Ruby/Crystal-style top-level script entry point (no `main` or `return 0` required);
   explicit `def main : Int` fallback when the program has no top-level statements.
 - Top-level compile-time `require` with file deduplication and duplicate-declaration errors;
-  bare `require "name"` resolves installed chips (`chips/<name>/src/<name>.tash`);
+  bare `require "name"` resolves installed chips (`chips/<name>/src/<name>.stone`);
   `require "std"` / `require "std/<module>"` resolves the built-in minimal standard library.
 - Nested modules / `::` namespaces with qualified access, lexical name lookup, qualified
   types/includes/extends/constraints, and nested module declarations.
@@ -1617,31 +1617,31 @@ Keywords are contextual identifiers; newlines are significant outside parenthese
   to the originating file; parser/lexer and quoted semantic names get precise columns.
 - `--json-diagnostics` machine-readable diagnostics (`severity`, `message`, `file`, `line`,
   `column`, `length`, `lineText`).
-- `build/tash-lsp`: stdio JSON-RPC language server with full-text sync, diagnostics pushed
+- `build/stone-lsp`: stdio JSON-RPC language server with full-text sync, diagnostics pushed
   on open/change, hover, go-to-definition, document symbols, and keyword/builtin completion.
-- Tree-sitter grammar plus highlight queries under `editors/tree-sitter-tash/`.
-- Crystal-style spec framework (`require "spec"`, `tash spec`): `describe`/`context`,
+- Tree-sitter grammar plus highlight queries under `editors/tree-sitter-stone/`.
+- Crystal-style spec framework (`require "spec"`, `stone spec`): `describe`/`context`,
   `it`, `before_all`/`after_all`/`before_each`/`after_each`, `pending`/`skip`,
   `expect(x).to` / `.not_to` matchers (`eq`, `be_true`, `be_false`, `contain`,
   `start_with`, `end_with`, `be_empty`, `be_close`, `raise_error`), `expect_raises`,
   filtering (`-e`), `--fail-fast`, `--verbose`, Crystal-like failure/error reporting and
-  nonzero exit status. The suite lives in `spec/**/*_spec.tash` and runs via `make test`
-  (`./build/tash spec`, alias of `./build/tashc spec`).
+  nonzero exit status. The suite lives in `spec/**/*_spec.stone` and runs via `make test`
+  (`./build/stone spec`, alias of `./build/stonec spec`).
   Positive tests for hello, polymorphism (native + release), control flow, required files,
   primitives/features (Int32, Float, Bool, fields, compound assignment, interpolation,
   comparisons), all Ruby-style loops (native + release), conditionals/ternary/expression
   if/case/switches (native + release), union switches (native + release), error handling
   (native + release), namespace/qualified-name tests (native + release), panic/unwrap
   runtime failures, explicit-main exit status, generic module include substitution;
-  `spec/chips_spec.tash` covers install/transitive/lock/update/list/init via local git
-  repos; `spec/std_spec.tash` covers the core std modules in native/release modes,
+  `spec/chips_spec.stone` covers install/transitive/lock/update/list/init via local git
+  repos; `spec/std_spec.stone` covers the core std modules in native/release modes,
   individual submodule loading, assertion and negative-exponent panics, and missing std
-  module diagnostics; `spec/extended_std_spec.tash` covers String methods, JSON
+  module diagnostics; `spec/extended_std_spec.stone` covers String methods, JSON
   parse/build/stringify/errors (including release), SQLite, Redis (when reachable), and
   the Crystal-style HTTP context handler (dynamic path/query/status/print, bind_tcp
-  output, clean max-request shutdown); `spec/tooling_spec.tash` covers diagnostics, LSP,
-  formatter, linter and tree-sitter; `spec/web_spec.tash` covers the web framework and
-  `spec/spec_spec.tash` covers the spec runner itself; negative tests for
+  output, clean max-request shutdown); `spec/tooling_spec.stone` covers diagnostics, LSP,
+  formatter, linter and tree-sitter; `spec/web_spec.stone` covers the web framework and
+  `spec/spec_spec.stone` covers the spec runner itself; negative tests for
   constraint violation, missing mixin field, conflicting mixin methods, bad union member,
   `break`/`redo` outside a loop, non-integer `for` range, non-integer `.times` receiver,
   missing expression-else, zero step, `unless elsif`, unsupported module value-case subject,
@@ -1680,11 +1680,11 @@ values without reintroducing subclassing.
 
 ### Compiler diagnostics
 
-`tashc` prints human-readable diagnostics to stderr:
+`stonec` prints human-readable diagnostics to stderr:
 
 ```text
 error: unknown variable 'unknown_var'
- --> /tmp/diag_probe.tash:3:8
+ --> /tmp/diag_probe.stone:3:8
   |
 3 |   puts unknown_var
   |        ^^^^^^^^^^^
@@ -1697,17 +1697,17 @@ error: unknown variable 'unknown_var'
 - `--json-diagnostics` instead writes one JSON object per line:
 
 ```json
-{"severity":"error","message":"unknown variable 'unknown_var'","file":"/tmp/diag_probe.tash","line":3,"column":8,"length":11,"lineText":"  puts unknown_var"}
+{"severity":"error","message":"unknown variable 'unknown_var'","file":"/tmp/diag_probe.stone","line":3,"column":8,"length":11,"lineText":"  puts unknown_var"}
 ```
 
 `--check` performs parsing, `require` resolution, and type checking without emitting C or
 linking, which makes it suitable for editors and CI.
 
-### `tash-lsp`
+### `stone-lsp`
 
-`build/tash-lsp` speaks LSP over stdio using `Content-Length` framing. It detects a project
-entrypoint (`app.tash`/`main.tash` in the directory tree) that actually requires the open
-module (following both file and directory requires), checks that project with `tashc --check
+`build/stone-lsp` speaks LSP over stdio using `Content-Length` framing. It detects a project
+entrypoint (`app.stone`/`main.stone` in the directory tree) that actually requires the open
+module (following both file and directory requires), checks that project with `stonec --check
 --library --json-diagnostics --override <open-path> <temp-copy>`, and publishes diagnostics
 belonging to the open file. Standalone
 library files are checked with `--library`, so module-only files do not report “no top-level
@@ -1728,8 +1728,8 @@ Supported capabilities:
   visibility and `abstract def`, and aliases)
 - `textDocument/completion` (keywords and builtins)
 
-It locates the compiler via `TASH_LSP_TASHC` or a `tashc` binary next to itself.
-Lint diagnostics are published with `source: "tash-lint"` and severity warning.
+It locates the compiler via `STONE_LSP_STONEC` or a `stonec` binary next to itself.
+Lint diagnostics are published with `source: "stone-lint"` and severity warning.
 `textDocument/formatting` is supported (`documentFormattingProvider: true`) and handled
 immediately even while a background compiler check is running. A project entrypoint is
 cached per open document; the compiler runs in a child process and is cancelled/replaced
@@ -1738,9 +1738,9 @@ Compiler-side support for project checks lives in `--check --library` and `--ove
 <path> <source>`; the override keeps diagnostics and relative `require` resolution anchored
 to the real path while compiling the unsaved buffer text.
 
-### Formatter and linter (`tashfmt`)
+### Formatter and linter (`stonefmt`)
 
-`build/tashfmt` applies a deterministic RuboCop-flavored layout:
+`build/stonefmt` applies a deterministic RuboCop-flavored layout:
 
 - 2-space block indentation (`module`/`def`/`if`/`unless`/`while`/`until`/`for`/`case`/
   `begin`/`loop`/`do ... end`), with `else`/`elsif`/`when` aligned to the opener and `end`
@@ -1762,13 +1762,13 @@ to the real path while compiling the unsaved buffer text.
   preserved; malformed/unterminated strings leave the source unchanged.
 
 ```sh
-build/tashfmt file.tash              # print formatted source to stdout
-build/tashfmt -i file.tash           # rewrite in place (atomic temp+rename)
-build/tashfmt --check file.tash      # exit 1 when formatting would change it
-build/tashfmt --lint file.tash       # print lint warnings; exit 1 if any
+build/stonefmt file.stone              # print formatted source to stdout
+build/stonefmt -i file.stone           # rewrite in place (atomic temp+rename)
+build/stonefmt --check file.stone      # exit 1 when formatting would change it
+build/stonefmt --lint file.stone       # print lint warnings; exit 1 if any
 ```
 
-Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departments):
+Lint rules (`stone-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departments):
 
 - **Layout:** `TrailingWhitespace`, `Tab`, `IndentationWidth` (odd leading spaces),
   `EndOfLine` (CRLF), `EmptyLines` (consecutive blank lines), `TrailingEmptyLines`,
@@ -1777,7 +1777,7 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   `EmptyLineAfterGuardClause` (an early `return`/`raise`/`panic`/`break`/`continue`/
   `next`/`redo` must be followed by an empty line before code at the same indentation;
   the formatter inserts it automatically),
-  `LineLength` (>120 Unicode chars on lines without string literals; Tash has no
+  `LineLength` (>120 Unicode chars on lines without string literals; stone has no
   heredocs, so HTML/SQL string lines are ignored), `EndOfFileNewline`, `LeadingCommentSpace`,
   `SpaceBeforeComment`, `EmptyComment`, `ExtraSpacing`, `SpaceAroundOperators`,
   `SpaceAfterComma`, `SpaceBeforeComma`, `SpaceAfterColon`,
@@ -1789,10 +1789,10 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   `MethodCallWithoutArgsParentheses` (write `call`, not `call()`),
   `OneModulePerFile` (one main module per file and at most one nested module inside a
   module; nested modules may be declared inside modules. Disable per file with
-  `# tashfmt: disable Style/OneModulePerFile`).
-- **Metrics (opt-in):** set `TASH_LINT_METRICS=1` to enable `MethodLength` (max 10 code
+  `# stonefmt: disable Style/OneModulePerFile`).
+- **Metrics (opt-in):** set `STONE_LINT_METRICS=1` to enable `MethodLength` (max 10 code
   lines), `CyclomaticComplexity` (max 7), `AbcSize` (max 17), and `ParameterLists`
-  (max 5 parameters). Tash's module/rendering style makes these advisory rather than
+  (max 5 parameters). stone's module/rendering style makes these advisory rather than
   default lint failures.
 - **Naming:** `MethodName` (snake_case), `ClassAndModuleCamelCase`, `VariableName`
   (snake_case on `name = ...`).
@@ -1802,27 +1802,27 @@ Lint rules (`tash-lint`, adapted from RuboCop's Layout/Style/Lint/Naming departm
   consecutive code lines; ignores comments, structural closers/branches, `yield`, and
   HTML-builder lines containing `"<...`).
 
-Neovim config enables formatting on save for `*.tash` when the `tash` LSP client is
+Neovim config enables formatting on save for `*.stone` when the `stone` LSP client is
 attached; the LSP advertises `documentFormattingProvider` and returns a full-document
 `TextEdit` only when formatting changes the buffer.
 
 ### Tree-sitter
 
-`editors/tree-sitter-tash/` contains `grammar.js`, generated parser sources, and
-`queries/highlights.scm`. The grammar covers the full Tash surface syntax: nested/qualified
+`editors/tree-sitter-stone/` contains `grammar.js`, generated parser sources, and
+`queries/highlights.scm`. The grammar covers the full stone surface syntax: nested/qualified
 modules and traits, generic parameters and constraints, all control-flow forms, postfix
 `if`/`unless`/`while`/`until` modifiers, parenthesized calls, parentheses-free command calls,
 blocks/iterators, collections/indexing/slices, interpolation strings, unary/binary/ternary
 operators, and newline/semicolon statement boundaries. Highlights cover keywords, module and
 type names (qualified and CamelCase), function/method definitions and calls, parameters,
 fields, properties, builtins, constants, operators, punctuation, strings, numbers, and
-comments. `tree-sitter highlight --check -p . file.tash` validates captures.
+comments. `tree-sitter highlight --check -p . file.stone` validates captures.
 
 ```sh
-cd editors/tree-sitter-tash
+cd editors/tree-sitter-stone
 tree-sitter generate
-tree-sitter parse ../../tests/cases/namespaces.tash
-tree-sitter highlight --html -p . ../../examples/hello.tash > /tmp/tash.html
+tree-sitter parse ../../tests/cases/namespaces.stone
+tree-sitter highlight --html -p . ../../examples/hello.stone > /tmp/stone.html
 ```
 
 - Field-bearing mixins: `include` copies fields and initializer; own fields/methods win, duplicate field types must match.

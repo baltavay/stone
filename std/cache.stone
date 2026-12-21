@@ -1,0 +1,2 @@
+# Public entry point for `Std::Cache` (defined in ./system/cache.stone).
+require "./system/cache.stone"

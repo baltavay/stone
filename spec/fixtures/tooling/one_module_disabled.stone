@@ -1,0 +1,6 @@
+# stonefmt: disable Style/OneModulePerFile
+module A
+end
+
+module B
+end

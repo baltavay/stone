@@ -1,4 +1,0 @@
-# BEAM-style ETS tables backed by `Std::Term` values.
-require "./term.tash"
-require "./ets/namespace"
-require "./ets/table"

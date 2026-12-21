@@ -1,0 +1,158 @@
+require "./support/spec_helper"
+
+describe "extended std" do
+  it "supports String methods" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/strings.stone"
+      text = "puts \"hello\".length\nputs \"hello\".size\nputs \"hello\".byte_at(1)\n"
+      text = text + "puts \"hello\".substring(1, 3)\nputs \"hello\".contains(\"ell\")\nputs \"hello\".contains(\"zzz\")\n"
+      text = text + "puts \"hello\".starts_with(\"he\")\nputs \"hello\".ends_with(\"lo\")\n"
+      text = text + "puts \"hello\".index_of(\"ll\")\nputs \"hello\".index_of(\"zzz\")\n"
+      SpecHelper.write(src, text)
+      expected = "5\n5\n101\nell\ntrue\nfalse\ntrue\ntrue\n2\n-1"
+      SpecHelper.check_program(tmp, "strings", src, expected, false)
+    end
+  end
+
+  it "parses and builds JSON" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/json.stone"
+      text = "require \"std/json\"\n\n"
+      text = text + "r = Std::Json.parse(\"{\\\"name\\\":\\\"stone\\\",\\\"nums\\\":[1,2,3],\\\"ok\\\":true,\\\"nil\\\":null}\")\n"
+      text = text + "if r.err?\n  panic(r.error)\nend\nv = r.value\n"
+      text = text + "puts Std::Json.is_object(v)\nputs Std::Json.object_len(v)\n"
+      text = text + "puts Std::Json.as_string(Std::Json.get(v, \"name\").value)\n"
+      text = text + "nums = Std::Json.get(v, \"nums\").value\n"
+      text = text + "puts Std::Json.array_len(nums)\nputs Std::Json.as_int(Std::Json.array_get(nums, 1))\n"
+      text = text + "puts Std::Json.is_null(Std::Json.get(v, \"nil\").value)\n"
+      text = text + "puts Std::Json.is_bool(Std::Json.get(v, \"ok\").value)\n"
+      text = text + "puts Std::Json.is_float(Std::Json.parse(\"1.5\").value)\n"
+      text = text + "puts Std::Json.as_float(Std::Json.parse(\"1.5\").value)\n"
+      text = text + "puts Std::Json.stringify(v)\n"
+      text = text + "bad = Std::Json.parse(\"{bad}\")\nputs bad.err?\nputs bad.error.starts_with(\"JSON error at byte\")\n"
+      text = text + "arr = Std::Json.array_new()\n"
+      text = text + "Std::Json.array_push(arr, Std::Json.from_int(7))\n"
+      text = text + "Std::Json.array_push(arr, Std::Json.from_string(\"x\"))\n"
+      text = text + "obj = Std::Json.object_new()\n"
+      text = text + "Std::Json.object_set(obj, \"arr\", arr)\n"
+      text = text + "Std::Json.object_set(obj, \"flag\", Std::Json.from_bool(true))\n"
+      text = text + "Std::Json.object_set(obj, \"nil\", Std::Json.null())\n"
+      text = text + "puts Std::Json.stringify(obj)\n"
+      text = text + "puts Std::Json.escape(\"a\\\"b\\n\")\n"
+      SpecHelper.write(src, text)
+      expected = "true\n4\nstone\n3\n2\ntrue\ntrue\ntrue\n1.5\n{\"name\":\"stone\",\"nums\":[1,2,3],\"ok\":true,\"nil\":null}\ntrue\ntrue\n{\"arr\":[7,\"x\"],\"flag\":true,\"nil\":null}\na\\\"b\\n"
+      SpecHelper.check_program(tmp, "json", src, expected, true)
+    end
+  end
+
+  it "queries SQLite" do
+    SpecHelper.with_tmp do |tmp|
+      db = tmp + "/test.sqlite3"
+      src = tmp + "/sqlite.stone"
+      text = "require \"std/sqlite\"\n\n"
+      text = text + "def unwrap_int(r : Result(Int, String)) : Int\n  if r.err?\n    panic(r.error)\n  end\n  r.value\nend\n"
+      text = text + "db = unwrap_int(Std::Sqlite.open(\"" + db + "\"))\n"
+      text = text + "e = Std::Sqlite.exec(db, \"CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT, qty INTEGER)\")\n"
+      text = text + "if e.err?\n  panic(e.error)\nend\n"
+      text = text + "e = Std::Sqlite.exec(db, \"INSERT INTO items(name, qty) VALUES ('apple', 3), ('pear', NULL)\")\n"
+      text = text + "if e.err?\n  panic(e.error)\nend\n"
+      text = text + "res = unwrap_int(Std::Sqlite.query(db, \"SELECT id, name, qty FROM items ORDER BY id\"))\n"
+      text = text + "puts Std::Sqlite.rows(res)\nputs Std::Sqlite.cols(res)\n"
+      text = text + "puts Std::Sqlite.get(res, 0, 1)\nputs Std::Sqlite.get_int(res, 0, 2)\n"
+      text = text + "puts Std::Sqlite.is_null(res, 1, 2)\nputs Std::Sqlite.get(res, 1, 1)\n"
+      text = text + "Std::Sqlite.free_result(res)\n"
+      text = text + "bad = Std::Sqlite.query(db, \"SELECT * FROM missing_table\")\n"
+      text = text + "puts bad.err?\nputs bad.error.length > 0\nStd::Sqlite.close(db)\n"
+      SpecHelper.write(src, text)
+      expected = "2\n3\napple\n3\ntrue\npear\ntrue\ntrue"
+      SpecHelper.check_program(tmp, "sqlite", src, expected, false)
+    end
+  end
+
+  it "round-trips Redis values when Redis is running" do
+    r = SpecHelper.run("nc -z -w1 127.0.0.1 6379")
+    if !r.ok?
+      pending("redis not listening on 127.0.0.1:6379")
+    else
+      SpecHelper.with_tmp do |tmp|
+        src = tmp + "/redis.stone"
+        key = "stone:std:test:" + tmp.substring(tmp.length - 6, 6)
+        text = "require \"std/redis\"\n\n"
+        text = text + "c = Std::Redis.connect(\"127.0.0.1\", 6379)\nif c.err?\n  panic(c.error)\nend\nconn = c.value\n"
+        text = text + "key = \"" + key + "\"\n"
+        text = text + "s = Std::Redis.set(conn, key, \"hello-stone\")\nif s.err?\n  panic(s.error)\nend\nputs s.value\n"
+        text = text + "g = Std::Redis.get(conn, key)\nif g.err?\n  panic(g.error)\nend\nputs g.value\n"
+        text = text + "p = Std::Redis.cmd(conn, \"PING\")\nif p.err?\n  panic(p.error)\nend\nputs p.value\n"
+        text = text + "d = Std::Redis.del(conn, key)\nif d.err?\n  panic(d.error)\nend\nputs d.value\n"
+        text = text + "puts Std::Redis.get(conn, key).value\nStd::Redis.close(conn)\n"
+        SpecHelper.write(src, text)
+        expected = "OK\nhello-stone\nPONG\n1"
+        SpecHelper.check_program(tmp, "redis", src, expected, false)
+      end
+    end
+  end
+
+  it "serves HTTP requests" do
+    SpecHelper.with_tmp do |tmp|
+      port = 18043
+      port_s = "18043"
+      src = tmp + "/http.stone"
+      text = "require \"std/http\"\n\n"
+      text = text + "server = Std::Http::Server.new do |context|\n"
+      text = text + "  path = context.request.path\n"
+      text = text + "  if path == \"/json\"\n"
+      text = text + "    context.response.content_type = \"application/json\"\n"
+      text = text + "    context.response.body = \"{\\\"ok\\\":true}\"\n"
+      text = text + "  elsif path == \"/echo\"\n"
+      text = text + "    context.response.status = 201\n"
+      text = text + "    context.response.content_type = \"text/plain\"\n"
+      text = text + "    context.response.print(context.request.path)\n"
+      text = text + "    context.response.print(\"?\" + context.request.query)\n"
+      text = text + "  else\n"
+      text = text + "    context.response.content_type = \"text/plain\"\n"
+      text = text + "    context.response.print \"Hello world, got \#{context.request.path}!\"\n"
+      text = text + "  end\nend\n\n"
+      text = text + "address = server.bind_tcp(18043)\n"
+      text = text + "puts \"Listening on http://\#{address}\"\nserver.run(4)\n"
+      SpecHelper.write(src, text)
+      bin = SpecHelper.compile_ok(tmp, "http_server", src, true)
+      start = "cd " + SpecHelper.quote(tmp) + " && { ( " + SpecHelper.quote(bin) + " > http.out 2> http.err; echo $? > exit.status ) > /dev/null 2>&1 < /dev/null & echo $! > server.pid; }"
+      s = SpecHelper.run(start)
+      expect(s.ok?).to be_true
+
+      ready = false
+      i = 0
+      while i < 100 && !ready
+        if SpecHelper.exists?(tmp + "/http.out")
+          if SpecHelper.read(tmp + "/http.out").contains("Listening on http://127.0.0.1:" + port_s)
+            ready = true
+          end
+        end
+        if !ready
+          SpecHelper.run("sleep 0.05")
+        end
+        i = i + 1
+      end
+      if !ready
+        SpecHelper.fail_with("http server ready", SpecHelper.read(tmp + "/http.out") + SpecHelper.read(tmp + "/http.err"))
+      end
+
+      base = "http://127.0.0.1:" + port_s
+      r1 = SpecHelper.run("curl -sS --max-time 3 " + SpecHelper.quote(base + "/"))
+      expect(r1.output).to eq("Hello world, got /!")
+      r2 = SpecHelper.run("curl -sS --max-time 3 " + SpecHelper.quote(base + "/json"))
+      expect(r2.output).to eq("{\"ok\":true}")
+      body3 = tmp + "/echo.body"
+      r3 = SpecHelper.run("curl -sS -o " + SpecHelper.quote(body3) + " -w '%{http_code}' --max-time 3 " + SpecHelper.quote(base + "/echo?x=1"))
+      expect(r3.output).to eq("201")
+      expect(SpecHelper.read(body3)).to eq("/echo?x=1")
+      r4 = SpecHelper.run("curl -sS --max-time 3 " + SpecHelper.quote(base + "/other"))
+      expect(r4.output).to eq("Hello world, got /other!")
+
+      SpecHelper.run("for i in $(seq 1 100); do [ -f exit.status ] && break; sleep 0.05; done")
+      expect(SpecHelper.exists?(tmp + "/exit.status")).to be_true
+      expect(SpecHelper.read(tmp + "/exit.status").strip).to eq("0")
+      expect(SpecHelper.read(tmp + "/http.out")).to contain("Listening on http://127.0.0.1:" + port_s)
+    end
+  end
+end

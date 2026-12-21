@@ -1,2 +1,0 @@
-# Public entry point for `Std::Url` (defined in ./system/url.tash).
-require "./system/url.tash"

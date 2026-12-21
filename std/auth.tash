@@ -1,2 +1,0 @@
-# Public entry point for `Std::Auth` (defined in ./system/auth.tash).
-require "./system/auth.tash"

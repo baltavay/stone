@@ -1,2 +1,0 @@
-# Public entry point for `Std::Redis` (defined in ./data/redis.tash).
-require "./data/redis.tash"

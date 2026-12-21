@@ -1,0 +1,2 @@
+# Public entry point for `Std::Fs` (defined in ./system/fs.stone).
+require "./system/fs.stone"

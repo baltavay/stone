@@ -1,11 +1,11 @@
-# Tash — Ruby-like compiled language
+# stone — Ruby-like compiled language
 
 A statically typed, GC-managed, Ruby-syntax language (Crystal-inspired) compiled to native
 code through tinygen. Modules are the single declaration kind: reference objects, namespaces,
 and stateless mixins. No classes, no structs (yet), no inheritance, no runtime reflection.
 
-```tash
-# examples/hello.tash
+```stone
+# examples/hello.stone
 puts "Hello, world!"
 ```
 
@@ -42,9 +42,9 @@ DSL-friendly syntax: top-level `extend Module` + parentheses-free calls (`greet 
 and synchronous `do |x| ... end` blocks with `yield`, block parameters, return values,
 outer-local capture, and block-taking `Module.new` initializers.
 
-Tooling: `build/tash-lsp` (diagnostics, lint warnings, hover, definition across required
-files, formatting) and `build/tashfmt` (RuboCop-style formatter: `tashfmt file.tash`,
-`-i`, `--check`, `--lint`). Neovim formats `.tash` files on save via the LSP client.
+Tooling: `build/stone-lsp` (diagnostics, lint warnings, hover, definition across required
+files, formatting) and `build/stonefmt` (RuboCop-style formatter: `stonefmt file.stone`,
+`-i`, `--check`, `--lint`). Neovim formats `.stone` files on save via the LSP client.
 
 Namespaces: nested modules (`module Outer; module Inner ... end; end` or
 `module Outer::Inner`) with `Outer::Inner.member` access and lexical name resolution.
@@ -65,17 +65,17 @@ dependencies:
 ./build/chips install    # clones into chips/<name>/, writes chips.lock
 ```
 
-```tash
-require "greeter"        # loads chips/greeter/src/greeter.tash
+```stone
+require "greeter"        # loads chips/greeter/src/greeter.stone
 puts Greeter.message
 ```
 
-Directory requires recursively load every `.tash` file beneath a directory in sorted
+Directory requires recursively load every `.stone` file beneath a directory in sorted
 order. A single Rails-style application manifest is enough for an app; source files do
 not need their own `require` directives:
 
-```tash
-# src/application.tash
+```stone
+# src/application.stone
 require "std/web"
 require "./core"
 require "./public"
@@ -85,7 +85,7 @@ require "./admin"
 A deliberately small standard library ships in `std/`, organized by nested domain
 (`core/`, `data/`, `system/`, `http/`, `web/`):
 
-```tash
+```stone
 require "std"                         # umbrella
 require "std/core"                    # canonical Std::Core::{Math,String,Assert}
 require "std/math"                    # compatibility wrapper for Std::Math
@@ -129,7 +129,7 @@ It also includes runtime-backed modules for real programs:
   `Std::Web::View` (HTML escaping/attribute helpers) and `Std::Web::Model` (SQLite
   table gateway with query/scalar/find/count/insert/update/delete helpers)
 
-```tash
+```stone
 require "std/web"
 
 app = Std::Web::Application.new
@@ -141,7 +141,7 @@ app.run(3004)
 
 Low-level `Std::Http`:
 
-```tash
+```stone
 require "std/http"
 
 server = Std::Http::Server.new do |context|
@@ -154,13 +154,13 @@ puts "Listening on http://#{address}"
 server.listen
 ```
 
-The compiler resolves `std` relative to its repository root (or `TASH_ROOT`), so it works
+The compiler resolves `std` relative to its repository root (or `STONE_ROOT`), so it works
 from any working directory. `std` stays focused; other modules are expected in your project
 or a chip.
 
 Polymorphism is static generics/protocols plus tagged unions:
 
-```tash
+```stone
 module Named
   def label : String
     "name=#{@name}"
@@ -195,22 +195,22 @@ puts s.area
 Requires a C11 compiler, `make`, Boehm GC (`libgc`), and SQLite (`libsqlite3`).
 
 ```sh
-make                     # build/tashc, build/chips, build/tash-lsp, runtime objects
-./build/tashc examples/hello.tash -o hello
+make                     # build/stonec, build/chips, build/stone-lsp, runtime objects
+./build/stonec examples/hello.stone -o hello
 ./hello
-./build/tashc --release examples/polymorphism.tash -o poly   # tinygen C99 + cc -O2
-./build/tashc --release examples/hello_web.tash -o build/hello_web
+./build/stonec --release examples/polymorphism.stone -o poly   # tinygen C99 + cc -O2
+./build/stonec --release examples/hello_web.stone -o build/hello_web
 ./build/hello_web &                                          # Crystal-style hello world on :8080
-./build/tashc --emit-c examples/hello.tash -o hello.c        # C only
-./build/tashc --check examples/hello.tash                    # type-check only, no link
-./build/tashc --check --json-diagnostics bad.tash            # machine-readable diagnostics
-./build/tash spec                                            # run the spec suite (like `crystal spec`)
+./build/stonec --emit-c examples/hello.stone -o hello.c        # C only
+./build/stonec --check examples/hello.stone                    # type-check only, no link
+./build/stonec --check --json-diagnostics bad.stone            # machine-readable diagnostics
+./build/stone spec                                            # run the spec suite (like `crystal spec`)
 make test
 bash bench/hello_web.sh                                      # release hello world + oha benchmark
 bash bench/algorithms/run.sh                                 # algorithms vs C/C++/Rust/Crystal/Zig
 ```
 
-Successful `tashc` builds print a Cargo-style status line to stderr, for example
+Successful `stonec` builds print a Cargo-style status line to stderr, for example
 `Finished release build [optimized] in 0.79s` (suppressed with `--json-diagnostics`).
 
 Top-level statements are the script entry point (exit 0), like Crystal/Ruby. If a program
@@ -219,9 +219,9 @@ the process exit status.
 
 ## Spec tests
 
-Tash ships a Crystal-style spec framework (`require "spec"`):
+stone ships a Crystal-style spec framework (`require "spec"`):
 
-```tash
+```stone
 require "spec"
 
 describe "Math" do
@@ -237,8 +237,8 @@ describe "Math" do
 end
 ```
 
-Run all `spec/**/*_spec.tash` files with `./build/tash spec` (equivalently
-`./build/tashc spec`), or pass explicit files/directories. Options: `--release`,
+Run all `spec/**/*_spec.stone` files with `./build/stone spec` (equivalently
+`./build/stonec spec`), or pass explicit files/directories. Options: `--release`,
 `--verbose`, `--fail-fast`, and `-e <pattern>` to filter examples. Spec binaries
 exit nonzero on failures/errors and print a Crystal-like summary
 (`N examples, N failures, N errors`). Matchers include `eq`, `be_true`,
@@ -250,9 +250,9 @@ exit nonzero on failures/errors and print a Crystal-like summary
 
 Compiler errors include file/line/column, the source line, and a caret span, including
 errors in `require`d files; `--json-diagnostics` emits the same information as JSON.
-`build/tash-lsp` is a stdio LSP server (diagnostics, hover, nested-module definitions and
-symbols, directory-require tracking, completion), and `editors/tree-sitter-tash/` provides
-the Tree-sitter grammar and highlight queries for `.tash`.
+`build/stone-lsp` is a stdio LSP server (diagnostics, hover, nested-module definitions and
+symbols, directory-require tracking, completion), and `editors/tree-sitter-stone/` provides
+the Tree-sitter grammar and highlight queries for `.stone`.
 
 ## Branches and releases
 
@@ -267,12 +267,12 @@ Development happens on `dev`. Release versions live on `master`, starting at `v0
 - `runtime/std_runtime.c` — C runtime backing JSON, SQLite, Redis, epoll HTTP server
 - `bench/hello_web.sh` — reproducible release hello-world HTTP benchmark
 - `bench/algorithms/` — algorithmic benchmark against C, C++, Rust, Crystal, and Zig
-- `tools/` — `chips` package manager, `tash-lsp` (nested-module-aware definitions/symbols,
-  directory requires), and `tashfmt`
-- `editors/tree-sitter-tash/` — Tree-sitter grammar, generated parser, and highlight queries
-  (full Tash syntax; `tree-sitter highlight --check -p . file.tash` validates captures)
+- `tools/` — `chips` package manager, `stone-lsp` (nested-module-aware definitions/symbols,
+  directory requires), and `stonefmt`
+- `editors/tree-sitter-stone/` — Tree-sitter grammar, generated parser, and highlight queries
+  (full stone syntax; `tree-sitter highlight --check -p . file.stone` validates captures)
 - `vendor/tinygen/` — vendored tinygen AOT backend (zlib license)
 - `docs/LANGUAGE.md` — full language reference, grammar, semantics, implementation status,
   tooling, and C-parity roadmap
 - `examples/`, `tests/` — runnable examples and language fixtures
-- `spec/` — real Tash spec suite run by `tash spec`
+- `spec/` — real stone spec suite run by `stone spec`

@@ -53,11 +53,11 @@
 /* ================================================================== */
 
 static const char *str_data(void *s) {
-    return s != NULL ? tash_str_data(s) : "";
+    return s != NULL ? stone_str_data(s) : "";
 }
 
 static int64_t str_len(void *s) {
-    return s != NULL ? tash_str_len(s) : 0;
+    return s != NULL ? stone_str_len(s) : 0;
 }
 
 static void std_panicf(const char *fmt, ...) {
@@ -68,40 +68,40 @@ static void std_panicf(const char *fmt, ...) {
     va_end(ap);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
-    tash_panic(tash_str_new(buf, n));
+    stone_panic(stone_str_new(buf, n));
     abort();
 }
 
 static void *res_ok_int(int64_t value) {
-    return tash_result_new(0, value);
+    return stone_result_new(0, value);
 }
 
 static void *res_err_str(void *str) {
-    if (tash_arena_active()) tash_process_hold_gc(str);
-    return tash_result_new(1, (int64_t)(intptr_t)str);
+    if (stone_arena_active()) stone_process_hold_gc(str);
+    return stone_result_new(1, (int64_t)(intptr_t)str);
 }
 
 static void *res_err_c(const char *msg) {
-    return res_err_str(tash_str_new(msg, (int64_t)strlen(msg)));
+    return res_err_str(stone_str_new(msg, (int64_t)strlen(msg)));
 }
 
 static void *res_ok_str(void *str) {
-    if (tash_arena_active()) tash_process_hold_gc(str);
-    return tash_result_new(0, (int64_t)(intptr_t)str);
+    if (stone_arena_active()) stone_process_hold_gc(str);
+    return stone_result_new(0, (int64_t)(intptr_t)str);
 }
 
 /* ================================================================== */
 /* Web/string building helpers                                        */
 /* ================================================================== */
 
-typedef struct TashBuf {
-    TashOwned owned;
+typedef struct StoneBuf {
+    StoneOwned owned;
     char *data;
     char *detached;
     size_t detached_cap;
     size_t len;
     size_t cap;
-} TashBuf;
+} StoneBuf;
 
 static void buf_data_free(char *data, size_t cap) {
     (void)cap;
@@ -109,8 +109,8 @@ static void buf_data_free(char *data, size_t cap) {
     free(data);
 }
 
-static void tash_buf_free_data(void *ptr) {
-    TashBuf *b = (TashBuf *)ptr;
+static void stone_buf_free_data(void *ptr) {
+    StoneBuf *b = (StoneBuf *)ptr;
     if (b == NULL) return;
     buf_data_free(b->data, b->cap);
     buf_data_free(b->detached, b->detached_cap);
@@ -122,47 +122,47 @@ static void tash_buf_free_data(void *ptr) {
 }
 
 static int buf_detached_match(void *owned_ptr, void *data) {
-    TashBuf *b = (TashBuf *)owned_ptr;
-    if (b == NULL || b->owned.free_fn != tash_buf_free_data) return 0;
+    StoneBuf *b = (StoneBuf *)owned_ptr;
+    if (b == NULL || b->owned.free_fn != stone_buf_free_data) return 0;
     if (b->detached != (char *)data) return 0;
     b->detached = NULL;
     b->detached_cap = 0;
     return 1;
 }
 
-int64_t tash_buf_new(void) {
-    TashBuf *b = (TashBuf *)tash_alloc((int64_t)sizeof(TashBuf));
+int64_t stone_buf_new(void) {
+    StoneBuf *b = (StoneBuf *)stone_alloc((int64_t)sizeof(StoneBuf));
     if (b == NULL) std_panicf("Std::Buf: out of memory");
     b->data = NULL;
     b->detached = NULL;
     b->detached_cap = 0;
     b->len = 0;
     b->cap = 0;
-    tash_process_own(b, tash_buf_free_data);
+    stone_process_own(b, stone_buf_free_data);
     return (int64_t)(intptr_t)b;
 }
 
-static TashBuf *buf_from_handle(int64_t h) {
+static StoneBuf *buf_from_handle(int64_t h) {
     if (h == 0) std_panicf("Std::Buf: invalid handle");
-    return (TashBuf *)(intptr_t)h;
+    return (StoneBuf *)(intptr_t)h;
 }
 
-static void buf_grow(TashBuf *b, size_t newcap) {
+static void buf_grow(StoneBuf *b, size_t newcap) {
     char *p = (char *)realloc(b->data, newcap);
     if (p == NULL) std_panicf("Std::Buf: out of memory");
     b->data = p;
     b->cap = newcap;
 }
 
-static TASH_FORCE_INLINE void buf_reserve(TashBuf *b, size_t extra) {
+static STONE_FORCE_INLINE void buf_reserve(StoneBuf *b, size_t extra) {
     if (b->len + extra + 1 <= b->cap) return;
     size_t cap = b->cap ? b->cap : 256;
     while (cap < b->len + extra + 1) cap *= 2;
     buf_grow(b, cap);
 }
 
-static TASH_FORCE_INLINE void buf_copy_bytes(char *dst, const char *src, size_t n) {
-    if (TASH_LIKELY(n >= 16)) {
+static STONE_FORCE_INLINE void buf_copy_bytes(char *dst, const char *src, size_t n) {
+    if (STONE_LIKELY(n >= 16)) {
         uint64_t a, b;
         memcpy(&a, src, 8); memcpy(&b, src + 8, 8);
         memcpy(dst, &a, 8); memcpy(dst + 8, &b, 8);
@@ -185,10 +185,10 @@ static TASH_FORCE_INLINE void buf_copy_bytes(char *dst, const char *src, size_t 
     } else if (n == 1) dst[0] = src[0];
 }
 
-static TASH_FORCE_INLINE void buf_append_raw(TashBuf *b, const char *data, size_t n) {
+static STONE_FORCE_INLINE void buf_append_raw(StoneBuf *b, const char *data, size_t n) {
     if (n == 0) return;
     buf_reserve(b, n);
-    if (TASH_LIKELY(n <= 32)) buf_copy_bytes(b->data + b->len, data, n);
+    if (STONE_LIKELY(n <= 32)) buf_copy_bytes(b->data + b->len, data, n);
     else memcpy(b->data + b->len, data, n);
     b->len += n;
     b->data[b->len] = '\0';
@@ -314,7 +314,7 @@ static size_t html_escaped_len(const char *in, size_t n) {
     return len;
 }
 
-static void html_append_escaped(TashBuf *b, const char *in, size_t n) {
+static void html_append_escaped(StoneBuf *b, const char *in, size_t n) {
     size_t i = 0;
     while (i < n) {
         size_t plain = html_scan_plain(in + i, n - i);
@@ -337,8 +337,8 @@ static void html_append_escaped(TashBuf *b, const char *in, size_t n) {
     }
 }
 
-void tash_buf_reserve(int64_t handle, int64_t capacity) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_reserve(int64_t handle, int64_t capacity) {
+    StoneBuf *b = buf_from_handle(handle);
     if (capacity <= 0) return;
     if ((size_t)capacity <= b->cap) return;
     size_t cap = (size_t)capacity + 1;
@@ -346,15 +346,15 @@ void tash_buf_reserve(int64_t handle, int64_t capacity) {
     b->data[b->len] = '\0';
 }
 
-void tash_buf_append(int64_t handle, void *s) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_append(int64_t handle, void *s) {
+    StoneBuf *b = buf_from_handle(handle);
     int64_t n = str_len(s);
     if (n <= 0) return;
     buf_append_raw(b, str_data(s), (size_t)n);
 }
 
-void tash_buf_append_escaped(int64_t handle, void *s) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_append_escaped(int64_t handle, void *s) {
+    StoneBuf *b = buf_from_handle(handle);
     int64_t n = str_len(s);
     if (n <= 0) return;
     const char *in = str_data(s);
@@ -367,8 +367,8 @@ void tash_buf_append_escaped(int64_t handle, void *s) {
     html_append_escaped(b, in + plain, (size_t)n - plain);
 }
 
-void tash_buf_append_attr(int64_t handle, void *name, void *value) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_append_attr(int64_t handle, void *name, void *value) {
+    StoneBuf *b = buf_from_handle(handle);
     int64_t nn = str_len(name);
     int64_t vn = str_len(value);
     if (vn < 0) vn = 0;
@@ -401,14 +401,14 @@ void tash_buf_append_attr(int64_t handle, void *name, void *value) {
     buf_append_raw(b, "\"", 1);
 }
 
-void tash_buf_append_byte(int64_t handle, int64_t value) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_append_byte(int64_t handle, int64_t value) {
+    StoneBuf *b = buf_from_handle(handle);
     buf_reserve(b, 1);
     b->data[b->len++] = (char)value;
     b->data[b->len] = '\0';
 }
 
-void tash_buf_append_int(int64_t handle, int64_t value) {
+void stone_buf_append_int(int64_t handle, int64_t value) {
     char tmp[32];
     int n = snprintf(tmp, sizeof(tmp), "%" PRId64, value);
     if (n < 0) n = 0;
@@ -417,20 +417,20 @@ void tash_buf_append_int(int64_t handle, int64_t value) {
 
 /* Copies the buffer into an immutable GC string. Later appends to the buffer
  * do not affect the returned snapshot. Buffer storage itself is malloc-backed
- * and released when the owning process exits (tash_process_own). */
-void *tash_buf_to_string(int64_t handle) {
-    TashBuf *b = buf_from_handle(handle);
-    if (b->len == 0 || b->data == NULL) return tash_str_empty();
-    return tash_str_new(b->data, (int64_t)b->len);
+ * and released when the owning process exits (stone_process_own). */
+void *stone_buf_to_string(int64_t handle) {
+    StoneBuf *b = buf_from_handle(handle);
+    if (b->len == 0 || b->data == NULL) return stone_str_empty();
+    return stone_str_new(b->data, (int64_t)b->len);
 }
 
 /* Consumes an arena-backed buffer without copying its bytes. Used by compiled
  * view captures whose buffer is dead immediately after conversion. */
-void *tash_buf_take_string(int64_t handle) {
-    TashBuf *b = buf_from_handle(handle);
-    if (b->len == 0 || b->data == NULL) return tash_str_empty();
-    if (!tash_mem_is_arena(b)) return tash_buf_to_string(handle);
-    void *s = tash_str_wrap_arena(b->data, (int64_t)b->len);
+void *stone_buf_take_string(int64_t handle) {
+    StoneBuf *b = buf_from_handle(handle);
+    if (b->len == 0 || b->data == NULL) return stone_str_empty();
+    if (!stone_mem_is_arena(b)) return stone_buf_to_string(handle);
+    void *s = stone_str_wrap_arena(b->data, (int64_t)b->len);
     if (b->detached != NULL) buf_data_free(b->detached, b->detached_cap);
     b->detached = b->data;
     b->detached_cap = b->cap;
@@ -440,7 +440,7 @@ void *tash_buf_take_string(int64_t handle) {
     return s;
 }
 
-void *tash_html_escape(void *s) {
+void *stone_html_escape(void *s) {
     const char *in = str_data(s);
     int64_t n = str_len(s);
     char stack_buf[1024];
@@ -448,7 +448,7 @@ void *tash_html_escape(void *s) {
     char *out = need <= sizeof(stack_buf) ? stack_buf : (char *)malloc(need);
     if (out == NULL) std_panicf("Std::Html.escape: out of memory");
     size_t o = html_escape_into(out, in, (size_t)n);
-    void *res = tash_str_new(out, (int64_t)o);
+    void *res = stone_str_new(out, (int64_t)o);
     if (out != stack_buf) free(out);
     return res;
 }
@@ -477,19 +477,19 @@ static void *url_decode_impl(const char *in, size_t n, int plus_space) {
         if (plus_space && in[i] == '+') out[o++] = ' ';
         else out[o++] = in[i];
     }
-    void *res = tash_str_new(out, (int64_t)o);
+    void *res = stone_str_new(out, (int64_t)o);
     free(out);
     return res;
 }
 
-void *tash_url_decode(void *s) {
+void *stone_url_decode(void *s) {
     const char *in = str_data(s);
     size_t n = (size_t)str_len(s);
     if (memchr(in, '%', n) == NULL) return s;
     return url_decode_impl(in, n, 0);
 }
 
-void *tash_url_encode(void *s) {
+void *stone_url_encode(void *s) {
     const char *in = str_data(s);
     size_t n = (size_t)str_len(s);
     char *out = (char *)malloc(n * 3 + 1);
@@ -507,12 +507,12 @@ void *tash_url_encode(void *s) {
             out[o++] = hex[c & 15];
         }
     }
-    void *res = tash_str_new(out, (int64_t)o);
+    void *res = stone_str_new(out, (int64_t)o);
     free(out);
     return res;
 }
 
-void *tash_url_query_get(void *query, void *key) {
+void *stone_url_query_get(void *query, void *key) {
     const char *q = str_data(query);
     size_t qlen = (size_t)str_len(query);
     const char *k = str_data(key);
@@ -528,12 +528,12 @@ void *tash_url_query_get(void *query, void *key) {
             if (eq + 1 <= end) {
                 return url_decode_impl(q + eq + 1, end - (eq + 1), 1);
             }
-            return tash_str_new("", 0);
+            return stone_str_new("", 0);
         }
         if (end >= qlen) break;
         pos = end + 1;
     }
-    return tash_str_new("", 0);
+    return stone_str_new("", 0);
 }
 
 /* ================================================================== */
@@ -559,43 +559,43 @@ static int64_t bcrypt_verify_block(void *arg) {
     return bcrypt_verify_impl(job->password, job->hash);
 }
 
-int8_t tash_bcrypt_verify(void *password, void *hash) {
+int8_t stone_bcrypt_verify(void *password, void *hash) {
     BcryptVerifyJob job;
     job.password = password;
     job.hash = hash;
-    return (int8_t)tash_process_blocking_call(bcrypt_verify_block, &job);
+    return (int8_t)stone_process_blocking_call(bcrypt_verify_block, &job);
 }
 
 static void *bcrypt_hash_impl(void *password) {
-    if (password == NULL) return tash_str_new("", 0);
+    if (password == NULL) return stone_str_new("", 0);
     char salt[128];
     if (crypt_gensalt_rn("$2b$", 10, NULL, 0, salt, (int)sizeof(salt)) == NULL) {
-        return tash_str_new("", 0);
+        return stone_str_new("", 0);
     }
     struct crypt_data data;
     memset(&data, 0, sizeof(data));
     char *got = crypt_r(str_data(password), salt, &data);
-    if (got == NULL) return tash_str_new("", 0);
-    return tash_str_new(got, (int64_t)strlen(got));
+    if (got == NULL) return stone_str_new("", 0);
+    return stone_str_new(got, (int64_t)strlen(got));
 }
 
 static int64_t bcrypt_hash_block(void *arg) {
     return (int64_t)(intptr_t)bcrypt_hash_impl(arg);
 }
 
-void *tash_bcrypt_hash(void *password) {
-    return (void *)(intptr_t)tash_process_blocking_call(bcrypt_hash_block, password);
+void *stone_bcrypt_hash(void *password) {
+    return (void *)(intptr_t)stone_process_blocking_call(bcrypt_hash_block, password);
 }
 
-typedef struct TashSession {
+typedef struct StoneSession {
     char token[65];
     int64_t user_id;
     int64_t expires_at;
-    struct TashSession *next;
-} TashSession;
+    struct StoneSession *next;
+} StoneSession;
 
 static pthread_mutex_t g_session_lock = PTHREAD_MUTEX_INITIALIZER;
-static TashSession *g_sessions = NULL;
+static StoneSession *g_sessions = NULL;
 
 static void session_fill_token(char *out, size_t len) {
     unsigned char raw[32];
@@ -622,8 +622,8 @@ static void session_fill_token(char *out, size_t len) {
     out[n * 2] = '\0';
 }
 
-void *tash_session_create(int64_t user_id, int64_t ttl_seconds) {
-    TashSession *s = (TashSession *)GC_MALLOC(sizeof(TashSession));
+void *stone_session_create(int64_t user_id, int64_t ttl_seconds) {
+    StoneSession *s = (StoneSession *)GC_MALLOC(sizeof(StoneSession));
     if (s == NULL) std_panicf("Std::Session: out of memory");
     session_fill_token(s->token, 33);
     s->user_id = user_id;
@@ -632,18 +632,18 @@ void *tash_session_create(int64_t user_id, int64_t ttl_seconds) {
     s->next = g_sessions;
     g_sessions = s;
     pthread_mutex_unlock(&g_session_lock);
-    return tash_str_new(s->token, (int64_t)strlen(s->token));
+    return stone_str_new(s->token, (int64_t)strlen(s->token));
 }
 
-int64_t tash_session_user(void *token) {
+int64_t stone_session_user(void *token) {
     if (token == NULL) return 0;
     const char *tok = str_data(token);
     int64_t now = (int64_t)time(NULL);
     int64_t uid = 0;
     pthread_mutex_lock(&g_session_lock);
-    TashSession **pp = &g_sessions;
+    StoneSession **pp = &g_sessions;
     while (*pp != NULL) {
-        TashSession *s = *pp;
+        StoneSession *s = *pp;
         if (s->expires_at < now) {
             *pp = s->next;
             continue;
@@ -658,13 +658,13 @@ int64_t tash_session_user(void *token) {
     return uid;
 }
 
-void tash_session_destroy(void *token) {
+void stone_session_destroy(void *token) {
     if (token == NULL) return;
     const char *tok = str_data(token);
     pthread_mutex_lock(&g_session_lock);
-    TashSession **pp = &g_sessions;
+    StoneSession **pp = &g_sessions;
     while (*pp != NULL) {
-        TashSession *s = *pp;
+        StoneSession *s = *pp;
         if (strcmp(s->token, tok) == 0) {
             *pp = s->next;
             break;
@@ -674,7 +674,7 @@ void tash_session_destroy(void *token) {
     pthread_mutex_unlock(&g_session_lock);
 }
 
-static void *tash_fs_write_impl(void *path, void *data) {
+static void *stone_fs_write_impl(void *path, void *data) {
     const char *p = str_data(path);
     FILE *f = fopen(p, "wb");
     if (f == NULL) return res_err_c(strerror(errno));
@@ -688,45 +688,45 @@ static void *tash_fs_write_impl(void *path, void *data) {
     return res_ok_int(n);
 }
 
-static void *tash_fs_read_impl(void *path) {
-    if (path == NULL) return tash_str_new("", 0);
+static void *stone_fs_read_impl(void *path) {
+    if (path == NULL) return stone_str_new("", 0);
     FILE *f = fopen(str_data(path), "rb");
-    if (f == NULL) return tash_str_new("", 0);
-    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return tash_str_new("", 0); }
+    if (f == NULL) return stone_str_new("", 0);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return stone_str_new("", 0); }
     long sz = ftell(f);
-    if (sz < 0) { fclose(f); return tash_str_new("", 0); }
+    if (sz < 0) { fclose(f); return stone_str_new("", 0); }
     rewind(f);
     char *buf = (char *)malloc((size_t)sz + 1);
-    if (buf == NULL) { fclose(f); return tash_str_new("", 0); }
+    if (buf == NULL) { fclose(f); return stone_str_new("", 0); }
     size_t n = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
     fclose(f);
-    void *out = tash_str_new(buf, (int64_t)n);
+    void *out = stone_str_new(buf, (int64_t)n);
     free(buf);
     return out;
 }
 
-static void *tash_fs_remove_impl(void *path) {
+static void *stone_fs_remove_impl(void *path) {
     const char *p = str_data(path);
     if (unlink(p) == 0) return res_ok_int(1);
     if (errno == ENOENT) return res_ok_int(0);
     return res_err_c(strerror(errno));
 }
 
-static int8_t tash_fs_run_impl(void *cmd) {
+static int8_t stone_fs_run_impl(void *cmd) {
     if (cmd == NULL) return 0;
     int rc = system(str_data(cmd));
     return rc == 0 ? 1 : 0;
 }
 
-static void *tash_fs_capture_impl(void *cmd) {
-    if (cmd == NULL) return tash_str_new("", 0);
+static void *stone_fs_capture_impl(void *cmd) {
+    if (cmd == NULL) return stone_str_new("", 0);
     FILE *f = popen(str_data(cmd), "r");
-    if (f == NULL) return tash_str_new("", 0);
+    if (f == NULL) return stone_str_new("", 0);
     size_t cap = 4096, len = 0;
     char *buf = (char *)malloc(cap);
     if (buf == NULL) {
         pclose(f);
-        return tash_str_new("", 0);
+        return stone_str_new("", 0);
     }
     for (;;) {
         if (len + 4096 > cap) {
@@ -740,18 +740,18 @@ static void *tash_fs_capture_impl(void *cmd) {
         if (n == 0) break;
     }
     pclose(f);
-    void *out = tash_str_new(buf, (int64_t)len);
+    void *out = stone_str_new(buf, (int64_t)len);
     free(buf);
     return out;
 }
 
-int8_t tash_fs_exists(void *path) {
+int8_t stone_fs_exists(void *path) {
     if (path == NULL) return 0;
     struct stat st;
     return stat(str_data(path), &st) == 0 ? 1 : 0;
 }
 
-static int8_t tash_fs_copy_impl(void *src, void *dst) {
+static int8_t stone_fs_copy_impl(void *src, void *dst) {
     if (src == NULL || dst == NULL) return 0;
     FILE *in = fopen(str_data(src), "rb");
     if (in == NULL) return 0;
@@ -778,10 +778,10 @@ static int8_t tash_fs_copy_impl(void *src, void *dst) {
     return ok ? 1 : 0;
 }
 
-static void *tash_fs_list_impl(void *path) {
-    if (path == NULL) return tash_str_new("", 0);
+static void *stone_fs_list_impl(void *path) {
+    if (path == NULL) return stone_str_new("", 0);
     DIR *dir = opendir(str_data(path));
-    if (dir == NULL) return tash_str_new("", 0);
+    if (dir == NULL) return stone_str_new("", 0);
     char **names = NULL;
     size_t count = 0, cap = 0;
     struct dirent *ent;
@@ -816,106 +816,106 @@ static void *tash_fs_list_impl(void *path) {
     }
     out[off] = '\0';
     free(names);
-    void *res = tash_str_new(out, (int64_t)off);
+    void *res = stone_str_new(out, (int64_t)off);
     free(out);
     return res;
 }
 
-typedef struct { void *path; void *data; } TashFsWriteArgs;
-typedef struct { void *src; void *dst; } TashFsCopyArgs;
+typedef struct { void *path; void *data; } StoneFsWriteArgs;
+typedef struct { void *src; void *dst; } StoneFsCopyArgs;
 
 static int64_t fs_write_block(void *raw) {
-    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
-    return (int64_t)(intptr_t)tash_fs_write_impl(a->path, a->data);
+    StoneFsWriteArgs *a = (StoneFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)stone_fs_write_impl(a->path, a->data);
 }
 
-void *tash_fs_write(void *path, void *data) {
-    TashFsWriteArgs a;
+void *stone_fs_write(void *path, void *data) {
+    StoneFsWriteArgs a;
     a.path = path;
     a.data = data;
-    return (void *)(intptr_t)tash_process_blocking_call(fs_write_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(fs_write_block, &a);
 }
 
 static int64_t fs_read_block(void *raw) {
-    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
-    return (int64_t)(intptr_t)tash_fs_read_impl(a->path);
+    StoneFsWriteArgs *a = (StoneFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)stone_fs_read_impl(a->path);
 }
 
-void *tash_fs_read(void *path) {
-    TashFsWriteArgs a;
+void *stone_fs_read(void *path) {
+    StoneFsWriteArgs a;
     a.path = path;
     a.data = NULL;
-    return (void *)(intptr_t)tash_process_blocking_call(fs_read_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(fs_read_block, &a);
 }
 
 static int64_t fs_remove_block(void *raw) {
-    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
-    return (int64_t)(intptr_t)tash_fs_remove_impl(a->path);
+    StoneFsWriteArgs *a = (StoneFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)stone_fs_remove_impl(a->path);
 }
 
-void *tash_fs_remove(void *path) {
-    TashFsWriteArgs a;
+void *stone_fs_remove(void *path) {
+    StoneFsWriteArgs a;
     a.path = path;
     a.data = NULL;
-    return (void *)(intptr_t)tash_process_blocking_call(fs_remove_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(fs_remove_block, &a);
 }
 
 static int64_t fs_run_block(void *raw) {
-    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
-    return (int64_t)tash_fs_run_impl(a->path);
+    StoneFsWriteArgs *a = (StoneFsWriteArgs *)raw;
+    return (int64_t)stone_fs_run_impl(a->path);
 }
 
-int8_t tash_fs_run(void *cmd) {
-    TashFsWriteArgs a;
+int8_t stone_fs_run(void *cmd) {
+    StoneFsWriteArgs a;
     a.path = cmd;
     a.data = NULL;
-    return (int8_t)tash_process_blocking_call(fs_run_block, &a);
+    return (int8_t)stone_process_blocking_call(fs_run_block, &a);
 }
 
 static int64_t fs_capture_block(void *raw) {
-    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
-    return (int64_t)(intptr_t)tash_fs_capture_impl(a->path);
+    StoneFsWriteArgs *a = (StoneFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)stone_fs_capture_impl(a->path);
 }
 
-void *tash_fs_capture(void *cmd) {
-    TashFsWriteArgs a;
+void *stone_fs_capture(void *cmd) {
+    StoneFsWriteArgs a;
     a.path = cmd;
     a.data = NULL;
-    return (void *)(intptr_t)tash_process_blocking_call(fs_capture_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(fs_capture_block, &a);
 }
 
 static int64_t fs_copy_block(void *raw) {
-    TashFsCopyArgs *a = (TashFsCopyArgs *)raw;
-    return (int64_t)tash_fs_copy_impl(a->src, a->dst);
+    StoneFsCopyArgs *a = (StoneFsCopyArgs *)raw;
+    return (int64_t)stone_fs_copy_impl(a->src, a->dst);
 }
 
-int8_t tash_fs_copy(void *src, void *dst) {
-    TashFsCopyArgs a;
+int8_t stone_fs_copy(void *src, void *dst) {
+    StoneFsCopyArgs a;
     a.src = src;
     a.dst = dst;
-    return (int8_t)tash_process_blocking_call(fs_copy_block, &a);
+    return (int8_t)stone_process_blocking_call(fs_copy_block, &a);
 }
 
 static int64_t fs_list_block(void *raw) {
-    TashFsWriteArgs *a = (TashFsWriteArgs *)raw;
-    return (int64_t)(intptr_t)tash_fs_list_impl(a->path);
+    StoneFsWriteArgs *a = (StoneFsWriteArgs *)raw;
+    return (int64_t)(intptr_t)stone_fs_list_impl(a->path);
 }
 
-void *tash_fs_list(void *path) {
-    TashFsWriteArgs a;
+void *stone_fs_list(void *path) {
+    StoneFsWriteArgs a;
     a.path = path;
     a.data = NULL;
-    return (void *)(intptr_t)tash_process_blocking_call(fs_list_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(fs_list_block, &a);
 }
 
-int64_t tash_fs_size(void *path) {
+int64_t stone_fs_size(void *path) {
     if (path == NULL) return 0;
     struct stat st;
     if (stat(str_data(path), &st) != 0) return 0;
     return (int64_t)st.st_size;
 }
 
-void *tash_fs_mkdirs(void *path) {
+void *stone_fs_mkdirs(void *path) {
     char buf[4096];
     size_t n = (size_t)str_len(path);
     if (n == 0 || n >= sizeof(buf)) return res_err_c("path too long");
@@ -932,7 +932,7 @@ void *tash_fs_mkdirs(void *path) {
     return res_ok_int(1);
 }
 
-void tash_env_set(void *name, void *value) {
+void stone_env_set(void *name, void *value) {
     if (name == NULL || value == NULL) return;
     setenv(str_data(name), str_data(value), 1);
 }
@@ -944,9 +944,9 @@ typedef struct {
     uint64_t bitlen;
     uint8_t data[64];
     size_t datalen;
-} TashSha256;
+} StoneSha256;
 
-static const uint32_t tash_sha256_k[64] = {
+static const uint32_t stone_sha256_k[64] = {
     0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
     0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
     0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
@@ -957,26 +957,26 @@ static const uint32_t tash_sha256_k[64] = {
     0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
 };
 
-static uint32_t tash_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
+static uint32_t stone_rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32 - n)); }
 
-static void tash_sha256_transform(TashSha256 *ctx, const uint8_t data[64]) {
+static void stone_sha256_transform(StoneSha256 *ctx, const uint8_t data[64]) {
     uint32_t m[64];
     for (int i = 0; i < 16; i++) {
         m[i] = ((uint32_t)data[i * 4] << 24) | ((uint32_t)data[i * 4 + 1] << 16) |
                ((uint32_t)data[i * 4 + 2] << 8) | (uint32_t)data[i * 4 + 3];
     }
     for (int i = 16; i < 64; i++) {
-        uint32_t s0 = tash_rotr32(m[i - 15], 7) ^ tash_rotr32(m[i - 15], 18) ^ (m[i - 15] >> 3);
-        uint32_t s1 = tash_rotr32(m[i - 2], 17) ^ tash_rotr32(m[i - 2], 19) ^ (m[i - 2] >> 10);
+        uint32_t s0 = stone_rotr32(m[i - 15], 7) ^ stone_rotr32(m[i - 15], 18) ^ (m[i - 15] >> 3);
+        uint32_t s1 = stone_rotr32(m[i - 2], 17) ^ stone_rotr32(m[i - 2], 19) ^ (m[i - 2] >> 10);
         m[i] = m[i - 16] + s0 + m[i - 7] + s1;
     }
     uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3];
     uint32_t e = ctx->state[4], f = ctx->state[5], g = ctx->state[6], h = ctx->state[7];
     for (int i = 0; i < 64; i++) {
-        uint32_t S1 = tash_rotr32(e, 6) ^ tash_rotr32(e, 11) ^ tash_rotr32(e, 25);
+        uint32_t S1 = stone_rotr32(e, 6) ^ stone_rotr32(e, 11) ^ stone_rotr32(e, 25);
         uint32_t ch = (e & f) ^ (~e & g);
-        uint32_t t1 = h + S1 + ch + tash_sha256_k[i] + m[i];
-        uint32_t S0 = tash_rotr32(a, 2) ^ tash_rotr32(a, 13) ^ tash_rotr32(a, 22);
+        uint32_t t1 = h + S1 + ch + stone_sha256_k[i] + m[i];
+        uint32_t S0 = stone_rotr32(a, 2) ^ stone_rotr32(a, 13) ^ stone_rotr32(a, 22);
         uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
         uint32_t t2 = S0 + maj;
         h = g; g = f; f = e; e = d + t1;
@@ -986,7 +986,7 @@ static void tash_sha256_transform(TashSha256 *ctx, const uint8_t data[64]) {
     ctx->state[4] += e; ctx->state[5] += f; ctx->state[6] += g; ctx->state[7] += h;
 }
 
-static void tash_sha256_init(TashSha256 *ctx) {
+static void stone_sha256_init(StoneSha256 *ctx) {
     ctx->datalen = 0;
     ctx->bitlen = 0;
     ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
@@ -995,18 +995,18 @@ static void tash_sha256_init(TashSha256 *ctx) {
     ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
 }
 
-static void tash_sha256_update(TashSha256 *ctx, const uint8_t *data, size_t len) {
+static void stone_sha256_update(StoneSha256 *ctx, const uint8_t *data, size_t len) {
     for (size_t i = 0; i < len; i++) {
         ctx->data[ctx->datalen++] = data[i];
         if (ctx->datalen == 64) {
-            tash_sha256_transform(ctx, ctx->data);
+            stone_sha256_transform(ctx, ctx->data);
             ctx->bitlen += 512;
             ctx->datalen = 0;
         }
     }
 }
 
-static void tash_sha256_final(TashSha256 *ctx, uint8_t hash[32]) {
+static void stone_sha256_final(StoneSha256 *ctx, uint8_t hash[32]) {
     size_t i = ctx->datalen;
     if (i < 56) {
         ctx->data[i++] = 0x80;
@@ -1014,14 +1014,14 @@ static void tash_sha256_final(TashSha256 *ctx, uint8_t hash[32]) {
     } else {
         ctx->data[i++] = 0x80;
         while (i < 64) ctx->data[i++] = 0;
-        tash_sha256_transform(ctx, ctx->data);
+        stone_sha256_transform(ctx, ctx->data);
         memset(ctx->data, 0, 56);
     }
     ctx->bitlen += (uint64_t)ctx->datalen * 8u;
     for (int j = 0; j < 8; j++) {
         ctx->data[63 - j] = (uint8_t)(ctx->bitlen >> (j * 8));
     }
-    tash_sha256_transform(ctx, ctx->data);
+    stone_sha256_transform(ctx, ctx->data);
     for (int j = 0; j < 4; j++) {
         for (int k = 0; k < 8; k++) {
             hash[k * 4 + j] = (uint8_t)((ctx->state[k] >> (24 - j * 8)) & 0xffu);
@@ -1029,13 +1029,13 @@ static void tash_sha256_final(TashSha256 *ctx, uint8_t hash[32]) {
     }
 }
 
-static void tash_sha256_hex_bytes(const uint8_t *data, size_t len, char out[65]) {
+static void stone_sha256_hex_bytes(const uint8_t *data, size_t len, char out[65]) {
     static const char hex[] = "0123456789abcdef";
-    TashSha256 ctx;
-    tash_sha256_init(&ctx);
-    tash_sha256_update(&ctx, data, len);
+    StoneSha256 ctx;
+    stone_sha256_init(&ctx);
+    stone_sha256_update(&ctx, data, len);
     uint8_t digest[32];
-    tash_sha256_final(&ctx, digest);
+    stone_sha256_final(&ctx, digest);
     for (int i = 0; i < 32; i++) {
         out[i * 2] = hex[digest[i] >> 4];
         out[i * 2 + 1] = hex[digest[i] & 0x0f];
@@ -1043,15 +1043,15 @@ static void tash_sha256_hex_bytes(const uint8_t *data, size_t len, char out[65])
     out[64] = '\0';
 }
 
-static void tash_hmac_sha256_hex_bytes(const uint8_t *key, size_t keylen,
+static void stone_hmac_sha256_hex_bytes(const uint8_t *key, size_t keylen,
                                         const uint8_t *msg, size_t msglen, char out[65]) {
     uint8_t k[64];
     memset(k, 0, sizeof(k));
     if (keylen > 64) {
-        TashSha256 kctx;
-        tash_sha256_init(&kctx);
-        tash_sha256_update(&kctx, key, keylen);
-        tash_sha256_final(&kctx, k);
+        StoneSha256 kctx;
+        stone_sha256_init(&kctx);
+        stone_sha256_update(&kctx, key, keylen);
+        stone_sha256_final(&kctx, k);
     } else if (keylen > 0) {
         memcpy(k, key, keylen);
     }
@@ -1061,17 +1061,17 @@ static void tash_hmac_sha256_hex_bytes(const uint8_t *key, size_t keylen,
         opad[i] = (uint8_t)(k[i] ^ 0x5cu);
     }
     uint8_t inner[32];
-    TashSha256 ictx;
-    tash_sha256_init(&ictx);
-    tash_sha256_update(&ictx, ipad, 64);
-    tash_sha256_update(&ictx, msg, msglen);
-    tash_sha256_final(&ictx, inner);
+    StoneSha256 ictx;
+    stone_sha256_init(&ictx);
+    stone_sha256_update(&ictx, ipad, 64);
+    stone_sha256_update(&ictx, msg, msglen);
+    stone_sha256_final(&ictx, inner);
     uint8_t outer[32];
-    TashSha256 octx;
-    tash_sha256_init(&octx);
-    tash_sha256_update(&octx, opad, 64);
-    tash_sha256_update(&octx, inner, 32);
-    tash_sha256_final(&octx, outer);
+    StoneSha256 octx;
+    stone_sha256_init(&octx);
+    stone_sha256_update(&octx, opad, 64);
+    stone_sha256_update(&octx, inner, 32);
+    stone_sha256_final(&octx, outer);
     static const char hex[] = "0123456789abcdef";
     for (int i = 0; i < 32; i++) {
         out[i * 2] = hex[outer[i] >> 4];
@@ -1086,18 +1086,18 @@ typedef struct {
     uint64_t bitlen;
     uint8_t data[64];
     size_t datalen;
-} TashSha1;
+} StoneSha1;
 
-static uint32_t tash_rotl32(uint32_t x, uint32_t n) { return (x << n) | (x >> (32 - n)); }
+static uint32_t stone_rotl32(uint32_t x, uint32_t n) { return (x << n) | (x >> (32 - n)); }
 
-static void tash_sha1_transform(TashSha1 *ctx, const uint8_t data[64]) {
+static void stone_sha1_transform(StoneSha1 *ctx, const uint8_t data[64]) {
     uint32_t w[80];
     for (int i = 0; i < 16; i++) {
         w[i] = ((uint32_t)data[i * 4] << 24) | ((uint32_t)data[i * 4 + 1] << 16) |
                ((uint32_t)data[i * 4 + 2] << 8) | (uint32_t)data[i * 4 + 3];
     }
     for (int i = 16; i < 80; i++) {
-        w[i] = tash_rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        w[i] = stone_rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
     }
     uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2], d = ctx->state[3], e = ctx->state[4];
     for (int i = 0; i < 80; i++) {
@@ -1106,31 +1106,31 @@ static void tash_sha1_transform(TashSha1 *ctx, const uint8_t data[64]) {
         else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
         else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
         else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
-        uint32_t temp = tash_rotl32(a, 5) + f + e + k + w[i];
-        e = d; d = c; c = tash_rotl32(b, 30); b = a; a = temp;
+        uint32_t temp = stone_rotl32(a, 5) + f + e + k + w[i];
+        e = d; d = c; c = stone_rotl32(b, 30); b = a; a = temp;
     }
     ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c; ctx->state[3] += d; ctx->state[4] += e;
 }
 
-static void tash_sha1_init(TashSha1 *ctx) {
+static void stone_sha1_init(StoneSha1 *ctx) {
     ctx->datalen = 0;
     ctx->bitlen = 0;
     ctx->state[0] = 0x67452301u; ctx->state[1] = 0xEFCDAB89u;
     ctx->state[2] = 0x98BADCFEu; ctx->state[3] = 0x10325476u; ctx->state[4] = 0xC3D2E1F0u;
 }
 
-static void tash_sha1_update(TashSha1 *ctx, const uint8_t *data, size_t len) {
+static void stone_sha1_update(StoneSha1 *ctx, const uint8_t *data, size_t len) {
     for (size_t i = 0; i < len; i++) {
         ctx->data[ctx->datalen++] = data[i];
         if (ctx->datalen == 64) {
-            tash_sha1_transform(ctx, ctx->data);
+            stone_sha1_transform(ctx, ctx->data);
             ctx->bitlen += 512;
             ctx->datalen = 0;
         }
     }
 }
 
-static void tash_sha1_final(TashSha1 *ctx, uint8_t hash[20]) {
+static void stone_sha1_final(StoneSha1 *ctx, uint8_t hash[20]) {
     size_t i = ctx->datalen;
     if (i < 56) {
         ctx->data[i++] = 0x80;
@@ -1138,14 +1138,14 @@ static void tash_sha1_final(TashSha1 *ctx, uint8_t hash[20]) {
     } else {
         ctx->data[i++] = 0x80;
         while (i < 64) ctx->data[i++] = 0;
-        tash_sha1_transform(ctx, ctx->data);
+        stone_sha1_transform(ctx, ctx->data);
         memset(ctx->data, 0, 56);
     }
     ctx->bitlen += (uint64_t)ctx->datalen * 8u;
     for (int j = 0; j < 8; j++) {
         ctx->data[63 - j] = (uint8_t)(ctx->bitlen >> (j * 8));
     }
-    tash_sha1_transform(ctx, ctx->data);
+    stone_sha1_transform(ctx, ctx->data);
     for (int j = 0; j < 4; j++) {
         for (int k = 0; k < 5; k++) {
             hash[k * 4 + j] = (uint8_t)((ctx->state[k] >> (24 - j * 8)) & 0xffu);
@@ -1153,15 +1153,15 @@ static void tash_sha1_final(TashSha1 *ctx, uint8_t hash[20]) {
     }
 }
 
-static void tash_hmac_sha1_bytes(const uint8_t *key, size_t keylen,
+static void stone_hmac_sha1_bytes(const uint8_t *key, size_t keylen,
                                  const uint8_t *msg, size_t msglen, uint8_t out[20]) {
     uint8_t k[64];
     memset(k, 0, sizeof(k));
     if (keylen > 64) {
-        TashSha1 kctx;
-        tash_sha1_init(&kctx);
-        tash_sha1_update(&kctx, key, keylen);
-        tash_sha1_final(&kctx, k);
+        StoneSha1 kctx;
+        stone_sha1_init(&kctx);
+        stone_sha1_update(&kctx, key, keylen);
+        stone_sha1_final(&kctx, k);
     } else if (keylen > 0) {
         memcpy(k, key, keylen);
     }
@@ -1171,21 +1171,21 @@ static void tash_hmac_sha1_bytes(const uint8_t *key, size_t keylen,
         opad[i] = (uint8_t)(k[i] ^ 0x5cu);
     }
     uint8_t inner[20];
-    TashSha1 ictx;
-    tash_sha1_init(&ictx);
-    tash_sha1_update(&ictx, ipad, 64);
-    tash_sha1_update(&ictx, msg, msglen);
-    tash_sha1_final(&ictx, inner);
-    TashSha1 octx;
-    tash_sha1_init(&octx);
-    tash_sha1_update(&octx, opad, 64);
-    tash_sha1_update(&octx, inner, 20);
-    tash_sha1_final(&octx, out);
+    StoneSha1 ictx;
+    stone_sha1_init(&ictx);
+    stone_sha1_update(&ictx, ipad, 64);
+    stone_sha1_update(&ictx, msg, msglen);
+    stone_sha1_final(&ictx, inner);
+    StoneSha1 octx;
+    stone_sha1_init(&octx);
+    stone_sha1_update(&octx, opad, 64);
+    stone_sha1_update(&octx, inner, 20);
+    stone_sha1_final(&octx, out);
 }
 
-void *tash_crypto_hmac_sha1_hex(void *key, void *data) {
+void *stone_crypto_hmac_sha1_hex(void *key, void *data) {
     uint8_t mac[20];
-    tash_hmac_sha1_bytes((const uint8_t *)str_data(key), (size_t)str_len(key),
+    stone_hmac_sha1_bytes((const uint8_t *)str_data(key), (size_t)str_len(key),
                          (const uint8_t *)str_data(data), (size_t)str_len(data), mac);
     static const char hex[] = "0123456789abcdef";
     char out[41];
@@ -1194,18 +1194,18 @@ void *tash_crypto_hmac_sha1_hex(void *key, void *data) {
         out[i * 2 + 1] = hex[mac[i] & 0x0f];
     }
     out[40] = '\0';
-    return tash_str_new(out, 40);
+    return stone_str_new(out, 40);
 }
 
-static void tash_hmac_sha256_raw(const uint8_t *key, size_t keylen,
+static void stone_hmac_sha256_raw(const uint8_t *key, size_t keylen,
                                  const uint8_t *msg, size_t msglen, uint8_t out[32]) {
     uint8_t k[64];
     memset(k, 0, sizeof(k));
     if (keylen > 64) {
-        TashSha256 kctx;
-        tash_sha256_init(&kctx);
-        tash_sha256_update(&kctx, key, keylen);
-        tash_sha256_final(&kctx, k);
+        StoneSha256 kctx;
+        stone_sha256_init(&kctx);
+        stone_sha256_update(&kctx, key, keylen);
+        stone_sha256_final(&kctx, k);
     } else if (keylen > 0) {
         memcpy(k, key, keylen);
     }
@@ -1215,19 +1215,19 @@ static void tash_hmac_sha256_raw(const uint8_t *key, size_t keylen,
         opad[i] = (uint8_t)(k[i] ^ 0x5cu);
     }
     uint8_t inner[32];
-    TashSha256 ictx;
-    tash_sha256_init(&ictx);
-    tash_sha256_update(&ictx, ipad, 64);
-    tash_sha256_update(&ictx, msg, msglen);
-    tash_sha256_final(&ictx, inner);
-    TashSha256 octx;
-    tash_sha256_init(&octx);
-    tash_sha256_update(&octx, opad, 64);
-    tash_sha256_update(&octx, inner, 32);
-    tash_sha256_final(&octx, out);
+    StoneSha256 ictx;
+    stone_sha256_init(&ictx);
+    stone_sha256_update(&ictx, ipad, 64);
+    stone_sha256_update(&ictx, msg, msglen);
+    stone_sha256_final(&ictx, inner);
+    StoneSha256 octx;
+    stone_sha256_init(&octx);
+    stone_sha256_update(&octx, opad, 64);
+    stone_sha256_update(&octx, inner, 32);
+    stone_sha256_final(&octx, out);
 }
 
-void *tash_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterations, int64_t key_len) {
+void *stone_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterations, int64_t key_len) {
     if (iterations < 1) iterations = 1;
     if (key_len < 0) key_len = 0;
     const uint8_t *pw = (const uint8_t *)str_data(password);
@@ -1250,10 +1250,10 @@ void *tash_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterati
         buf[sllen + 2] = (uint8_t)(block >> 8);
         buf[sllen + 3] = (uint8_t)block;
         uint8_t u[32], t[32];
-        tash_hmac_sha256_raw(pw, pwlen, buf, sllen + 4, u);
+        stone_hmac_sha256_raw(pw, pwlen, buf, sllen + 4, u);
         memcpy(t, u, 32);
         for (int64_t it = 1; it < iterations; it++) {
-            tash_hmac_sha256_raw(pw, pwlen, u, 32, u);
+            stone_hmac_sha256_raw(pw, pwlen, u, 32, u);
             for (int j = 0; j < 32; j++) t[j] ^= u[j];
         }
         size_t take = (size_t)key_len - produced;
@@ -1263,12 +1263,12 @@ void *tash_crypto_pbkdf2_hmac_sha256(void *password, void *salt, int64_t iterati
         block++;
     }
     free(buf);
-    void *res = tash_str_new((const char *)out, (int64_t)key_len);
+    void *res = stone_str_new((const char *)out, (int64_t)key_len);
     free(out);
     return res;
 }
 
-void *tash_crypto_pbkdf2_hmac_sha1(void *password, void *salt, int64_t iterations, int64_t key_len) {
+void *stone_crypto_pbkdf2_hmac_sha1(void *password, void *salt, int64_t iterations, int64_t key_len) {
     if (iterations < 1) iterations = 1;
     if (key_len < 0) key_len = 0;
     const uint8_t *pw = (const uint8_t *)str_data(password);
@@ -1291,10 +1291,10 @@ void *tash_crypto_pbkdf2_hmac_sha1(void *password, void *salt, int64_t iteration
         buf[sllen + 2] = (uint8_t)(block >> 8);
         buf[sllen + 3] = (uint8_t)block;
         uint8_t u[20], t[20];
-        tash_hmac_sha1_bytes(pw, pwlen, buf, sllen + 4, u);
+        stone_hmac_sha1_bytes(pw, pwlen, buf, sllen + 4, u);
         memcpy(t, u, 20);
         for (int64_t it = 1; it < iterations; it++) {
-            tash_hmac_sha1_bytes(pw, pwlen, u, 20, u);
+            stone_hmac_sha1_bytes(pw, pwlen, u, 20, u);
             for (int j = 0; j < 20; j++) t[j] ^= u[j];
         }
         size_t take = (size_t)key_len - produced;
@@ -1304,12 +1304,12 @@ void *tash_crypto_pbkdf2_hmac_sha1(void *password, void *salt, int64_t iteration
         block++;
     }
     free(buf);
-    void *res = tash_str_new((const char *)out, (int64_t)key_len);
+    void *res = stone_str_new((const char *)out, (int64_t)key_len);
     free(out);
     return res;
 }
 
-void *tash_base64_encode(void *data) {
+void *stone_base64_encode(void *data) {
     const uint8_t *in = (const uint8_t *)str_data(data);
     size_t n = (size_t)str_len(data);
     static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1334,7 +1334,7 @@ void *tash_base64_encode(void *data) {
         out[o++] = '=';
     }
     out[o] = '\0';
-    void *res = tash_str_new(out, (int64_t)o);
+    void *res = stone_str_new(out, (int64_t)o);
     free(out);
     return res;
 }
@@ -1348,12 +1348,12 @@ static int b64_val(int c) {
     return -1;
 }
 
-void *tash_base64_decode(void *data) {
-    if (data == NULL) return tash_str_new("", 0);
+void *stone_base64_decode(void *data) {
+    if (data == NULL) return stone_str_new("", 0);
     const char *src = str_data(data);
     size_t n = (size_t)str_len(data);
     char *out = (char *)malloc(n + 1);
-    if (out == NULL) return tash_str_new("", 0);
+    if (out == NULL) return stone_str_new("", 0);
     size_t o = 0;
     int acc = 0, bits = 0;
     for (size_t i = 0; i < n; i++) {
@@ -1366,30 +1366,30 @@ void *tash_base64_decode(void *data) {
             out[o++] = (char)((acc >> bits) & 0xFF);
         }
     }
-    void *res = tash_str_new(out, (int64_t)o);
+    void *res = stone_str_new(out, (int64_t)o);
     free(out);
     return res;
 }
 
-void *tash_crypto_sha256_hex(void *data) {
+void *stone_crypto_sha256_hex(void *data) {
     char hex[65];
-    tash_sha256_hex_bytes((const uint8_t *)str_data(data), (size_t)str_len(data), hex);
-    return tash_str_new(hex, 64);
+    stone_sha256_hex_bytes((const uint8_t *)str_data(data), (size_t)str_len(data), hex);
+    return stone_str_new(hex, 64);
 }
 
-void *tash_crypto_hmac_sha256_hex(void *key, void *data) {
+void *stone_crypto_hmac_sha256_hex(void *key, void *data) {
     char hex[65];
-    tash_hmac_sha256_hex_bytes((const uint8_t *)str_data(key), (size_t)str_len(key),
+    stone_hmac_sha256_hex_bytes((const uint8_t *)str_data(key), (size_t)str_len(key),
                                (const uint8_t *)str_data(data), (size_t)str_len(data), hex);
-    return tash_str_new(hex, 64);
+    return stone_str_new(hex, 64);
 }
 
-void *tash_crypto_sha1_hex(void *data) {
+void *stone_crypto_sha1_hex(void *data) {
     uint8_t digest[20];
-    TashSha1 ctx;
-    tash_sha1_init(&ctx);
-    tash_sha1_update(&ctx, (const uint8_t *)str_data(data), (size_t)str_len(data));
-    tash_sha1_final(&ctx, digest);
+    StoneSha1 ctx;
+    stone_sha1_init(&ctx);
+    stone_sha1_update(&ctx, (const uint8_t *)str_data(data), (size_t)str_len(data));
+    stone_sha1_final(&ctx, digest);
     static const char hex[] = "0123456789abcdef";
     char out[41];
     for (int i = 0; i < 20; i++) {
@@ -1397,10 +1397,10 @@ void *tash_crypto_sha1_hex(void *data) {
         out[i * 2 + 1] = hex[digest[i] & 0x0f];
     }
     out[40] = '\0';
-    return tash_str_new(out, 40);
+    return stone_str_new(out, 40);
 }
 
-void *tash_crypto_random_hex(int64_t bytes) {
+void *stone_crypto_random_hex(int64_t bytes) {
     if (bytes < 0) bytes = 0;
     if (bytes > 256) bytes = 256;
     uint8_t raw[256];
@@ -1421,26 +1421,26 @@ void *tash_crypto_random_hex(int64_t bytes) {
         out[i * 2] = hex[b >> 4];
         out[i * 2 + 1] = hex[b & 0x0f];
     }
-    return tash_str_new(out, bytes * 2);
+    return stone_str_new(out, bytes * 2);
 }
 
-static void tash_aes_key_nonce(void *password, void *nonce,
+static void stone_aes_key_nonce(void *password, void *nonce,
                                uint8_t key[32], uint8_t iv[12]) {
     uint8_t digest[32];
-    TashSha256 ctx;
-    tash_sha256_init(&ctx);
-    tash_sha256_update(&ctx, (const uint8_t *)str_data(password), (size_t)str_len(password));
-    tash_sha256_final(&ctx, digest);
+    StoneSha256 ctx;
+    stone_sha256_init(&ctx);
+    stone_sha256_update(&ctx, (const uint8_t *)str_data(password), (size_t)str_len(password));
+    stone_sha256_final(&ctx, digest);
     memcpy(key, digest, 32);
-    tash_sha256_init(&ctx);
-    tash_sha256_update(&ctx, (const uint8_t *)str_data(nonce), (size_t)str_len(nonce));
-    tash_sha256_final(&ctx, digest);
+    stone_sha256_init(&ctx);
+    stone_sha256_update(&ctx, (const uint8_t *)str_data(nonce), (size_t)str_len(nonce));
+    stone_sha256_final(&ctx, digest);
     memcpy(iv, digest, 12);
 }
 
-void *tash_crypto_aes_encrypt(void *password, void *nonce, void *plaintext) {
+void *stone_crypto_aes_encrypt(void *password, void *nonce, void *plaintext) {
     uint8_t key[32], iv[12];
-    tash_aes_key_nonce(password, nonce, key, iv);
+    stone_aes_key_nonce(password, nonce, key, iv);
     const uint8_t *pt = (const uint8_t *)str_data(plaintext);
     int ptlen = (int)str_len(plaintext);
     if (ptlen < 0) ptlen = 0;
@@ -1473,24 +1473,24 @@ void *tash_crypto_aes_encrypt(void *password, void *nonce, void *plaintext) {
         std_panicf("Std::Crypto.aes_encrypt: tag failed");
     }
     EVP_CIPHER_CTX_free(ctx);
-    void *res = tash_str_new((const char *)out, (int64_t)(total + 16));
+    void *res = stone_str_new((const char *)out, (int64_t)(total + 16));
     free(out);
     return res;
 }
 
-void *tash_crypto_aes_decrypt(void *password, void *nonce, void *data) {
+void *stone_crypto_aes_decrypt(void *password, void *nonce, void *data) {
     uint8_t key[32], iv[12];
-    tash_aes_key_nonce(password, nonce, key, iv);
+    stone_aes_key_nonce(password, nonce, key, iv);
     int64_t dlen = str_len(data);
-    if (dlen < 16) return tash_str_new("", 0);
+    if (dlen < 16) return stone_str_new("", 0);
     const uint8_t *in = (const uint8_t *)str_data(data);
     int ctlen = (int)(dlen - 16);
     uint8_t *out = (uint8_t *)malloc((size_t)ctlen + 1);
-    if (out == NULL) return tash_str_new("", 0);
+    if (out == NULL) return stone_str_new("", 0);
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     if (ctx == NULL) {
         free(out);
-        return tash_str_new("", 0);
+        return stone_str_new("", 0);
     }
     int len = 0, total = 0, ok = 1;
     if (EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), NULL, NULL, NULL) != 1 ||
@@ -1509,31 +1509,31 @@ void *tash_crypto_aes_decrypt(void *password, void *nonce, void *data) {
     EVP_CIPHER_CTX_free(ctx);
     if (!ok) {
         free(out);
-        return tash_str_new("", 0);
+        return stone_str_new("", 0);
     }
     total += len;
-    void *res = tash_str_new((const char *)out, total);
+    void *res = stone_str_new((const char *)out, total);
     free(out);
     return res;
 }
 
-void *tash_time_year_str(void) {
+void *stone_time_year_str(void) {
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
     char buf[16];
     int n = snprintf(buf, sizeof(buf), "%d", tmv.tm_year + 1900);
     if (n < 0) n = 0;
-    return tash_str_new(buf, n);
+    return stone_str_new(buf, n);
 }
 
-int64_t tash_now_ms(void) {
+int64_t stone_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-void tash_sleep_ms(int64_t ms) {
+void stone_sleep_ms(int64_t ms) {
     if (ms <= 0) return;
     struct timespec ts;
     ts.tv_sec = (time_t)(ms / 1000);
@@ -1541,10 +1541,10 @@ void tash_sleep_ms(int64_t ms) {
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {}
 }
 
-void *tash_env_get(void *name) {
+void *stone_env_get(void *name) {
     const char *v = getenv(str_data(name));
-    if (v == NULL) return tash_str_new("", 0);
-    return tash_str_new(v, (int64_t)strlen(v));
+    if (v == NULL) return stone_str_new("", 0);
+    return stone_str_new(v, (int64_t)strlen(v));
 }
 
 static int64_t g_app_db_handle = 0;
@@ -1563,7 +1563,7 @@ static void sqlite_configure_app_connection(sqlite3 *db) {
 
 /* One app-database connection per OS thread.
  *
- * The app database handle is passed through Tash values and may be used by a
+ * The app database handle is passed through stone values and may be used by a
  * blocking worker (or the main thread) rather than the thread that created the
  * handle. Opening a connection per thread keeps SQLite connections on a single
  * owner thread at all times, avoids NOMUTEX races, and keeps concurrent reads
@@ -1592,7 +1592,7 @@ static sqlite3 *sqlite_app_thread_db(void) {
     return NULL;
 }
 
-void tash_app_configure(int64_t db, void *root) {
+void stone_app_configure(int64_t db, void *root) {
     g_app_db_handle = db;
     g_app_db_path[0] = '\0';
     if (db != 0) {
@@ -1607,12 +1607,12 @@ void tash_app_configure(int64_t db, void *root) {
     snprintf(g_app_public_root, sizeof(g_app_public_root), "%s", r);
 }
 
-int64_t tash_app_db(void) {
+int64_t stone_app_db(void) {
     return g_app_db_handle;
 }
 
-void *tash_app_root(void) {
-    return tash_str_new(g_app_public_root, (int64_t)strlen(g_app_public_root));
+void *stone_app_root(void) {
+    return stone_str_new(g_app_public_root, (int64_t)strlen(g_app_public_root));
 }
 
 /* Current web framework application installed by Std::Web::Application#run.
@@ -1620,41 +1620,41 @@ void *tash_app_root(void) {
  * dispatches through this process-wide pointer. */
 static void *g_web_application = NULL;
 
-void tash_web_set_application(void *app) {
+void stone_web_set_application(void *app) {
     g_web_application = app;
 }
 
-void *tash_web_application(void) {
+void *stone_web_application(void) {
     return g_web_application;
 }
 
 /* In-process full-page cache for anonymous GET pages. Entries hold GC string
  * pointers; the static cache array keeps them reachable. */
-#define TASH_CACHE_MAX 4096
-#define TASH_CACHE_MASK (TASH_CACHE_MAX - 1)
-#define TASH_CACHE_TTL 3600
+#define STONE_CACHE_MAX 4096
+#define STONE_CACHE_MASK (STONE_CACHE_MAX - 1)
+#define STONE_CACHE_TTL 3600
 
 typedef struct {
     void *key;
     void *value;
     int64_t expires;
-} TashCacheEntry;
+} STONECacheEntry;
 
 static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
-static TashCacheEntry g_cache[TASH_CACHE_MAX];
-static void *const TASH_CACHE_TOMB = (void *)(intptr_t)1;
+static STONECacheEntry g_cache[STONE_CACHE_MAX];
+static void *const STONE_CACHE_TOMB = (void *)(intptr_t)1;
 
 typedef struct {
     void *key;
     void *value;
     int64_t expires;
-} TashHandleCacheEntry;
+} StoneHandleCacheEntry;
 
 /* GC-rooted cache for application/model handles. Static storage is scanned by
  * Boehm, so both the key string and the referenced handle stay alive. */
-static TashHandleCacheEntry g_handle_cache[TASH_CACHE_MAX];
+static StoneHandleCacheEntry g_handle_cache[STONE_CACHE_MAX];
 
-static uint64_t tash_cache_hash_bytes(const char *d, size_t n) {
+static uint64_t stone_cache_hash_bytes(const char *d, size_t n) {
     uint64_t h = 1469598103934665603ULL;
     for (size_t i = 0; i < n; i++) {
         h ^= (unsigned char)d[i];
@@ -1663,106 +1663,106 @@ static uint64_t tash_cache_hash_bytes(const char *d, size_t n) {
     return h;
 }
 
-static uint64_t tash_cache_hash(void *key) {
-    const char *d = tash_str_data(key);
-    int64_t n = tash_str_len(key);
-    return tash_cache_hash_bytes(d, (size_t)n);
+static uint64_t stone_cache_hash(void *key) {
+    const char *d = stone_str_data(key);
+    int64_t n = stone_str_len(key);
+    return stone_cache_hash_bytes(d, (size_t)n);
 }
 
-static int tash_cache_key_eq(void *a, void *b) {
+static int stone_cache_key_eq(void *a, void *b) {
     if (a == b) return 1;
     if (a == NULL || b == NULL) return 0;
-    int64_t la = tash_str_len(a);
-    int64_t lb = tash_str_len(b);
+    int64_t la = stone_str_len(a);
+    int64_t lb = stone_str_len(b);
     if (la != lb) return 0;
     if (la == 0) return 1;
-    return memcmp(tash_str_data(a), tash_str_data(b), (size_t)la) == 0;
+    return memcmp(stone_str_data(a), stone_str_data(b), (size_t)la) == 0;
 }
 
-void *tash_cache_get(void *key) {
-    if (key == NULL) return tash_str_empty();
+void *stone_cache_get(void *key) {
+    if (key == NULL) return stone_str_empty();
     int64_t now = (int64_t)time(NULL);
     void *found = NULL;
-    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
+    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        TashCacheEntry *e = &g_cache[(start + (size_t)i) & TASH_CACHE_MASK];
+    for (int i = 0; i < STONE_CACHE_MAX; i++) {
+        STONECacheEntry *e = &g_cache[(start + (size_t)i) & STONE_CACHE_MASK];
         if (e->key == NULL) break;
-        if (e->key == TASH_CACHE_TOMB) continue;
+        if (e->key == STONE_CACHE_TOMB) continue;
         if (e->expires < now) {
-            e->key = TASH_CACHE_TOMB;
+            e->key = STONE_CACHE_TOMB;
             e->value = NULL;
             e->expires = 0;
             continue;
         }
-        if (tash_cache_key_eq(e->key, key)) {
+        if (stone_cache_key_eq(e->key, key)) {
             found = e->value;
             break;
         }
     }
     pthread_mutex_unlock(&g_cache_lock);
-    if (found == NULL) return tash_str_empty();
-    if (tash_arena_active()) tash_process_hold_gc(found);
+    if (found == NULL) return stone_str_empty();
+    if (stone_arena_active()) stone_process_hold_gc(found);
     return found;
 }
 
-/* Looks up a cache entry without allocating a Tash string key. Used by the
+/* Looks up a cache entry without allocating a stone string key. Used by the
  * HTTP worker's pre-process page-cache fast path. */
-static void *tash_cache_get_bytes(const char *data, size_t len) {
-    if (data == NULL) return tash_str_empty();
+static void *stone_cache_get_bytes(const char *data, size_t len) {
+    if (data == NULL) return stone_str_empty();
     int64_t now = (int64_t)time(NULL);
     void *found = NULL;
-    size_t start = (size_t)(tash_cache_hash_bytes(data, len) & TASH_CACHE_MASK);
+    size_t start = (size_t)(stone_cache_hash_bytes(data, len) & STONE_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        TashCacheEntry *e = &g_cache[(start + (size_t)i) & TASH_CACHE_MASK];
+    for (int i = 0; i < STONE_CACHE_MAX; i++) {
+        STONECacheEntry *e = &g_cache[(start + (size_t)i) & STONE_CACHE_MASK];
         if (e->key == NULL) break;
-        if (e->key == TASH_CACHE_TOMB) continue;
+        if (e->key == STONE_CACHE_TOMB) continue;
         if (e->expires < now) {
-            e->key = TASH_CACHE_TOMB;
+            e->key = STONE_CACHE_TOMB;
             e->value = NULL;
             e->expires = 0;
             continue;
         }
-        int64_t kl = tash_str_len(e->key);
-        if ((size_t)kl == len && (len == 0 || memcmp(tash_str_data(e->key), data, len) == 0)) {
+        int64_t kl = stone_str_len(e->key);
+        if ((size_t)kl == len && (len == 0 || memcmp(stone_str_data(e->key), data, len) == 0)) {
             found = e->value;
             break;
         }
     }
     pthread_mutex_unlock(&g_cache_lock);
-    return found != NULL ? found : tash_str_empty();
+    return found != NULL ? found : stone_str_empty();
 }
 
-void tash_cache_set(void *key, void *value) {
+void stone_cache_set(void *key, void *value) {
     if (key == NULL || value == NULL) return;
-    if (tash_mem_is_arena(key)) key = tash_str_gc_copy(key);
-    if (tash_mem_is_arena(value)) value = tash_str_gc_copy(value);
+    if (stone_mem_is_arena(key)) key = stone_str_gc_copy(key);
+    if (stone_mem_is_arena(value)) value = stone_str_gc_copy(value);
     int64_t now = (int64_t)time(NULL);
-    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
+    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
     int insert_slot = -1;
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        int slot = (int)((start + (size_t)i) & TASH_CACHE_MASK);
-        TashCacheEntry *e = &g_cache[slot];
+    for (int i = 0; i < STONE_CACHE_MAX; i++) {
+        int slot = (int)((start + (size_t)i) & STONE_CACHE_MASK);
+        STONECacheEntry *e = &g_cache[slot];
         if (e->key == NULL) {
             if (insert_slot < 0) insert_slot = slot;
             break;
         }
-        if (e->key == TASH_CACHE_TOMB) {
+        if (e->key == STONE_CACHE_TOMB) {
             if (insert_slot < 0) insert_slot = slot;
             continue;
         }
         if (e->expires < now) {
-            e->key = TASH_CACHE_TOMB;
+            e->key = STONE_CACHE_TOMB;
             e->value = NULL;
             e->expires = 0;
             if (insert_slot < 0) insert_slot = slot;
             continue;
         }
-        if (tash_cache_key_eq(e->key, key)) {
+        if (stone_cache_key_eq(e->key, key)) {
             e->value = value;
-            e->expires = now + TASH_CACHE_TTL;
+            e->expires = now + STONE_CACHE_TTL;
             pthread_mutex_unlock(&g_cache_lock);
             return;
         }
@@ -1770,43 +1770,43 @@ void tash_cache_set(void *key, void *value) {
     if (insert_slot >= 0) {
         g_cache[insert_slot].key = key;
         g_cache[insert_slot].value = value;
-        g_cache[insert_slot].expires = now + TASH_CACHE_TTL;
+        g_cache[insert_slot].expires = now + STONE_CACHE_TTL;
     }
     pthread_mutex_unlock(&g_cache_lock);
 }
 
-void tash_cache_clear(void) {
+void stone_cache_clear(void) {
     pthread_mutex_lock(&g_cache_lock);
     memset(g_cache, 0, sizeof(g_cache));
     memset(g_handle_cache, 0, sizeof(g_handle_cache));
     pthread_mutex_unlock(&g_cache_lock);
 }
 
-static int tash_cache_key_has_prefix(void *key, const char *prefix, size_t plen) {
-    if (key == NULL || key == TASH_CACHE_TOMB || plen == 0) return 0;
-    TashString *k = (TashString *)key;
+static int stone_cache_key_has_prefix(void *key, const char *prefix, size_t plen) {
+    if (key == NULL || key == STONE_CACHE_TOMB || plen == 0) return 0;
+    StoneString *k = (StoneString *)key;
     if (k->len < (int64_t)plen || k->data == NULL) return 0;
     return memcmp(k->data, prefix, plen) == 0;
 }
 
-void tash_cache_clear_prefix(void *prefix) {
+void stone_cache_clear_prefix(void *prefix) {
     if (prefix == NULL) return;
-    TashString *p = (TashString *)prefix;
+    StoneString *p = (StoneString *)prefix;
     if (p->len <= 0 || p->data == NULL) return;
     size_t plen = (size_t)p->len;
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        TashCacheEntry *e = &g_cache[i];
-        if (tash_cache_key_has_prefix(e->key, p->data, plen)) {
-            e->key = TASH_CACHE_TOMB;
+    for (int i = 0; i < STONE_CACHE_MAX; i++) {
+        STONECacheEntry *e = &g_cache[i];
+        if (stone_cache_key_has_prefix(e->key, p->data, plen)) {
+            e->key = STONE_CACHE_TOMB;
             e->value = NULL;
             e->expires = 0;
         }
     }
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        TashHandleCacheEntry *e = &g_handle_cache[i];
-        if (tash_cache_key_has_prefix(e->key, p->data, plen)) {
-            e->key = TASH_CACHE_TOMB;
+    for (int i = 0; i < STONE_CACHE_MAX; i++) {
+        StoneHandleCacheEntry *e = &g_handle_cache[i];
+        if (stone_cache_key_has_prefix(e->key, p->data, plen)) {
+            e->key = STONE_CACHE_TOMB;
             e->value = NULL;
             e->expires = 0;
         }
@@ -1814,63 +1814,63 @@ void tash_cache_clear_prefix(void *prefix) {
     pthread_mutex_unlock(&g_cache_lock);
 }
 
-int64_t tash_handle_cache_get(void *key) {
+int64_t stone_handle_cache_get(void *key) {
     if (key == NULL) return 0;
     int64_t now = (int64_t)time(NULL);
-    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
+    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
     int64_t found = 0;
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        TashHandleCacheEntry *e = &g_handle_cache[(start + (size_t)i) & TASH_CACHE_MASK];
+    for (int i = 0; i < STONE_CACHE_MAX; i++) {
+        StoneHandleCacheEntry *e = &g_handle_cache[(start + (size_t)i) & STONE_CACHE_MASK];
         if (e->key == NULL) break;
-        if (e->key == TASH_CACHE_TOMB) continue;
+        if (e->key == STONE_CACHE_TOMB) continue;
         if (e->expires < now) {
-            e->key = TASH_CACHE_TOMB;
+            e->key = STONE_CACHE_TOMB;
             e->value = NULL;
             e->expires = 0;
             continue;
         }
-        if (tash_cache_key_eq(e->key, key)) {
+        if (stone_cache_key_eq(e->key, key)) {
             found = (int64_t)(intptr_t)e->value;
             break;
         }
     }
     pthread_mutex_unlock(&g_cache_lock);
-    if (found != 0 && tash_arena_active()) {
-        tash_process_hold_gc((void *)(intptr_t)found);
+    if (found != 0 && stone_arena_active()) {
+        stone_process_hold_gc((void *)(intptr_t)found);
     }
     return found;
 }
 
-void tash_handle_cache_set(void *key, int64_t value) {
+void stone_handle_cache_set(void *key, int64_t value) {
     if (key == NULL || value == 0) return;
-    if (tash_mem_is_arena(key)) key = tash_str_gc_copy(key);
-    value = tash_json_gc_clone(value);
+    if (stone_mem_is_arena(key)) key = stone_str_gc_copy(key);
+    value = stone_json_gc_clone(value);
     int64_t now = (int64_t)time(NULL);
-    size_t start = (size_t)(tash_cache_hash(key) & TASH_CACHE_MASK);
+    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
     int insert_slot = -1;
-    for (int i = 0; i < TASH_CACHE_MAX; i++) {
-        int slot = (int)((start + (size_t)i) & TASH_CACHE_MASK);
-        TashHandleCacheEntry *e = &g_handle_cache[slot];
+    for (int i = 0; i < STONE_CACHE_MAX; i++) {
+        int slot = (int)((start + (size_t)i) & STONE_CACHE_MASK);
+        StoneHandleCacheEntry *e = &g_handle_cache[slot];
         if (e->key == NULL) {
             if (insert_slot < 0) insert_slot = slot;
             break;
         }
-        if (e->key == TASH_CACHE_TOMB) {
+        if (e->key == STONE_CACHE_TOMB) {
             if (insert_slot < 0) insert_slot = slot;
             continue;
         }
         if (e->expires < now) {
-            e->key = TASH_CACHE_TOMB;
+            e->key = STONE_CACHE_TOMB;
             e->value = NULL;
             e->expires = 0;
             if (insert_slot < 0) insert_slot = slot;
             continue;
         }
-        if (tash_cache_key_eq(e->key, key)) {
+        if (stone_cache_key_eq(e->key, key)) {
             e->value = (void *)(intptr_t)value;
-            e->expires = now + TASH_CACHE_TTL;
+            e->expires = now + STONE_CACHE_TTL;
             pthread_mutex_unlock(&g_cache_lock);
             return;
         }
@@ -1878,7 +1878,7 @@ void tash_handle_cache_set(void *key, int64_t value) {
     if (insert_slot >= 0) {
         g_handle_cache[insert_slot].key = key;
         g_handle_cache[insert_slot].value = (void *)(intptr_t)value;
-        g_handle_cache[insert_slot].expires = now + TASH_CACHE_TTL;
+        g_handle_cache[insert_slot].expires = now + STONE_CACHE_TTL;
     }
     pthread_mutex_unlock(&g_cache_lock);
 }
@@ -1902,10 +1902,10 @@ static uint64_t content_hash_sse42(const unsigned char *p, size_t n) {
 }
 #endif
 
-int64_t tash_content_hash(void *data) {
+int64_t stone_content_hash(void *data) {
     if (data == NULL) return 0;
-    const unsigned char *src = (const unsigned char *)tash_str_data(data);
-    size_t len = (size_t)tash_str_len(data);
+    const unsigned char *src = (const unsigned char *)stone_str_data(data);
+    size_t len = (size_t)stone_str_len(data);
 #if defined(__x86_64__) || defined(__i386__)
     if (__builtin_cpu_supports("sse4.2")) {
         uint64_t h = content_hash_sse42(src, len);
@@ -1923,10 +1923,10 @@ int64_t tash_content_hash(void *data) {
     return (int64_t)((uint32_t)crc ^ (uint32_t)(len * 2654435761u));
 }
 
-int64_t tash_crc32(void *data) {
+int64_t stone_crc32(void *data) {
     if (data == NULL) return 0;
-    const unsigned char *src = (const unsigned char *)tash_str_data(data);
-    int64_t len = tash_str_len(data);
+    const unsigned char *src = (const unsigned char *)stone_str_data(data);
+    int64_t len = stone_str_len(data);
     if (len <= 0) return (int64_t)crc32(0L, Z_NULL, 0);
     uLong crc = crc32(0L, Z_NULL, 0);
     while (len > 0) {
@@ -1938,21 +1938,21 @@ int64_t tash_crc32(void *data) {
     return (int64_t)(uint32_t)crc;
 }
 
-void *tash_gzip_compress(void *data) {
-    if (data == NULL) return tash_str_empty();
-    const char *src = tash_str_data(data);
-    int64_t srclen = tash_str_len(data);
-    if (srclen <= 0) return tash_str_empty();
+void *stone_gzip_compress(void *data) {
+    if (data == NULL) return stone_str_empty();
+    const char *src = stone_str_data(data);
+    int64_t srclen = stone_str_len(data);
+    if (srclen <= 0) return stone_str_empty();
     z_stream zs;
     memset(&zs, 0, sizeof(zs));
     if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
-        return tash_str_empty();
+        return stone_str_empty();
     }
     uLong bound = deflateBound(&zs, (uLong)srclen);
     char *out = (char *)malloc((size_t)bound);
     if (out == NULL) {
         deflateEnd(&zs);
-        return tash_str_empty();
+        return stone_str_empty();
     }
     zs.next_in = (Bytef *)src;
     zs.avail_in = (uInt)srclen;
@@ -1963,14 +1963,14 @@ void *tash_gzip_compress(void *data) {
     deflateEnd(&zs);
     if (rc != Z_STREAM_END) {
         free(out);
-        return tash_str_empty();
+        return stone_str_empty();
     }
-    void *res = tash_str_new(out, (int64_t)outlen);
+    void *res = stone_str_new(out, (int64_t)outlen);
     free(out);
     return res;
 }
 
-int64_t tash_env_int(void *name, int64_t fallback) {
+int64_t stone_env_int(void *name, int64_t fallback) {
     const char *v = getenv(str_data(name));
     if (v == NULL || *v == '\0') return fallback;
     char *end = NULL;
@@ -1993,19 +1993,19 @@ enum {
     JSON_OBJECT = 6,
 };
 
-static TASH_FORCE_INLINE void *std_json_alloc(size_t size) {
-    TashArenaChunk *c = tash_arena_fast_cur;
-    if (TASH_LIKELY(c != NULL)) {
+static STONE_FORCE_INLINE void *std_json_alloc(size_t size) {
+    StoneArenaChunk *c = stone_arena_fast_cur;
+    if (STONE_LIKELY(c != NULL)) {
         if (size == 0) size = 1;
         size = (size + 15u) & ~(size_t)15u;
-        if (TASH_LIKELY(size <= c->cap - c->used)) {
+        if (STONE_LIKELY(size <= c->cap - c->used)) {
             void *out = c->data + c->used;
             c->used += size;
             memset(out, 0, size);
             return out;
         }
     }
-    return tash_mem_alloc(size, 1);
+    return stone_mem_alloc(size, 1);
 }
 
 typedef struct JsonNode {
@@ -2013,11 +2013,11 @@ typedef struct JsonNode {
     int64_t ival;
     double fval;
     int bval;
-    void *sval; /* TashString* */
+    void *sval; /* StoneString* */
     int count;
     int cap;
     struct JsonNode **items;
-    void **keys; /* TashString* for objects */
+    void **keys; /* StoneString* for objects */
     int *index;
     int index_cap;
 } JsonNode;
@@ -2041,9 +2041,9 @@ static JsonNode *json_object_node_new(int capacity) {
     n->keys = (void **)(n + 1);
     n->items = (JsonNode **)(n->keys + JSON_INLINE_CAP);
     if (capacity > JSON_INLINE_CAP && capacity < 1000000) {
-        if (tash_mem_is_arena(n)) {
-            n->items = (JsonNode **)tash_mem_alloc_raw(sizeof(JsonNode *) * (size_t)capacity);
-            n->keys = (void **)tash_mem_alloc_raw(sizeof(void *) * (size_t)capacity);
+        if (stone_mem_is_arena(n)) {
+            n->items = (JsonNode **)stone_mem_alloc_raw(sizeof(JsonNode *) * (size_t)capacity);
+            n->keys = (void **)stone_mem_alloc_raw(sizeof(void *) * (size_t)capacity);
         } else {
             n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
             n->keys = (void **)GC_MALLOC(sizeof(void *) * (size_t)capacity);
@@ -2062,8 +2062,8 @@ static JsonNode *json_array_node_new(int capacity) {
     n->cap = JSON_INLINE_CAP;
     n->items = (JsonNode **)(n + 1);
     if (capacity > JSON_INLINE_CAP && capacity < 1000000) {
-        if (tash_mem_is_arena(n)) {
-            n->items = (JsonNode **)tash_mem_alloc_raw(sizeof(JsonNode *) * (size_t)capacity);
+        if (stone_mem_is_arena(n)) {
+            n->items = (JsonNode **)stone_mem_alloc_raw(sizeof(JsonNode *) * (size_t)capacity);
         } else {
             n->items = (JsonNode **)GC_MALLOC(sizeof(JsonNode *) * (size_t)capacity);
         }
@@ -2106,8 +2106,8 @@ static JsonNode *json_gc_clone_node(JsonNode *src) {
     dst->index = NULL;
     dst->index_cap = 0;
     if (src->kind == JSON_STRING) {
-        dst->sval = (src->sval != NULL && tash_mem_is_arena(src->sval))
-                        ? tash_str_gc_copy(src->sval) : src->sval;
+        dst->sval = (src->sval != NULL && stone_mem_is_arena(src->sval))
+                        ? stone_str_gc_copy(src->sval) : src->sval;
         return dst;
     }
     if (src->kind == JSON_ARRAY) {
@@ -2135,7 +2135,7 @@ static JsonNode *json_gc_clone_node(JsonNode *src) {
         dst->count = src->count;
         for (int i = 0; i < src->count; i++) {
             void *k = src->keys[i];
-            dst->keys[i] = (k != NULL && tash_mem_is_arena(k)) ? tash_str_gc_copy(k) : k;
+            dst->keys[i] = (k != NULL && stone_mem_is_arena(k)) ? stone_str_gc_copy(k) : k;
             dst->items[i] = json_gc_clone_node(src->items[i]);
         }
         if (dst->count >= 8) json_object_build_index(dst, 1);
@@ -2144,7 +2144,7 @@ static JsonNode *json_gc_clone_node(JsonNode *src) {
     return dst;
 }
 
-int64_t tash_json_gc_clone(int64_t handle) {
+int64_t stone_json_gc_clone(int64_t handle) {
     if (handle == 0) return 0;
     return json_to_handle(json_gc_clone_node((JsonNode *)(intptr_t)handle));
 }
@@ -2152,12 +2152,12 @@ int64_t tash_json_gc_clone(int64_t handle) {
 static JsonNode g_json_null_node = { .kind = JSON_NULL };
 static JsonNode g_json_bool_true = { .kind = JSON_BOOL, .bval = 1 };
 static JsonNode g_json_bool_false = { .kind = JSON_BOOL, .bval = 0 };
-void *tash_json_null_ptr = &g_json_null_node;
-void *tash_json_true_ptr = &g_json_bool_true;
-void *tash_json_false_ptr = &g_json_bool_false;
+void *stone_json_null_ptr = &g_json_null_node;
+void *stone_json_true_ptr = &g_json_bool_true;
+void *stone_json_false_ptr = &g_json_bool_false;
 
 /* Cache immutable JSON string nodes for static string literals. Every request
- * template reuses the same literal TashString pointers, so this removes a
+ * template reuses the same literal StoneString pointers, so this removes a
  * large fraction of per-request GC allocations without retaining dynamic
  * strings (GC_is_heap_ptr rejects GC-managed strings). */
 #define JSON_STR_CACHE_SIZE 8192
@@ -2178,7 +2178,7 @@ static JsonNode *json_string_cached(void *value) {
             }
         }
         if (k == NULL) {
-            if (tash_mem_is_arena(value) || GC_is_heap_ptr(value)) return NULL;
+            if (stone_mem_is_arena(value) || GC_is_heap_ptr(value)) return NULL;
             void *expected = NULL;
             if (atomic_compare_exchange_strong_explicit(
                     &g_json_str_cache_keys[idx], &expected, (void *)1,
@@ -2255,9 +2255,9 @@ static int hex_digit(char c) {
 }
 
 static void *jp_string(JsonParser *p);
-extern void *tash_app_strlits[] __attribute__((weak));
+extern void *stone_app_strlits[] __attribute__((weak));
 static _Atomic int g_lit_intern_state = 0;
-static TashString **g_lit_intern_table = NULL;
+static StoneString **g_lit_intern_table = NULL;
 static size_t g_lit_intern_mask = 0;
 
 static uint64_t json_fnv_bytes(const char *data, int64_t len) {
@@ -2271,19 +2271,19 @@ static uint64_t json_fnv_bytes(const char *data, int64_t len) {
 
 static void lit_intern_build(void) {
     int count = 0;
-    void **raw = (void **)tash_app_strlits;
+    void **raw = (void **)stone_app_strlits;
     if (raw != NULL) {
         while (raw[count] != NULL) count++;
     }
     size_t cap = 16;
     while (cap < (size_t)count * 2 + 16) cap <<= 1;
-    TashString **tbl = (TashString **)calloc(cap, sizeof(TashString *));
+    StoneString **tbl = (StoneString **)calloc(cap, sizeof(StoneString *));
     if (tbl == NULL) {
         g_lit_intern_mask = 0;
     } else {
         size_t mask = cap - 1;
         for (int i = 0; i < count; i++) {
-            TashString *lit = (TashString *)raw[i];
+            StoneString *lit = (StoneString *)raw[i];
             if (lit == NULL || lit->data == NULL) continue;
             uint64_t h = lit->hash;
             if (h == 0 || h == UINT64_C(0xffffffffffffffff)) h = json_fnv_bytes(lit->data, lit->len);
@@ -2299,7 +2299,7 @@ static void lit_intern_build(void) {
 
 static void lit_intern_ensure(void) {
     int st = atomic_load_explicit(&g_lit_intern_state, memory_order_acquire);
-    if (TASH_LIKELY(st == 2)) return;
+    if (STONE_LIKELY(st == 2)) return;
     int expected = 0;
     if (atomic_compare_exchange_strong_explicit(&g_lit_intern_state, &expected, 1,
             memory_order_acq_rel, memory_order_acquire)) {
@@ -2316,7 +2316,7 @@ static void *lit_intern_lookup_raw(const char *data, int64_t len) {
     uint64_t h = json_fnv_bytes(data, len);
     size_t idx = (size_t)h & g_lit_intern_mask;
     for (;;) {
-        TashString *lit = g_lit_intern_table[idx];
+        StoneString *lit = g_lit_intern_table[idx];
         if (lit == NULL) return NULL;
         if (lit->len == len && (len == 0 || memcmp(lit->data, data, (size_t)len) == 0)) return lit;
         idx = (idx + 1) & g_lit_intern_mask;
@@ -2324,7 +2324,7 @@ static void *lit_intern_lookup_raw(const char *data, int64_t len) {
 }
 
 static void *lit_intern_lookup(void *key) {
-    TashString *k = (TashString *)key;
+    StoneString *k = (StoneString *)key;
     if (k == NULL || k->data == NULL) return key;
     lit_intern_ensure();
     void *found = lit_intern_lookup_raw(k->data, k->len);
@@ -2343,7 +2343,7 @@ static void *jp_key(JsonParser *p) {
             lit_intern_ensure();
             void *lit = lit_intern_lookup_raw(p->data + start, len);
             if (lit != NULL) return lit;
-            return tash_str_new(p->data + start, len);
+            return stone_str_new(p->data + start, len);
         }
         if (c == '\\' || c < 0x20) break;
         scan++;
@@ -2376,7 +2376,7 @@ static void *jp_string(JsonParser *p) {
     }
     int64_t capacity = scan - start;
     char *buf = NULL;
-    void *out = tash_str_alloc_capacity(capacity, &buf);
+    void *out = stone_str_alloc_capacity(capacity, &buf);
     size_t len = 0;
     p->pos = start;
     while (p->pos < scan) {
@@ -2441,7 +2441,7 @@ static void *jp_string(JsonParser *p) {
         }
     }
     p->pos = scan + 1;
-    tash_str_finish(out, (int64_t)len, capacity);
+    stone_str_finish(out, (int64_t)len, capacity);
     return out;
 }
 
@@ -2507,13 +2507,13 @@ static JsonNode *jp_number(JsonParser *p) {
 }
 
 static void *json_node_alloc_for(JsonNode *n, size_t bytes) {
-    if (n != NULL && tash_mem_is_arena(n)) return tash_mem_alloc_raw(bytes);
+    if (n != NULL && stone_mem_is_arena(n)) return stone_mem_alloc_raw(bytes);
     return GC_MALLOC(bytes);
 }
 
 static void *json_node_realloc_for(JsonNode *n, void *old, size_t old_bytes, size_t new_bytes) {
-    if (n != NULL && tash_mem_is_arena(n)) {
-        void *p = tash_mem_alloc_raw(new_bytes);
+    if (n != NULL && stone_mem_is_arena(n)) {
+        void *p = stone_mem_alloc_raw(new_bytes);
         if (p != NULL && old != NULL && old_bytes > 0) {
             memcpy(p, old, old_bytes < new_bytes ? old_bytes : new_bytes);
         }
@@ -2694,7 +2694,7 @@ static JsonNode *jp_value(JsonParser *p) {
     return NULL;
 }
 
-void *tash_json_parse(void *s) {
+void *stone_json_parse(void *s) {
     JsonParser p;
     memset(&p, 0, sizeof(p));
     p.data = str_data(s);
@@ -2814,21 +2814,21 @@ static void json_write_value(JsonBuf *b, JsonNode *n, int depth) {
     }
 }
 
-void *tash_json_stringify(int64_t value) {
+void *stone_json_stringify(int64_t value) {
     JsonNode *n = json_from_handle(value);
     JsonBuf b;
     memset(&b, 0, sizeof(b));
     json_write_value(&b, n, 0);
-    void *s = tash_str_new(b.data, (int64_t)b.len);
+    void *s = stone_str_new(b.data, (int64_t)b.len);
     free(b.data);
     return s;
 }
 
-int64_t tash_json_kind(int64_t value) {
+int64_t stone_json_kind(int64_t value) {
     return json_from_handle(value)->kind;
 }
 
-void tash_json_bad_handle(void) {
+void stone_json_bad_handle(void) {
     std_panicf("Std::Json: null handle");
 }
 
@@ -2837,28 +2837,28 @@ static int8_t json_is_kind(int64_t value, int kind) {
     return n->kind == kind ? 1 : 0;
 }
 
-int8_t tash_json_is_null(int64_t value) { return json_is_kind(value, JSON_NULL); }
-int8_t tash_json_is_bool(int64_t value) { return json_is_kind(value, JSON_BOOL); }
-int8_t tash_json_is_int(int64_t value) { return json_is_kind(value, JSON_INT); }
-int8_t tash_json_is_float(int64_t value) { return json_is_kind(value, JSON_FLOAT); }
-int8_t tash_json_is_string(int64_t value) { return json_is_kind(value, JSON_STRING); }
-int8_t tash_json_is_array(int64_t value) { return json_is_kind(value, JSON_ARRAY); }
-int8_t tash_json_is_object(int64_t value) { return json_is_kind(value, JSON_OBJECT); }
+int8_t stone_json_is_null(int64_t value) { return json_is_kind(value, JSON_NULL); }
+int8_t stone_json_is_bool(int64_t value) { return json_is_kind(value, JSON_BOOL); }
+int8_t stone_json_is_int(int64_t value) { return json_is_kind(value, JSON_INT); }
+int8_t stone_json_is_float(int64_t value) { return json_is_kind(value, JSON_FLOAT); }
+int8_t stone_json_is_string(int64_t value) { return json_is_kind(value, JSON_STRING); }
+int8_t stone_json_is_array(int64_t value) { return json_is_kind(value, JSON_ARRAY); }
+int8_t stone_json_is_object(int64_t value) { return json_is_kind(value, JSON_OBJECT); }
 
-int8_t tash_json_as_bool(int64_t value) {
+int8_t stone_json_as_bool(int64_t value) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_BOOL) std_panicf("Std::Json.as_bool: value is not a bool");
     return (int8_t)n->bval;
 }
 
-int64_t tash_json_as_int(int64_t value) {
+int64_t stone_json_as_int(int64_t value) {
     JsonNode *n = json_from_handle(value);
     if (n->kind == JSON_FLOAT) return (int64_t)n->fval;
     if (n->kind != JSON_INT) std_panicf("Std::Json.as_int: value is not an integer");
     return n->ival;
 }
 
-double tash_json_as_float(int64_t value) {
+double stone_json_as_float(int64_t value) {
     JsonNode *n = json_from_handle(value);
     if (n->kind == JSON_FLOAT) return n->fval;
     if (n->kind == JSON_INT) return (double)n->ival;
@@ -2866,39 +2866,39 @@ double tash_json_as_float(int64_t value) {
     return 0.0;
 }
 
-void *tash_json_as_string(int64_t value) {
+void *stone_json_as_string(int64_t value) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_STRING || n->sval == NULL) std_panicf("Std::Json.as_string: value is not a string");
     return n->sval;
 }
 
-int64_t tash_json_array_len(int64_t value) {
+int64_t stone_json_array_len(int64_t value) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_ARRAY) std_panicf("Std::Json.array_len: value is not an array");
     return n->count;
 }
 
-int64_t tash_json_array_get(int64_t value, int64_t index) {
+int64_t stone_json_array_get(int64_t value, int64_t index) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_ARRAY) std_panicf("Std::Json.array_get: value is not an array");
     if (index < 0 || index >= n->count) std_panicf("Std::Json.array_get: index out of bounds");
     return json_to_handle(n->items[index]);
 }
 
-int64_t tash_json_object_len(int64_t value) {
+int64_t stone_json_object_len(int64_t value) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_len: value is not an object");
     return n->count;
 }
 
-void *tash_json_object_key(int64_t value, int64_t index) {
+void *stone_json_object_key(int64_t value, int64_t index) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_key: value is not an object");
     if (index < 0 || index >= n->count) std_panicf("Std::Json.object_key: index out of bounds");
     return n->keys[index];
 }
 
-int64_t tash_json_object_value(int64_t value, int64_t index) {
+int64_t stone_json_object_value(int64_t value, int64_t index) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_value: value is not an object");
     if (index < 0 || index >= n->count) std_panicf("Std::Json.object_value: index out of bounds");
@@ -2906,21 +2906,21 @@ int64_t tash_json_object_value(int64_t value, int64_t index) {
 }
 
 static inline int json_key_marker_like(void *key) {
-    TashString *ks = (TashString *)key;
+    StoneString *ks = (StoneString *)key;
     return ks != NULL && ks->data != NULL && ks->len >= 2 && ks->data[0] == '_' && ks->data[1] == '_';
 }
 
 static inline int64_t json_key_hash(void *key) {
-    TashString *str = (TashString *)key;
+    StoneString *str = (StoneString *)key;
     if (str == NULL || str->data == NULL) return 0;
     uint64_t h = __atomic_load_n(&str->hash, __ATOMIC_RELAXED);
-    if (TASH_LIKELY(h != 0 && h != UINT64_C(0xffffffffffffffff))) return (int64_t)h;
-    return tash_str_hash(key);
+    if (STONE_LIKELY(h != 0 && h != UINT64_C(0xffffffffffffffff))) return (int64_t)h;
+    return stone_str_hash(key);
 }
 
 static inline int json_str_eq(void *a, void *b) {
-    TashString *sa = (TashString *)a;
-    TashString *sb = (TashString *)b;
+    StoneString *sa = (StoneString *)a;
+    StoneString *sb = (StoneString *)b;
     if (sa == sb) return 1;
     if (sa == NULL || sb == NULL || sa->len != sb->len) return 0;
     int64_t n = sa->len;
@@ -2963,7 +2963,7 @@ static void json_object_build_index(JsonNode *n, int use_gc) {
     int cap = 16;
     while (cap < n->count * 2) cap <<= 1;
     int *idx = use_gc ? (int *)GC_MALLOC(sizeof(int) * (size_t)cap)
-                      : (int *)tash_mem_alloc_raw(sizeof(int) * (size_t)cap);
+                      : (int *)stone_mem_alloc_raw(sizeof(int) * (size_t)cap);
     if (idx == NULL) return;
     memset(idx, 0, sizeof(int) * (size_t)cap);
     int mask = cap - 1;
@@ -2979,7 +2979,7 @@ static void json_object_build_index(JsonNode *n, int use_gc) {
 
 static JsonNode *json_find_key(JsonNode *n, void *key) {
     if (n == NULL || n->kind != JSON_OBJECT || n->count <= 0) return NULL;
-    if (n->count >= JSON_INDEX_MIN && n->index == NULL && tash_mem_is_arena(n)) {
+    if (n->count >= JSON_INDEX_MIN && n->index == NULL && stone_mem_is_arena(n)) {
         json_object_build_index(n, 0);
     }
     if (n->index != NULL) {
@@ -3006,30 +3006,30 @@ static JsonNode *json_find_key(JsonNode *n, void *key) {
     return NULL;
 }
 
-void *tash_json_get(int64_t value, void *key) {
+void *stone_json_get(int64_t value, void *key) {
     JsonNode *n = json_from_handle(value);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.get: value is not an object");
     JsonNode *found = json_find_key(n, key);
-    if (found != NULL) return tash_result_new(0, json_to_handle(found));
-    return tash_result_new(1, 0);
+    if (found != NULL) return stone_result_new(0, json_to_handle(found));
+    return stone_result_new(1, 0);
 }
 
-int64_t tash_json_lookup(int64_t value, void *key) {
+int64_t stone_json_lookup(int64_t value, void *key) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     if (n == NULL || n->kind != JSON_OBJECT) return 0;
     JsonNode *found = json_find_key(n, key);
     return found != NULL ? json_to_handle(found) : 0;
 }
 
-int64_t tash_json_field(int64_t value, void *key) {
-    int64_t v = tash_json_lookup(value, key);
+int64_t stone_json_field(int64_t value, void *key) {
+    int64_t v = stone_json_lookup(value, key);
     if (v != 0) return v;
-    return tash_json_null();
+    return stone_json_null();
 }
 
 static int json_marker_compute(JsonNode *n) {
     for (int i = 0; i < n->count; i++) {
-        TashString *ks = (TashString *)n->keys[i];
+        StoneString *ks = (StoneString *)n->keys[i];
         if (ks == NULL || ks->data == NULL) continue;
         int64_t len = ks->len;
         const char *k = ks->data;
@@ -3059,7 +3059,7 @@ static int json_marker_compute(JsonNode *n) {
     return 0;
 }
 
-int64_t tash_json_marker(int64_t value) {
+int64_t stone_json_marker(int64_t value) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     if (n == NULL || n->kind != JSON_OBJECT) return 0;
     if (n->bval >= 0) return n->bval;
@@ -3068,7 +3068,7 @@ int64_t tash_json_marker(int64_t value) {
     return m;
 }
 
-int8_t tash_json_truthy(int64_t value) {
+int8_t stone_json_truthy(int64_t value) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     if (n == NULL) return 0;
     if (n->kind == JSON_NULL) return 0;
@@ -3077,14 +3077,14 @@ int8_t tash_json_truthy(int64_t value) {
 }
 
 
-static TASH_FORCE_INLINE void buf_append_escaped_ts(TashBuf *b, TashString *ts) {
+static STONE_FORCE_INLINE void buf_append_escaped_ts(StoneBuf *b, StoneString *ts) {
     if (ts == NULL || ts->len <= 0 || ts->data == NULL) return;
     const char *in = ts->data;
     size_t n = (size_t)ts->len;
     size_t plain = html_scan_plain(in, n);
-    if (TASH_LIKELY(plain == n)) {
-        if (TASH_LIKELY(b->data != NULL && n < b->cap - b->len)) {
-            if (TASH_LIKELY(n <= 32)) buf_copy_bytes(b->data + b->len, in, n);
+    if (STONE_LIKELY(plain == n)) {
+        if (STONE_LIKELY(b->data != NULL && n < b->cap - b->len)) {
+            if (STONE_LIKELY(n <= 32)) buf_copy_bytes(b->data + b->len, in, n);
             else memcpy(b->data + b->len, in, n);
             b->len += n;
             b->data[b->len] = '\0';
@@ -3097,10 +3097,10 @@ static TASH_FORCE_INLINE void buf_append_escaped_ts(TashBuf *b, TashString *ts) 
     html_append_escaped(b, in + plain, n - plain);
 }
 
-static TashString *json_obj_literal_str(JsonNode *v, const char *lit, int64_t len) {
+static StoneString *json_obj_literal_str(JsonNode *v, const char *lit, int64_t len) {
     if (v == NULL || v->kind != JSON_OBJECT) return NULL;
     for (int i = 0; i < v->count; i++) {
-        TashString *k = (TashString *)v->keys[i];
+        StoneString *k = (StoneString *)v->keys[i];
         int eq = k != NULL && k->len == len && k->data != NULL;
         if (eq) {
             for (int64_t q = 0; q < len; q++) {
@@ -3109,81 +3109,81 @@ static TashString *json_obj_literal_str(JsonNode *v, const char *lit, int64_t le
         }
         if (eq) {
             JsonNode *val = v->items[i];
-            if (val != NULL && val->kind == JSON_STRING) return (TashString *)val->sval;
+            if (val != NULL && val->kind == JSON_STRING) return (StoneString *)val->sval;
             return NULL;
         }
     }
     return NULL;
 }
 
-static void buf_append_json_to_s(TashBuf *b, JsonNode *v, int escape);
+static void buf_append_json_to_s(StoneBuf *b, JsonNode *v, int escape);
 
 static void *json_rb_to_s_node(JsonNode *v) {
-    if (v == NULL || v->kind == JSON_NULL) return tash_str_empty();
-    if (v->kind == JSON_STRING) return v->sval != NULL ? (void *)v->sval : tash_str_empty();
-    if (v->kind == JSON_BOOL) return tash_str_new(v->bval ? "true" : "false", v->bval ? 4 : 5);
+    if (v == NULL || v->kind == JSON_NULL) return stone_str_empty();
+    if (v->kind == JSON_STRING) return v->sval != NULL ? (void *)v->sval : stone_str_empty();
+    if (v->kind == JSON_BOOL) return stone_str_new(v->bval ? "true" : "false", v->bval ? 4 : 5);
     if (v->kind == JSON_INT) {
         char tmp[32];
         int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v->ival);
         if (n < 0) n = 0;
-        return tash_str_new(tmp, n);
+        return stone_str_new(tmp, n);
     }
     if (v->kind == JSON_FLOAT) {
-        TashString *fs = (TashString *)tash_float_to_str(v->fval);
-        if (fs == NULL || fs->data == NULL) return tash_str_empty();
+        StoneString *fs = (StoneString *)stone_float_to_str(v->fval);
+        if (fs == NULL || fs->data == NULL) return stone_str_empty();
         int has_dot = 0;
         for (int64_t i = 0; i < fs->len; i++) {
             char c = fs->data[i];
             if (c == '.' || c == 'e' || c == 'E') { has_dot = 1; break; }
         }
-        if (!has_dot) return tash_str_concat(fs, tash_str_new(".0", 2));
+        if (!has_dot) return stone_str_concat(fs, stone_str_new(".0", 2));
         return fs;
     }
     if (v->kind == JSON_OBJECT) {
         int m = v->bval;
-        if (m < 0) m = (int)tash_json_marker(json_to_handle(v));
+        if (m < 0) m = (int)stone_json_marker(json_to_handle(v));
         if (m == 1) {
-            TashString *f = json_obj_literal_str(v, "__safe", 6);
-            return f != NULL ? (void *)f : tash_str_empty();
+            StoneString *f = json_obj_literal_str(v, "__safe", 6);
+            return f != NULL ? (void *)f : stone_str_empty();
         }
         if (m == 3) {
-            TashString *f = json_obj_literal_str(v, "html", 4);
-            return f != NULL ? (void *)f : tash_str_empty();
+            StoneString *f = json_obj_literal_str(v, "html", 4);
+            return f != NULL ? (void *)f : stone_str_empty();
         }
         if (m == 2) {
-            TashString *f = json_obj_literal_str(v, "__to_s", 6);
-            return f != NULL ? (void *)f : tash_str_empty();
+            StoneString *f = json_obj_literal_str(v, "__to_s", 6);
+            return f != NULL ? (void *)f : stone_str_empty();
         }
     }
-    void *str = tash_json_stringify(json_to_handle(v));
-    return str != NULL ? str : tash_str_empty();
+    void *str = stone_json_stringify(json_to_handle(v));
+    return str != NULL ? str : stone_str_empty();
 }
 
-void *tash_json_rb_jstr(int64_t value, void *key, void *fallback) {
+void *stone_json_rb_jstr(int64_t value, void *key, void *fallback) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     JsonNode *found = json_find_key(n, key);
     if (found == NULL) return fallback;
     return json_rb_to_s_node(found);
 }
 
-void *tash_json_rb_to_s(int64_t value) {
+void *stone_json_rb_to_s(int64_t value) {
     JsonNode *v = (JsonNode *)(intptr_t)value;
     return json_rb_to_s_node(v);
 }
 
-static TASH_FORCE_INLINE void buf_append_json_to_s_escaped(TashBuf *b, JsonNode *v) {
-    if (TASH_LIKELY(v != NULL && v->kind == JSON_STRING)) {
-        TashString *ts = (TashString *)v->sval;
+static STONE_FORCE_INLINE void buf_append_json_to_s_escaped(StoneBuf *b, JsonNode *v) {
+    if (STONE_LIKELY(v != NULL && v->kind == JSON_STRING)) {
+        StoneString *ts = (StoneString *)v->sval;
         if (ts != NULL && ts->len > 0 && ts->data != NULL) buf_append_escaped_ts(b, ts);
         return;
     }
     buf_append_json_to_s(b, v, 1);
 }
 
-static void buf_append_json_to_s(TashBuf *b, JsonNode *v, int escape) {
+static void buf_append_json_to_s(StoneBuf *b, JsonNode *v, int escape) {
     if (v == NULL || v->kind == JSON_NULL) return;
     if (v->kind == JSON_STRING) {
-        TashString *ts = (TashString *)v->sval;
+        StoneString *ts = (StoneString *)v->sval;
         if (ts == NULL || ts->len <= 0 || ts->data == NULL) return;
         if (escape) buf_append_escaped_ts(b, ts);
         else buf_append_raw(b, ts->data, (size_t)ts->len);
@@ -3201,7 +3201,7 @@ static void buf_append_json_to_s(TashBuf *b, JsonNode *v, int escape) {
         return;
     }
     if (v->kind == JSON_FLOAT) {
-        TashString *fs = (TashString *)tash_float_to_str(v->fval);
+        StoneString *fs = (StoneString *)stone_float_to_str(v->fval);
         if (fs != NULL && fs->data != NULL) {
             int has_dot = 0;
             for (int64_t i = 0; i < fs->len; i++) {
@@ -3216,36 +3216,36 @@ static void buf_append_json_to_s(TashBuf *b, JsonNode *v, int escape) {
     }
     if (v->kind == JSON_OBJECT) {
         int m = v->bval;
-        if (m < 0) m = (int)tash_json_marker(json_to_handle(v));
+        if (m < 0) m = (int)stone_json_marker(json_to_handle(v));
         if (m == 1 || m == 3 || m == 2) {
             const char *lit = m == 1 ? "__safe" : (m == 3 ? "html" : "__to_s");
             int64_t ll = m == 1 ? 6 : (m == 3 ? 4 : 6);
-            TashString *found = json_obj_literal_str(v, lit, ll);
+            StoneString *found = json_obj_literal_str(v, lit, ll);
             if (found != NULL) {
                 if (escape) buf_append_escaped_ts(b, found);
                 else if (found->len > 0 && found->data != NULL) buf_append_raw(b, found->data, (size_t)found->len);
             }
             return;
         }
-        void *str = tash_json_stringify(json_to_handle(v));
+        void *str = stone_json_stringify(json_to_handle(v));
         if (str != NULL) {
-            if (escape) buf_append_escaped_ts(b, (TashString *)str);
+            if (escape) buf_append_escaped_ts(b, (StoneString *)str);
             else {
-                TashString *ts = (TashString *)str;
+                StoneString *ts = (StoneString *)str;
                 if (ts->len > 0) buf_append_raw(b, ts->data, (size_t)ts->len);
             }
         }
         return;
     }
-    void *str = tash_json_stringify(json_to_handle(v));
+    void *str = stone_json_stringify(json_to_handle(v));
     if (str != NULL) {
-        TashString *ts = (TashString *)str;
+        StoneString *ts = (StoneString *)str;
         if (escape) buf_append_escaped_ts(b, ts);
         else if (ts->len > 0) buf_append_raw(b, ts->data, (size_t)ts->len);
     }
 }
 
-static int json_bool_attr_key(TashString *k) {
+static int json_bool_attr_key(StoneString *k) {
     if (k == NULL || k->data == NULL) return 0;
     uint64_t h = (uint64_t)json_key_hash(k);
     switch (h) {
@@ -3294,29 +3294,29 @@ static int json_bool_attr_key(TashString *k) {
     }
 }
 
-void tash_buf_append_opts_attrs(int64_t handle, int64_t opts) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_append_opts_attrs(int64_t handle, int64_t opts) {
+    StoneBuf *b = buf_from_handle(handle);
     JsonNode *n = (JsonNode *)(intptr_t)opts;
     if (n == NULL || n->kind != JSON_OBJECT) return;
     if (n->bval == 1 || n->bval == 3) return;
     if (n->bval < 0) {
-        int om = (int)tash_json_marker(opts);
+        int om = (int)stone_json_marker(opts);
         if (om == 1 || om == 3) return;
     }
     for (int i = 0; i < n->count; i++) {
         void *key = n->keys[i];
         JsonNode *val = n->items[i];
         if (val == NULL || val->kind == JSON_NULL) continue;
-        TashString *ks = (TashString *)key;
+        StoneString *ks = (StoneString *)key;
         int k_len4 = ks != NULL && ks->len == 4 && ks->data != NULL;
         if (k_len4 && ks->data[0] == 'd' && memcmp(ks->data, "data", 4) == 0 && val->kind == JSON_OBJECT) {
             int vm = val->bval;
-            if (vm < 0) vm = (int)tash_json_marker(json_to_handle(val));
+            if (vm < 0) vm = (int)stone_json_marker(json_to_handle(val));
             if (vm == 1 || vm == 3) goto normal_attr;
             for (int j = 0; j < val->count; j++) {
                 JsonNode *dv = val->items[j];
                 if (dv == NULL || dv->kind == JSON_NULL) continue;
-                TashString *dk = (TashString *)val->keys[j];
+                StoneString *dk = (StoneString *)val->keys[j];
                 buf_append_raw(b, " data-", 6);
                 if (dk != NULL && dk->data != NULL) {
                     buf_reserve(b, (size_t)dk->len);
@@ -3336,12 +3336,12 @@ void tash_buf_append_opts_attrs(int64_t handle, int64_t opts) {
         }
         if (k_len4 && ks->data[0] == 'a' && memcmp(ks->data, "aria", 4) == 0 && val->kind == JSON_OBJECT) {
             int vm = val->bval;
-            if (vm < 0) vm = (int)tash_json_marker(json_to_handle(val));
+            if (vm < 0) vm = (int)stone_json_marker(json_to_handle(val));
             if (vm == 1 || vm == 3) goto normal_attr;
             for (int j = 0; j < val->count; j++) {
                 JsonNode *av = val->items[j];
                 if (av == NULL || av->kind == JSON_NULL) continue;
-                TashString *ak = (TashString *)val->keys[j];
+                StoneString *ak = (StoneString *)val->keys[j];
                 buf_append_raw(b, " aria-", 6);
                 if (ak != NULL && ak->data != NULL) {
                     buf_reserve(b, (size_t)ak->len);
@@ -3378,7 +3378,7 @@ normal_attr: ;
             continue;
         }
         if (ks != NULL && ks->data != NULL && val->kind == JSON_STRING) {
-            TashString *vs = (TashString *)val->sval;
+            StoneString *vs = (StoneString *)val->sval;
             if (vs == NULL || vs->data == NULL || vs->len <= 0 ||
                 html_scan_plain(vs->data, (size_t)vs->len) == (size_t)vs->len) {
                 size_t klen = (size_t)ks->len;
@@ -3411,12 +3411,12 @@ normal_attr: ;
     }
 }
 
-void tash_buf_append_expr(int64_t handle, int64_t value) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_append_expr(int64_t handle, int64_t value) {
+    StoneBuf *b = buf_from_handle(handle);
     JsonNode *v = (JsonNode *)(intptr_t)value;
     if (v == NULL) return;
     if (v->kind == JSON_STRING) {
-        buf_append_escaped_ts(b, (TashString *)v->sval);
+        buf_append_escaped_ts(b, (StoneString *)v->sval);
         return;
     }
     if (v->kind == JSON_NULL) return;
@@ -3433,11 +3433,11 @@ void tash_buf_append_expr(int64_t handle, int64_t value) {
     }
     if (v->kind == JSON_OBJECT) {
         int m = v->bval;
-        if (m < 0) m = (int)tash_json_marker(value);
+        if (m < 0) m = (int)stone_json_marker(value);
         if (m == 1 || m == 3) {
             const char *lit = m == 1 ? "__safe" : "html";
             int64_t ll = m == 1 ? 6 : 4;
-            TashString *found = json_obj_literal_str(v, lit, ll);
+            StoneString *found = json_obj_literal_str(v, lit, ll);
             if (found != NULL && found->len > 0 && found->data != NULL) {
                 buf_append_raw(b, found->data, (size_t)found->len);
             }
@@ -3447,12 +3447,12 @@ void tash_buf_append_expr(int64_t handle, int64_t value) {
     buf_append_json_to_s(b, v, 1);
 }
 
-void tash_buf_append_raw_expr(int64_t handle, int64_t value) {
-    TashBuf *b = buf_from_handle(handle);
+void stone_buf_append_raw_expr(int64_t handle, int64_t value) {
+    StoneBuf *b = buf_from_handle(handle);
     JsonNode *v = (JsonNode *)(intptr_t)value;
     if (v == NULL || v->kind == JSON_NULL) return;
-    if (TASH_LIKELY(v->kind == JSON_STRING)) {
-        TashString *ts = (TashString *)v->sval;
+    if (STONE_LIKELY(v->kind == JSON_STRING)) {
+        StoneString *ts = (StoneString *)v->sval;
         if (ts != NULL && ts->len > 0 && ts->data != NULL) buf_append_raw(b, ts->data, (size_t)ts->len);
         return;
     }
@@ -3462,14 +3462,14 @@ void tash_buf_append_raw_expr(int64_t handle, int64_t value) {
 static JsonNode g_json_empty_object = { .kind = JSON_OBJECT, .bval = -1 };
 static JsonNode g_json_empty_array = { .kind = JSON_ARRAY };
 
-void *tash_json_get_str(int64_t value, void *key) {
+void *stone_json_get_str(int64_t value, void *key) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     JsonNode *found = json_find_key(n, key);
     if (found != NULL && found->kind == JSON_STRING && found->sval != NULL) return found->sval;
-    return tash_str_empty();
+    return stone_str_empty();
 }
 
-int64_t tash_json_get_int(int64_t value, void *key, int64_t fallback) {
+int64_t stone_json_get_int(int64_t value, void *key, int64_t fallback) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     JsonNode *found = json_find_key(n, key);
     if (found == NULL) return fallback;
@@ -3483,60 +3483,60 @@ int64_t tash_json_get_int(int64_t value, void *key, int64_t fallback) {
     return fallback;
 }
 
-int8_t tash_json_get_bool(int64_t value, void *key, int8_t fallback) {
+int8_t stone_json_get_bool(int64_t value, void *key, int8_t fallback) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     JsonNode *found = json_find_key(n, key);
     if (found != NULL && found->kind == JSON_BOOL) return found->bval ? 1 : 0;
     return fallback ? 1 : 0;
 }
 
-int64_t tash_json_get_obj(int64_t value, void *key) {
+int64_t stone_json_get_obj(int64_t value, void *key) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     JsonNode *found = json_find_key(n, key);
     if (found != NULL && found->kind == JSON_OBJECT) return json_to_handle(found);
     return json_to_handle(&g_json_empty_object);
 }
 
-int64_t tash_json_get_arr(int64_t value, void *key) {
+int64_t stone_json_get_arr(int64_t value, void *key) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     JsonNode *found = json_find_key(n, key);
     if (found != NULL && found->kind == JSON_ARRAY) return json_to_handle(found);
     return json_to_handle(&g_json_empty_array);
 }
 
-int8_t tash_json_has(int64_t value, void *key) {
+int8_t stone_json_has(int64_t value, void *key) {
     JsonNode *n = (JsonNode *)(intptr_t)value;
     return json_find_key(n, key) != NULL ? 1 : 0;
 }
 
-int64_t tash_json_null(void) { return json_to_handle(&g_json_null_node); }
+int64_t stone_json_null(void) { return json_to_handle(&g_json_null_node); }
 
-int64_t tash_json_from_bool(int8_t value) {
+int64_t stone_json_from_bool(int8_t value) {
     return json_to_handle(value != 0 ? &g_json_bool_true : &g_json_bool_false);
 }
 
-int64_t tash_json_from_int(int64_t value) {
+int64_t stone_json_from_int(int64_t value) {
     JsonNode *n = json_node(JSON_INT);
     n->ival = value;
     return json_to_handle(n);
 }
 
-int64_t tash_json_from_float(double value) {
+int64_t stone_json_from_float(double value) {
     JsonNode *n = json_node(JSON_FLOAT);
     n->fval = value;
     return json_to_handle(n);
 }
 
-int64_t tash_json_from_string(void *value) {
+int64_t stone_json_from_string(void *value) {
     if (value != NULL) {
-        TashString *ts = (TashString *)value;
+        StoneString *ts = (StoneString *)value;
         void *cached = __atomic_load_n(&ts->json_cache, __ATOMIC_ACQUIRE);
         if (cached != NULL) return (int64_t)(intptr_t)cached;
     }
     JsonNode *cached = json_string_cached(value);
     if (cached != NULL) {
         if (value != NULL) {
-            __atomic_store_n(&((TashString *)value)->json_cache, cached, __ATOMIC_RELEASE);
+            __atomic_store_n(&((StoneString *)value)->json_cache, cached, __ATOMIC_RELEASE);
         }
         return json_to_handle(cached);
     }
@@ -3545,24 +3545,24 @@ int64_t tash_json_from_string(void *value) {
     return json_to_handle(n);
 }
 
-int64_t tash_json_array_new(void) { return json_to_handle(json_array_node_new(0)); }
+int64_t stone_json_array_new(void) { return json_to_handle(json_array_node_new(0)); }
 
-void tash_json_array_push(int64_t array, int64_t item) {
+void stone_json_array_push(int64_t array, int64_t item) {
     JsonNode *n = json_from_handle(array);
     if (n->kind != JSON_ARRAY) std_panicf("Std::Json.array_push: value is not an array");
     if (!json_array_grow(n)) std_panicf("Std::Json.array_push: out of memory");
     n->items[n->count++] = json_from_handle(item);
 }
 
-int64_t tash_json_object_new(void) { return json_to_handle(json_object_node_new(0)); }
+int64_t stone_json_object_new(void) { return json_to_handle(json_object_node_new(0)); }
 
-int64_t tash_json_object_new_capacity(int64_t capacity) {
+int64_t stone_json_object_new_capacity(int64_t capacity) {
     if (capacity < 0) capacity = 0;
     if (capacity > 1000000) capacity = 1000000;
     return json_to_handle(json_object_node_new((int)capacity));
 }
 
-void tash_json_object_append(int64_t object, void *key, int64_t item) {
+void stone_json_object_append(int64_t object, void *key, int64_t item) {
     JsonNode *n = json_from_handle(object);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_append: value is not an object");
     JsonNode *v = json_from_handle(item);
@@ -3575,7 +3575,7 @@ void tash_json_object_append(int64_t object, void *key, int64_t item) {
     n->index_cap = 0;
 }
 
-void tash_json_object_set(int64_t object, void *key, int64_t item) {
+void stone_json_object_set(int64_t object, void *key, int64_t item) {
     JsonNode *n = json_from_handle(object);
     if (n->kind != JSON_OBJECT) std_panicf("Std::Json.object_set: value is not an object");
     JsonNode *v = json_from_handle(item);
@@ -3648,7 +3648,7 @@ static JsonNode *json_merge_nodes(JsonNode *base, JsonNode *over) {
     return over;
 }
 
-int64_t tash_json_merge(int64_t base_h, int64_t over_h) {
+int64_t stone_json_merge(int64_t base_h, int64_t over_h) {
     JsonNode *base = json_from_handle(base_h);
     JsonNode *over = json_from_handle(over_h);
     if (base->kind != JSON_OBJECT) std_panicf("Std::Json.merge: base is not an object");
@@ -3657,11 +3657,11 @@ int64_t tash_json_merge(int64_t base_h, int64_t over_h) {
     return json_to_handle(out);
 }
 
-void *tash_json_escape(void *s) {
+void *stone_json_escape(void *s) {
     JsonBuf b;
     memset(&b, 0, sizeof(b));
     jb_string(&b, s);
-    void *out = tash_str_new(b.data + 1, (int64_t)(b.len > 1 ? b.len - 2 : 0));
+    void *out = stone_str_new(b.data + 1, (int64_t)(b.len > 1 ? b.len - 2 : 0));
     free(b.data);
     return out;
 }
@@ -3680,7 +3680,7 @@ void *tash_json_escape(void *s) {
 #define TERM_KIND_LIST 8
 #define TERM_KIND_MAP 9
 
-typedef struct TashTerm {
+typedef struct StoneTerm {
     int32_t kind;
     int32_t pad;
     int64_t i;
@@ -3690,17 +3690,17 @@ typedef struct TashTerm {
     void **items;
     int64_t len;
     int64_t cap;
-} TashTerm;
+} StoneTerm;
 
-static TashTerm *term_handle(int64_t h) {
+static StoneTerm *term_handle(int64_t h) {
     if (h == 0) std_panicf("Std::Term: invalid handle");
-    TashTerm *t = (TashTerm *)(intptr_t)h;
+    StoneTerm *t = (StoneTerm *)(intptr_t)h;
     if (t->kind < TERM_KIND_ATOM || t->kind > TERM_KIND_MAP) std_panicf("Std::Term: invalid handle");
     return t;
 }
 
-static TashTerm *term_node(int kind) {
-    TashTerm *t = (TashTerm *)GC_MALLOC(sizeof(TashTerm));
+static StoneTerm *term_node(int kind) {
+    StoneTerm *t = (StoneTerm *)GC_MALLOC(sizeof(StoneTerm));
     if (t == NULL) std_panicf("Std::Term: out of memory");
     memset(t, 0, sizeof(*t));
     t->kind = kind;
@@ -3708,14 +3708,14 @@ static TashTerm *term_node(int kind) {
 }
 
 static int64_t term_make_str(int kind, void *value) {
-    TashTerm *t = term_node(kind);
+    StoneTerm *t = term_node(kind);
     const char *data = str_data(value);
     int64_t len = str_len(value);
-    t->str = tash_str_new_gc(data, len);
+    t->str = stone_str_new_gc(data, len);
     return (int64_t)(intptr_t)t;
 }
 
-static void term_ensure_cap(TashTerm *t, int64_t need) {
+static void term_ensure_cap(StoneTerm *t, int64_t need) {
     if (need <= t->cap) return;
     int64_t cap = t->cap > 0 ? t->cap : 4;
     while (cap < need) cap *= 2;
@@ -3728,34 +3728,34 @@ static void term_ensure_cap(TashTerm *t, int64_t need) {
     t->cap = cap;
 }
 
-int64_t tash_term_atom(void *value) { return term_make_str(TERM_KIND_ATOM, value); }
-int64_t tash_term_string(void *value) { return term_make_str(TERM_KIND_STRING, value); }
-int64_t tash_term_binary(void *value) { return term_make_str(TERM_KIND_BINARY, value); }
+int64_t stone_term_atom(void *value) { return term_make_str(TERM_KIND_ATOM, value); }
+int64_t stone_term_string(void *value) { return term_make_str(TERM_KIND_STRING, value); }
+int64_t stone_term_binary(void *value) { return term_make_str(TERM_KIND_BINARY, value); }
 
-int64_t tash_term_int(int64_t value) {
-    TashTerm *t = term_node(TERM_KIND_INT);
+int64_t stone_term_int(int64_t value) {
+    StoneTerm *t = term_node(TERM_KIND_INT);
     t->i = value;
     return (int64_t)(intptr_t)t;
 }
 
-int64_t tash_term_float(double value) {
-    TashTerm *t = term_node(TERM_KIND_FLOAT);
+int64_t stone_term_float(double value) {
+    StoneTerm *t = term_node(TERM_KIND_FLOAT);
     t->f = value;
     return (int64_t)(intptr_t)t;
 }
 
-int64_t tash_term_pid(int64_t value) {
-    TashTerm *t = term_node(TERM_KIND_PID);
+int64_t stone_term_pid(int64_t value) {
+    StoneTerm *t = term_node(TERM_KIND_PID);
     t->i = value;
     return (int64_t)(intptr_t)t;
 }
 
-int64_t tash_term_tuple_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_TUPLE); }
-int64_t tash_term_list_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_LIST); }
-int64_t tash_term_map_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_MAP); }
+int64_t stone_term_tuple_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_TUPLE); }
+int64_t stone_term_list_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_LIST); }
+int64_t stone_term_map_new(void) { return (int64_t)(intptr_t)term_node(TERM_KIND_MAP); }
 
 static int8_t term_seq_add(int64_t handle, int64_t item, int expected_kind, const char *name) {
-    TashTerm *t = term_handle(handle);
+    StoneTerm *t = term_handle(handle);
     if (t->kind != expected_kind) std_panicf("Std::Term.%s: wrong term kind", name);
     if (item == 0) return 0;
     term_ensure_cap(t, t->len + 1);
@@ -3763,15 +3763,15 @@ static int8_t term_seq_add(int64_t handle, int64_t item, int expected_kind, cons
     return 1;
 }
 
-int8_t tash_term_tuple_add(int64_t handle, int64_t item) {
+int8_t stone_term_tuple_add(int64_t handle, int64_t item) {
     return term_seq_add(handle, item, TERM_KIND_TUPLE, "tuple_add");
 }
 
-int8_t tash_term_list_add(int64_t handle, int64_t item) {
+int8_t stone_term_list_add(int64_t handle, int64_t item) {
     return term_seq_add(handle, item, TERM_KIND_LIST, "list_add");
 }
 
-static int term_equal_node(TashTerm *a, TashTerm *b, int depth) {
+static int term_equal_node(StoneTerm *a, StoneTerm *b, int depth) {
     if (a == b) return 1;
     if (a == NULL || b == NULL || depth > 128) return 0;
     if (a->kind != b->kind) return 0;
@@ -3789,7 +3789,7 @@ static int term_equal_node(TashTerm *a, TashTerm *b, int depth) {
         case TERM_KIND_LIST:
             if (a->len != b->len) return 0;
             for (int64_t i = 0; i < a->len; i++) {
-                if (!term_equal_node((TashTerm *)a->items[i], (TashTerm *)b->items[i], depth + 1)) {
+                if (!term_equal_node((StoneTerm *)a->items[i], (StoneTerm *)b->items[i], depth + 1)) {
                     return 0;
                 }
             }
@@ -3797,11 +3797,11 @@ static int term_equal_node(TashTerm *a, TashTerm *b, int depth) {
         case TERM_KIND_MAP: {
             if (a->len != b->len) return 0;
             for (int64_t i = 0; i < a->len; i++) {
-                TashTerm *key = (TashTerm *)a->keys[i];
+                StoneTerm *key = (StoneTerm *)a->keys[i];
                 int found = 0;
                 for (int64_t j = 0; j < b->len; j++) {
-                    if (term_equal_node(key, (TashTerm *)b->keys[j], depth + 1)) {
-                        if (!term_equal_node((TashTerm *)a->items[i], (TashTerm *)b->items[j], depth + 1)) {
+                    if (term_equal_node(key, (StoneTerm *)b->keys[j], depth + 1)) {
+                        if (!term_equal_node((StoneTerm *)a->items[i], (StoneTerm *)b->items[j], depth + 1)) {
                             return 0;
                         }
                         found = 1;
@@ -3817,11 +3817,11 @@ static int term_equal_node(TashTerm *a, TashTerm *b, int depth) {
     }
 }
 
-static int term_map_find(TashTerm *map, int64_t key_handle, int64_t *index_out) {
+static int term_map_find(StoneTerm *map, int64_t key_handle, int64_t *index_out) {
     if (map == NULL || map->kind != TERM_KIND_MAP) return 0;
-    TashTerm *key = term_handle(key_handle);
+    StoneTerm *key = term_handle(key_handle);
     for (int64_t i = 0; i < map->len; i++) {
-        if (term_equal_node((TashTerm *)map->keys[i], key, 0)) {
+        if (term_equal_node((StoneTerm *)map->keys[i], key, 0)) {
             if (index_out != NULL) *index_out = i;
             return 1;
         }
@@ -3829,8 +3829,8 @@ static int term_map_find(TashTerm *map, int64_t key_handle, int64_t *index_out) 
     return 0;
 }
 
-int8_t tash_term_map_put(int64_t handle, int64_t key_handle, int64_t value_handle) {
-    TashTerm *t = term_handle(handle);
+int8_t stone_term_map_put(int64_t handle, int64_t key_handle, int64_t value_handle) {
+    StoneTerm *t = term_handle(handle);
     if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_put: wrong term kind");
     if (key_handle == 0 || value_handle == 0) return 0;
     int64_t idx = 0;
@@ -3845,132 +3845,132 @@ int8_t tash_term_map_put(int64_t handle, int64_t key_handle, int64_t value_handl
     return 1;
 }
 
-int8_t tash_term_is_atom(int64_t h) { return term_handle(h)->kind == TERM_KIND_ATOM ? 1 : 0; }
-int8_t tash_term_is_int(int64_t h) { return term_handle(h)->kind == TERM_KIND_INT ? 1 : 0; }
-int8_t tash_term_is_float(int64_t h) { return term_handle(h)->kind == TERM_KIND_FLOAT ? 1 : 0; }
-int8_t tash_term_is_string(int64_t h) { return term_handle(h)->kind == TERM_KIND_STRING ? 1 : 0; }
-int8_t tash_term_is_binary(int64_t h) { return term_handle(h)->kind == TERM_KIND_BINARY ? 1 : 0; }
-int8_t tash_term_is_pid(int64_t h) { return term_handle(h)->kind == TERM_KIND_PID ? 1 : 0; }
-int8_t tash_term_is_tuple(int64_t h) { return term_handle(h)->kind == TERM_KIND_TUPLE ? 1 : 0; }
-int8_t tash_term_is_list(int64_t h) { return term_handle(h)->kind == TERM_KIND_LIST ? 1 : 0; }
-int8_t tash_term_is_map(int64_t h) { return term_handle(h)->kind == TERM_KIND_MAP ? 1 : 0; }
+int8_t stone_term_is_atom(int64_t h) { return term_handle(h)->kind == TERM_KIND_ATOM ? 1 : 0; }
+int8_t stone_term_is_int(int64_t h) { return term_handle(h)->kind == TERM_KIND_INT ? 1 : 0; }
+int8_t stone_term_is_float(int64_t h) { return term_handle(h)->kind == TERM_KIND_FLOAT ? 1 : 0; }
+int8_t stone_term_is_string(int64_t h) { return term_handle(h)->kind == TERM_KIND_STRING ? 1 : 0; }
+int8_t stone_term_is_binary(int64_t h) { return term_handle(h)->kind == TERM_KIND_BINARY ? 1 : 0; }
+int8_t stone_term_is_pid(int64_t h) { return term_handle(h)->kind == TERM_KIND_PID ? 1 : 0; }
+int8_t stone_term_is_tuple(int64_t h) { return term_handle(h)->kind == TERM_KIND_TUPLE ? 1 : 0; }
+int8_t stone_term_is_list(int64_t h) { return term_handle(h)->kind == TERM_KIND_LIST ? 1 : 0; }
+int8_t stone_term_is_map(int64_t h) { return term_handle(h)->kind == TERM_KIND_MAP ? 1 : 0; }
 
 static void *term_as_str(int64_t h, int expected, const char *name) {
-    TashTerm *t = term_handle(h);
+    StoneTerm *t = term_handle(h);
     if (t->kind != expected || t->str == NULL) std_panicf("Std::Term.%s: wrong term kind", name);
     return t->str;
 }
 
-void *tash_term_as_atom(int64_t h) { return term_as_str(h, TERM_KIND_ATOM, "as_atom"); }
-void *tash_term_as_string(int64_t h) { return term_as_str(h, TERM_KIND_STRING, "as_string"); }
-void *tash_term_as_binary(int64_t h) { return term_as_str(h, TERM_KIND_BINARY, "as_binary"); }
+void *stone_term_as_atom(int64_t h) { return term_as_str(h, TERM_KIND_ATOM, "as_atom"); }
+void *stone_term_as_string(int64_t h) { return term_as_str(h, TERM_KIND_STRING, "as_string"); }
+void *stone_term_as_binary(int64_t h) { return term_as_str(h, TERM_KIND_BINARY, "as_binary"); }
 
-int64_t tash_term_as_int(int64_t h) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_as_int(int64_t h) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_INT) std_panicf("Std::Term.as_int: wrong term kind");
     return t->i;
 }
 
-double tash_term_as_float(int64_t h) {
-    TashTerm *t = term_handle(h);
+double stone_term_as_float(int64_t h) {
+    StoneTerm *t = term_handle(h);
     if (t->kind == TERM_KIND_FLOAT) return t->f;
     if (t->kind == TERM_KIND_INT) return (double)t->i;
     std_panicf("Std::Term.as_float: wrong term kind");
     return 0.0;
 }
 
-int64_t tash_term_as_pid(int64_t h) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_as_pid(int64_t h) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_PID) std_panicf("Std::Term.as_pid: wrong term kind");
     return t->i;
 }
 
-int64_t tash_term_tuple_len(int64_t h) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_tuple_len(int64_t h) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_TUPLE) std_panicf("Std::Term.tuple_len: wrong term kind");
     return t->len;
 }
 
-int64_t tash_term_tuple_get(int64_t h, int64_t index) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_tuple_get(int64_t h, int64_t index) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_TUPLE) std_panicf("Std::Term.tuple_get: wrong term kind");
     if (index < 0 || index >= t->len) std_panicf("Std::Term.tuple_get: index out of bounds");
     return (int64_t)(intptr_t)t->items[index];
 }
 
-int64_t tash_term_list_len(int64_t h) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_list_len(int64_t h) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_LIST) std_panicf("Std::Term.list_len: wrong term kind");
     return t->len;
 }
 
-int64_t tash_term_list_get(int64_t h, int64_t index) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_list_get(int64_t h, int64_t index) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_LIST) std_panicf("Std::Term.list_get: wrong term kind");
     if (index < 0 || index >= t->len) std_panicf("Std::Term.list_get: index out of bounds");
     return (int64_t)(intptr_t)t->items[index];
 }
 
-int64_t tash_term_map_len(int64_t h) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_map_len(int64_t h) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_len: wrong term kind");
     return t->len;
 }
 
-int64_t tash_term_map_key(int64_t h, int64_t index) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_map_key(int64_t h, int64_t index) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_key: wrong term kind");
     if (index < 0 || index >= t->len) std_panicf("Std::Term.map_key: index out of bounds");
     return (int64_t)(intptr_t)t->keys[index];
 }
 
-int64_t tash_term_map_value(int64_t h, int64_t index) {
-    TashTerm *t = term_handle(h);
+int64_t stone_term_map_value(int64_t h, int64_t index) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_value: wrong term kind");
     if (index < 0 || index >= t->len) std_panicf("Std::Term.map_value: index out of bounds");
     return (int64_t)(intptr_t)t->items[index];
 }
 
-void *tash_term_map_get(int64_t h, int64_t key) {
-    TashTerm *t = term_handle(h);
+void *stone_term_map_get(int64_t h, int64_t key) {
+    StoneTerm *t = term_handle(h);
     if (t->kind != TERM_KIND_MAP) std_panicf("Std::Term.map_get: wrong term kind");
     int64_t idx = 0;
     if (term_map_find(t, key, &idx)) {
-        return tash_result_new(0, (int64_t)(intptr_t)t->items[idx]);
+        return stone_result_new(0, (int64_t)(intptr_t)t->items[idx]);
     }
-    return tash_result_new(1, 0);
+    return stone_result_new(1, 0);
 }
 
-int8_t tash_term_equal(int64_t a, int64_t b) {
+int8_t stone_term_equal(int64_t a, int64_t b) {
     return term_equal_node(term_handle(a), term_handle(b), 0) ? 1 : 0;
 }
 
-static TashTerm *term_clone_node(TashTerm *src, int depth) {
+static StoneTerm *term_clone_node(StoneTerm *src, int depth) {
     if (src == NULL) return NULL;
     if (depth > 128) std_panicf("Std::Term: term nesting too deep");
-    TashTerm *out = term_node(src->kind);
+    StoneTerm *out = term_node(src->kind);
     out->i = src->i;
     out->f = src->f;
     if (src->str != NULL) {
-        out->str = tash_str_new(str_data(src->str), str_len(src->str));
+        out->str = stone_str_new(str_data(src->str), str_len(src->str));
     }
     if (src->len > 0) {
         term_ensure_cap(out, src->len);
         if (src->kind == TERM_KIND_MAP && src->keys != NULL) {
             for (int64_t i = 0; i < src->len; i++) {
-                out->keys[i] = (void *)term_clone_node((TashTerm *)src->keys[i], depth + 1);
+                out->keys[i] = (void *)term_clone_node((StoneTerm *)src->keys[i], depth + 1);
             }
         }
         for (int64_t i = 0; i < src->len; i++) {
-            out->items[i] = (void *)term_clone_node((TashTerm *)src->items[i], depth + 1);
+            out->items[i] = (void *)term_clone_node((StoneTerm *)src->items[i], depth + 1);
         }
         out->len = src->len;
     }
     return out;
 }
 
-void *tash_term_clone(void *handle) {
-    TashTerm *src = (TashTerm *)(intptr_t)handle;
+void *stone_term_clone(void *handle) {
+    StoneTerm *src = (StoneTerm *)(intptr_t)handle;
     return (void *)term_clone_node(src, 0);
 }
 
@@ -4010,7 +4010,7 @@ static void term_buf_i64(TermBuf *b, int64_t v) {
     term_buf_put(b, out, 8);
 }
 
-static void term_encode_node(TermBuf *b, TashTerm *t, int depth) {
+static void term_encode_node(TermBuf *b, StoneTerm *t, int depth) {
     if (b->err) return;
     if (t == NULL) {
         b->err = 1;
@@ -4045,15 +4045,15 @@ static void term_encode_node(TermBuf *b, TashTerm *t, int depth) {
         case TERM_KIND_LIST: {
             term_buf_i64(b, t->len);
             for (int64_t i = 0; i < t->len; i++) {
-                term_encode_node(b, (TashTerm *)t->items[i], depth + 1);
+                term_encode_node(b, (StoneTerm *)t->items[i], depth + 1);
             }
             break;
         }
         case TERM_KIND_MAP: {
             term_buf_i64(b, t->len);
             for (int64_t i = 0; i < t->len; i++) {
-                term_encode_node(b, (TashTerm *)t->keys[i], depth + 1);
-                term_encode_node(b, (TashTerm *)t->items[i], depth + 1);
+                term_encode_node(b, (StoneTerm *)t->keys[i], depth + 1);
+                term_encode_node(b, (StoneTerm *)t->items[i], depth + 1);
             }
             break;
         }
@@ -4063,16 +4063,16 @@ static void term_encode_node(TermBuf *b, TashTerm *t, int depth) {
     }
 }
 
-void *tash_term_serialize(int64_t handle) {
-    if (handle == 0) return tash_str_new("", 0);
+void *stone_term_serialize(int64_t handle) {
+    if (handle == 0) return stone_str_new("", 0);
     TermBuf b;
     memset(&b, 0, sizeof(b));
     term_encode_node(&b, term_handle(handle), 0);
     if (b.err) {
         free(b.data);
-        return tash_str_new("", 0);
+        return stone_str_new("", 0);
     }
-    void *out = tash_str_new(b.data != NULL ? b.data : "", (int64_t)b.len);
+    void *out = stone_str_new(b.data != NULL ? b.data : "", (int64_t)b.len);
     free(b.data);
     return out;
 }
@@ -4106,21 +4106,21 @@ static int64_t term_decode_node(TermReader *r, int depth) {
         int64_t len = 0;
         if (!term_read_i64(r, &len)) return 0;
         if (len < 0 || (uint64_t)len > (size_t)(r->end - r->p)) return 0;
-        void *val = tash_str_new((const char *)r->p, len);
+        void *val = stone_str_new((const char *)r->p, len);
         r->p += (size_t)len;
-        if (kind == TERM_KIND_ATOM) return tash_term_atom(val);
-        if (kind == TERM_KIND_STRING) return tash_term_string(val);
-        return tash_term_binary(val);
+        if (kind == TERM_KIND_ATOM) return stone_term_atom(val);
+        if (kind == TERM_KIND_STRING) return stone_term_string(val);
+        return stone_term_binary(val);
     }
     if (kind == TERM_KIND_INT) {
         int64_t v = 0;
         if (!term_read_i64(r, &v)) return 0;
-        return tash_term_int(v);
+        return stone_term_int(v);
     }
     if (kind == TERM_KIND_PID) {
         int64_t v = 0;
         if (!term_read_i64(r, &v)) return 0;
-        return tash_term_pid(v);
+        return stone_term_pid(v);
     }
     if (kind == TERM_KIND_FLOAT) {
         int64_t u = 0;
@@ -4128,18 +4128,18 @@ static int64_t term_decode_node(TermReader *r, int depth) {
         double v = 0;
         uint64_t bits = (uint64_t)u;
         memcpy(&v, &bits, sizeof(v));
-        return tash_term_float(v);
+        return stone_term_float(v);
     }
     if (kind == TERM_KIND_TUPLE || kind == TERM_KIND_LIST) {
         int64_t len = 0;
         if (!term_read_i64(r, &len)) return 0;
         if (len < 0 || (uint64_t)len > (size_t)(r->end - r->p)) return 0;
-        int64_t t = kind == TERM_KIND_TUPLE ? tash_term_tuple_new() : tash_term_list_new();
+        int64_t t = kind == TERM_KIND_TUPLE ? stone_term_tuple_new() : stone_term_list_new();
         for (int64_t i = 0; i < len; i++) {
             int64_t item = term_decode_node(r, depth + 1);
             if (item == 0) return 0;
-            if (kind == TERM_KIND_TUPLE) (void)tash_term_tuple_add(t, item);
-            else (void)tash_term_list_add(t, item);
+            if (kind == TERM_KIND_TUPLE) (void)stone_term_tuple_add(t, item);
+            else (void)stone_term_list_add(t, item);
         }
         return t;
     }
@@ -4147,20 +4147,20 @@ static int64_t term_decode_node(TermReader *r, int depth) {
         int64_t len = 0;
         if (!term_read_i64(r, &len)) return 0;
         if (len < 0 || (uint64_t)len > (size_t)(r->end - r->p)) return 0;
-        int64_t t = tash_term_map_new();
+        int64_t t = stone_term_map_new();
         for (int64_t i = 0; i < len; i++) {
             int64_t k = term_decode_node(r, depth + 1);
             if (k == 0) return 0;
             int64_t v = term_decode_node(r, depth + 1);
             if (v == 0) return 0;
-            (void)tash_term_map_put(t, k, v);
+            (void)stone_term_map_put(t, k, v);
         }
         return t;
     }
     return 0;
 }
 
-int64_t tash_term_deserialize(void *bytes) {
+int64_t stone_term_deserialize(void *bytes) {
     if (bytes == NULL) return 0;
     const unsigned char *data = (const unsigned char *)str_data(bytes);
     int64_t len = str_len(bytes);
@@ -4183,17 +4183,17 @@ typedef struct SqliteResult {
     uint32_t magic;
     int rows;
     int cols;
-    void **cells;      /* TashString* or NULL for SQL NULL */
+    void **cells;      /* StoneString* or NULL for SQL NULL */
     unsigned char *nulls;
 } SqliteResult;
 
-static void *tash_sqlite_open_impl(void *path) {
+static void *stone_sqlite_open_impl(void *path) {
     sqlite3 *db = NULL;
     const char *p = str_data(path);
     int rc = sqlite3_open_v2(p, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
     if (rc != SQLITE_OK) {
         const char *msg = db ? sqlite3_errmsg(db) : "cannot open database";
-        void *err = tash_str_new(msg, (int64_t)strlen(msg));
+        void *err = stone_str_new(msg, (int64_t)strlen(msg));
         if (db) sqlite3_close(db);
         return res_err_str(err);
     }
@@ -4204,17 +4204,17 @@ static void *tash_sqlite_open_impl(void *path) {
     return res_ok_int((int64_t)(intptr_t)db);
 }
 
-void tash_sqlite_close(int64_t db) {
+void stone_sqlite_close(int64_t db) {
     if (db != 0) sqlite3_close((sqlite3 *)(intptr_t)db);
 }
 
-static void *tash_sqlite_exec_impl(int64_t db, void *sql) {
+static void *stone_sqlite_exec_impl(int64_t db, void *sql) {
     if (db == 0) return res_err_c("Std::Sqlite.exec: invalid database handle");
     char *errmsg = NULL;
     int rc = sqlite3_exec((sqlite3 *)(intptr_t)db, str_data(sql), NULL, NULL, &errmsg);
     if (rc != SQLITE_OK) {
         const char *msg = errmsg ? errmsg : sqlite3_errmsg((sqlite3 *)(intptr_t)db);
-        void *err = tash_str_new(msg, (int64_t)strlen(msg));
+        void *err = stone_str_new(msg, (int64_t)strlen(msg));
         if (errmsg) sqlite3_free(errmsg);
         return res_err_str(err);
     }
@@ -4222,7 +4222,7 @@ static void *tash_sqlite_exec_impl(int64_t db, void *sql) {
     return res_ok_int((int64_t)sqlite3_changes((sqlite3 *)(intptr_t)db));
 }
 
-static void *tash_sqlite_query_impl(int64_t db, void *sql) {
+static void *stone_sqlite_query_impl(int64_t db, void *sql) {
     if (db == 0) return res_err_c("Std::Sqlite.query: invalid database handle");
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2((sqlite3 *)(intptr_t)db, str_data(sql), -1, &stmt, NULL);
@@ -4261,7 +4261,7 @@ static void *tash_sqlite_query_impl(int64_t db, void *sql) {
             } else {
                 const unsigned char *txt = sqlite3_column_text(stmt, c);
                 int n = sqlite3_column_bytes(stmt, c);
-                res->cells[idx] = tash_str_new(txt ? (const char *)txt : "", n);
+                res->cells[idx] = stone_str_new(txt ? (const char *)txt : "", n);
             }
         }
         res->rows++;
@@ -4275,52 +4275,52 @@ static void *tash_sqlite_query_impl(int64_t db, void *sql) {
     return res_ok_int((int64_t)(intptr_t)res);
 }
 
-typedef struct { void *path; } TashSqliteOpenArgs;
-typedef struct { int64_t db; void *sql; } TashSqliteExecArgs;
+typedef struct { void *path; } StoneSqliteOpenArgs;
+typedef struct { int64_t db; void *sql; } StoneSqliteExecArgs;
 
 static int64_t sqlite_open_block(void *raw) {
-    TashSqliteOpenArgs *a = (TashSqliteOpenArgs *)raw;
-    return (int64_t)(intptr_t)tash_sqlite_open_impl(a->path);
+    StoneSqliteOpenArgs *a = (StoneSqliteOpenArgs *)raw;
+    return (int64_t)(intptr_t)stone_sqlite_open_impl(a->path);
 }
 
-void *tash_sqlite_open(void *path) {
-    TashSqliteOpenArgs a;
+void *stone_sqlite_open(void *path) {
+    StoneSqliteOpenArgs a;
     a.path = path;
-    return (void *)(intptr_t)tash_process_blocking_call(sqlite_open_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(sqlite_open_block, &a);
 }
 
 static int64_t sqlite_exec_block(void *raw) {
-    TashSqliteExecArgs *a = (TashSqliteExecArgs *)raw;
+    StoneSqliteExecArgs *a = (StoneSqliteExecArgs *)raw;
     int64_t db = a->db;
     if (db == g_app_db_handle && g_app_db_path[0] != '\0') {
         sqlite3 *thread_db = sqlite_app_thread_db();
         if (thread_db != NULL) db = (int64_t)(intptr_t)thread_db;
     }
-    return (int64_t)(intptr_t)tash_sqlite_exec_impl(db, a->sql);
+    return (int64_t)(intptr_t)stone_sqlite_exec_impl(db, a->sql);
 }
 
-void *tash_sqlite_exec(int64_t db, void *sql) {
-    TashSqliteExecArgs a;
+void *stone_sqlite_exec(int64_t db, void *sql) {
+    StoneSqliteExecArgs a;
     a.db = db;
     a.sql = sql;
-    return (void *)(intptr_t)tash_process_blocking_call(sqlite_exec_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(sqlite_exec_block, &a);
 }
 
 static int64_t sqlite_query_block(void *raw) {
-    TashSqliteExecArgs *a = (TashSqliteExecArgs *)raw;
+    StoneSqliteExecArgs *a = (StoneSqliteExecArgs *)raw;
     int64_t db = a->db;
     if (db == g_app_db_handle && g_app_db_path[0] != '\0') {
         sqlite3 *thread_db = sqlite_app_thread_db();
         if (thread_db != NULL) db = (int64_t)(intptr_t)thread_db;
     }
-    return (int64_t)(intptr_t)tash_sqlite_query_impl(db, a->sql);
+    return (int64_t)(intptr_t)stone_sqlite_query_impl(db, a->sql);
 }
 
-void *tash_sqlite_query(int64_t db, void *sql) {
-    TashSqliteExecArgs a;
+void *stone_sqlite_query(int64_t db, void *sql) {
+    StoneSqliteExecArgs a;
     a.db = db;
     a.sql = sql;
-    return (void *)(intptr_t)tash_process_blocking_call(sqlite_query_block, &a);
+    return (void *)(intptr_t)stone_process_blocking_call(sqlite_query_block, &a);
 }
 
 static SqliteResult *sqlite_result(int64_t h) {
@@ -4331,11 +4331,11 @@ static SqliteResult *sqlite_result(int64_t h) {
     return r;
 }
 
-int64_t tash_sqlite_rows(int64_t result) {
+int64_t stone_sqlite_rows(int64_t result) {
     return sqlite_result(result)->rows;
 }
 
-int64_t tash_sqlite_cols(int64_t result) {
+int64_t stone_sqlite_cols(int64_t result) {
     return sqlite_result(result)->cols;
 }
 
@@ -4346,17 +4346,17 @@ static int sqlite_cell_index(SqliteResult *r, int64_t row, int64_t col) {
     return (int)(row * r->cols + col);
 }
 
-void *tash_sqlite_get(int64_t result, int64_t row, int64_t col) {
+void *stone_sqlite_get(int64_t result, int64_t row, int64_t col) {
     SqliteResult *r = sqlite_result(result);
     int idx = sqlite_cell_index(r, row, col);
-    if (tash_arena_active()) tash_process_hold_gc(r);
-    if (r->nulls[idx]) return tash_str_new("", 0);
+    if (stone_arena_active()) stone_process_hold_gc(r);
+    if (r->nulls[idx]) return stone_str_new("", 0);
     void *cell = r->cells[idx];
-    if (cell != NULL && tash_arena_active()) tash_process_hold_gc(cell);
+    if (cell != NULL && stone_arena_active()) stone_process_hold_gc(cell);
     return cell;
 }
 
-int64_t tash_sqlite_get_int(int64_t result, int64_t row, int64_t col) {
+int64_t stone_sqlite_get_int(int64_t result, int64_t row, int64_t col) {
     SqliteResult *r = sqlite_result(result);
     int idx = sqlite_cell_index(r, row, col);
     if (r->nulls[idx]) return 0;
@@ -4367,13 +4367,13 @@ int64_t tash_sqlite_get_int(int64_t result, int64_t row, int64_t col) {
     return (int64_t)v;
 }
 
-int8_t tash_sqlite_is_null(int64_t result, int64_t row, int64_t col) {
+int8_t stone_sqlite_is_null(int64_t result, int64_t row, int64_t col) {
     SqliteResult *r = sqlite_result(result);
     int idx = sqlite_cell_index(r, row, col);
     return r->nulls[idx] ? 1 : 0;
 }
 
-void tash_sqlite_free_result(int64_t result) {
+void stone_sqlite_free_result(int64_t result) {
     SqliteResult *r = (SqliteResult *)(intptr_t)result;
     if (r != NULL && r->magic == SQLITE_RESULT_MAGIC) {
         r->magic = 0;
@@ -4381,7 +4381,7 @@ void tash_sqlite_free_result(int64_t result) {
     }
 }
 
-void *tash_sqlite_quote(void *s) {
+void *stone_sqlite_quote(void *s) {
     const char *in = str_data(s);
     size_t n = (size_t)str_len(s);
     char *out = (char *)malloc(n * 2 + 3);
@@ -4393,7 +4393,7 @@ void *tash_sqlite_quote(void *s) {
         out[o++] = in[i];
     }
     out[o++] = '\'';
-    void *res = tash_str_new(out, (int64_t)o);
+    void *res = stone_str_new(out, (int64_t)o);
     free(out);
     return res;
 }
@@ -4485,7 +4485,7 @@ static int redis_read_reply(int fd, RedisReply *r) {
         size_t len = 0;
         if (redis_read_line(fd, &line, &len) != 0) return -1;
         r->type = 0;
-        r->str = tash_str_new(line, (int64_t)len);
+        r->str = stone_str_new(line, (int64_t)len);
         free(line);
         return 0;
     }
@@ -4494,7 +4494,7 @@ static int redis_read_reply(int fd, RedisReply *r) {
         size_t len = 0;
         if (redis_read_line(fd, &line, &len) != 0) return -1;
         r->type = 3;
-        r->str = tash_str_new(line, (int64_t)len);
+        r->str = stone_str_new(line, (int64_t)len);
         free(line);
         return 0;
     }
@@ -4540,12 +4540,12 @@ static int redis_read_reply(int fd, RedisReply *r) {
             return -1;
         }
         r->type = 0;
-        r->str = tash_str_new(buf, n);
+        r->str = stone_str_new(buf, n);
         free(buf);
         return 0;
     }
     r->type = 3;
-    r->str = tash_str_new("unsupported RESP reply (arrays are not supported)",
+    r->str = stone_str_new("unsupported RESP reply (arrays are not supported)",
                           (int64_t)strlen("unsupported RESP reply (arrays are not supported)"));
     return 0;
 }
@@ -4555,11 +4555,11 @@ static void *redis_result_from_reply(int fd) {
     if (redis_read_reply(fd, &r) != 0) return res_err_c("Std::Redis: incomplete or invalid reply");
     if (r.type == 3) return res_err_str(r.str);
     if (r.type == 1) return res_ok_int(r.ival);
-    if (r.type == 2) return res_ok_str(tash_str_new("", 0));
+    if (r.type == 2) return res_ok_str(stone_str_new("", 0));
     return res_ok_str(r.str);
 }
 
-static void *tash_redis_connect_impl(void *host, int64_t port) {
+static void *stone_redis_connect_impl(void *host, int64_t port) {
     if (port <= 0 || port > 65535) return res_err_c("Std::Redis.connect: invalid port");
     signal(SIGPIPE, SIG_IGN);
     struct addrinfo hints;
@@ -4586,11 +4586,11 @@ static void *tash_redis_connect_impl(void *host, int64_t port) {
     return res_ok_int((int64_t)fd);
 }
 
-static void *tash_redis_connect_impl(void *host, int64_t port);
-static void *tash_redis_cmd_impl(int64_t conn, void *command);
-static void *tash_redis_get_impl(int64_t conn, void *key);
-static void *tash_redis_set_impl(int64_t conn, void *key, void *value);
-static void *tash_redis_del_impl(int64_t conn, void *key);
+static void *stone_redis_connect_impl(void *host, int64_t port);
+static void *stone_redis_cmd_impl(int64_t conn, void *command);
+static void *stone_redis_get_impl(int64_t conn, void *key);
+static void *stone_redis_set_impl(int64_t conn, void *key, void *value);
+static void *stone_redis_del_impl(int64_t conn, void *key);
 
 typedef struct RedisConnectJob {
     void *host;
@@ -4599,14 +4599,14 @@ typedef struct RedisConnectJob {
 
 static int64_t redis_connect_block(void *arg) {
     RedisConnectJob *job = (RedisConnectJob *)arg;
-    return (int64_t)(intptr_t)tash_redis_connect_impl(job->host, job->port);
+    return (int64_t)(intptr_t)stone_redis_connect_impl(job->host, job->port);
 }
 
-void *tash_redis_connect(void *host, int64_t port) {
+void *stone_redis_connect(void *host, int64_t port) {
     RedisConnectJob job;
     job.host = host;
     job.port = port;
-    return (void *)(intptr_t)tash_process_blocking_call(redis_connect_block, &job);
+    return (void *)(intptr_t)stone_process_blocking_call(redis_connect_block, &job);
 }
 
 typedef struct RedisCmdJob {
@@ -4616,14 +4616,14 @@ typedef struct RedisCmdJob {
 
 static int64_t redis_cmd_block(void *arg) {
     RedisCmdJob *job = (RedisCmdJob *)arg;
-    return (int64_t)(intptr_t)tash_redis_cmd_impl(job->conn, job->command);
+    return (int64_t)(intptr_t)stone_redis_cmd_impl(job->conn, job->command);
 }
 
-void *tash_redis_cmd(int64_t conn, void *command) {
+void *stone_redis_cmd(int64_t conn, void *command) {
     RedisCmdJob job;
     job.conn = conn;
     job.command = command;
-    return (void *)(intptr_t)tash_process_blocking_call(redis_cmd_block, &job);
+    return (void *)(intptr_t)stone_process_blocking_call(redis_cmd_block, &job);
 }
 
 typedef struct RedisKeyJob {
@@ -4633,14 +4633,14 @@ typedef struct RedisKeyJob {
 
 static int64_t redis_get_block(void *arg) {
     RedisKeyJob *job = (RedisKeyJob *)arg;
-    return (int64_t)(intptr_t)tash_redis_get_impl(job->conn, job->key);
+    return (int64_t)(intptr_t)stone_redis_get_impl(job->conn, job->key);
 }
 
-void *tash_redis_get(int64_t conn, void *key) {
+void *stone_redis_get(int64_t conn, void *key) {
     RedisKeyJob job;
     job.conn = conn;
     job.key = key;
-    return (void *)(intptr_t)tash_process_blocking_call(redis_get_block, &job);
+    return (void *)(intptr_t)stone_process_blocking_call(redis_get_block, &job);
 }
 
 typedef struct RedisSetJob {
@@ -4651,34 +4651,34 @@ typedef struct RedisSetJob {
 
 static int64_t redis_set_block(void *arg) {
     RedisSetJob *job = (RedisSetJob *)arg;
-    return (int64_t)(intptr_t)tash_redis_set_impl(job->conn, job->key, job->value);
+    return (int64_t)(intptr_t)stone_redis_set_impl(job->conn, job->key, job->value);
 }
 
-void *tash_redis_set(int64_t conn, void *key, void *value) {
+void *stone_redis_set(int64_t conn, void *key, void *value) {
     RedisSetJob job;
     job.conn = conn;
     job.key = key;
     job.value = value;
-    return (void *)(intptr_t)tash_process_blocking_call(redis_set_block, &job);
+    return (void *)(intptr_t)stone_process_blocking_call(redis_set_block, &job);
 }
 
 static int64_t redis_del_block(void *arg) {
     RedisKeyJob *job = (RedisKeyJob *)arg;
-    return (int64_t)(intptr_t)tash_redis_del_impl(job->conn, job->key);
+    return (int64_t)(intptr_t)stone_redis_del_impl(job->conn, job->key);
 }
 
-void *tash_redis_del(int64_t conn, void *key) {
+void *stone_redis_del(int64_t conn, void *key) {
     RedisKeyJob job;
     job.conn = conn;
     job.key = key;
-    return (void *)(intptr_t)tash_process_blocking_call(redis_del_block, &job);
+    return (void *)(intptr_t)stone_process_blocking_call(redis_del_block, &job);
 }
 
-void tash_redis_close(int64_t conn) {
+void stone_redis_close(int64_t conn) {
     if (conn > 0) close((int)conn);
 }
 
-static void *tash_redis_cmd_impl(int64_t conn, void *command) {
+static void *stone_redis_cmd_impl(int64_t conn, void *command) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *cmd = str_data(command);
     int64_t len = str_len(command);
@@ -4703,7 +4703,7 @@ static void *tash_redis_cmd_impl(int64_t conn, void *command) {
     return redis_result_from_reply((int)conn);
 }
 
-static void *tash_redis_get_impl(int64_t conn, void *key) {
+static void *stone_redis_get_impl(int64_t conn, void *key) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *argv[2] = { "GET", str_data(key) };
     size_t lens[2] = { 3, (size_t)str_len(key) };
@@ -4711,12 +4711,12 @@ static void *tash_redis_get_impl(int64_t conn, void *key) {
     RedisReply r;
     if (redis_read_reply((int)conn, &r) != 0) return res_err_c("Std::Redis.get: read failed");
     if (r.type == 3) return res_err_str(r.str);
-    if (r.type == 2) return res_ok_str(tash_str_new("", 0));
-    if (r.type == 1) return res_ok_str(tash_str_new("", 0));
+    if (r.type == 2) return res_ok_str(stone_str_new("", 0));
+    if (r.type == 1) return res_ok_str(stone_str_new("", 0));
     return res_ok_str(r.str);
 }
 
-static void *tash_redis_set_impl(int64_t conn, void *key, void *value) {
+static void *stone_redis_set_impl(int64_t conn, void *key, void *value) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *argv[3] = { "SET", str_data(key), str_data(value) };
     size_t lens[3] = { 3, (size_t)str_len(key), (size_t)str_len(value) };
@@ -4725,10 +4725,10 @@ static void *tash_redis_set_impl(int64_t conn, void *key, void *value) {
     if (redis_read_reply((int)conn, &r) != 0) return res_err_c("Std::Redis.set: read failed");
     if (r.type == 3) return res_err_str(r.str);
     if (r.type == 0) return res_ok_str(r.str);
-    return res_ok_str(tash_str_new("OK", 2));
+    return res_ok_str(stone_str_new("OK", 2));
 }
 
-static void *tash_redis_del_impl(int64_t conn, void *key) {
+static void *stone_redis_del_impl(int64_t conn, void *key) {
     if (conn <= 0) return res_err_c("Std::Redis: invalid connection");
     const char *argv[2] = { "DEL", str_data(key) };
     size_t lens[2] = { 3, (size_t)str_len(key) };
@@ -4753,10 +4753,10 @@ typedef void (*HttpCtxHandlerFn)(void *ctx);
 typedef struct HttpAsyncJob HttpAsyncJob;
 typedef struct HttpWorkerShared HttpWorkerShared;
 
-typedef struct TashStrView {
+typedef struct StoneStrView {
     int64_t len;
     const char *data;
-} TashStrView;
+} StoneStrView;
 
 typedef struct HttpConn {
     int fd;
@@ -4964,7 +4964,7 @@ static void http_copy_pending_body(HttpConn *c) {
     c->resp_body_off = 0;
 }
 
-/* Attempts an immediate non-blocking write while a Tash response body is
+/* Attempts an immediate non-blocking write while a stone response body is
  * still rooted in the handler frame. Complete writes avoid both copying and
  * an event-loop round trip; partial writes fall back to an owned buffer.
  * Returns 1 when fully sent, 0 when pending (with owned buffer), -1 on error. */
@@ -5057,13 +5057,13 @@ static HttpServer *http_server_alloc(void) {
     if (s == NULL) abort();
     s->magic = HTTP_MAGIC;
     s->listen_fd = -1;
-    s->empty_str = tash_str_new("", 0);
-    s->default_content_type = tash_str_new("text/plain", 10);
+    s->empty_str = stone_str_new("", 0);
+    s->default_content_type = stone_str_new("text/plain", 10);
     GC_add_roots(&s->empty_str, &s->default_content_type + 1);
     return s;
 }
 
-int64_t tash_http_server_with_handler(void *handler) {
+int64_t stone_http_server_with_handler(void *handler) {
     HttpServer *s = http_server_alloc();
     union { void *obj; HttpCtxHandlerFn fn; } hf;
     hf.obj = handler;
@@ -5071,22 +5071,22 @@ int64_t tash_http_server_with_handler(void *handler) {
     return (int64_t)(intptr_t)s;
 }
 
-void *tash_http_bind_tcp(int64_t server, int64_t port) {
+void *stone_http_bind_tcp(int64_t server, int64_t port) {
     HttpServer *s = http_server(server);
     if (s->listen_fd >= 0) std_panicf("Std::Http::Server#bind_tcp: already bound");
     s->listen_fd = http_bind_listener("bind_tcp", "127.0.0.1", port);
     char buf[64];
     int n = snprintf(buf, sizeof(buf), "127.0.0.1:%" PRId64, port);
     if (n < 0) n = 0;
-    return tash_str_new(buf, n);
+    return stone_str_new(buf, n);
 }
 
-void tash_http_enable_http2(int64_t server, int8_t enabled) {
+void stone_http_enable_http2(int64_t server, int8_t enabled) {
     HttpServer *s = http_server(server);
     s->http2_enabled = enabled ? 1 : 0;
 }
 
-void tash_http_enable_page_cache(int64_t server, void *prefix) {
+void stone_http_enable_page_cache(int64_t server, void *prefix) {
     HttpServer *s = http_server(server);
     free(s->page_cache_prefix);
     const char *p = str_data(prefix);
@@ -5094,11 +5094,11 @@ void tash_http_enable_page_cache(int64_t server, void *prefix) {
     if (s->page_cache_prefix == NULL) s->page_cache_prefix = strdup("");
 }
 
-typedef struct TashHttpCtxData {
+typedef struct StoneHttpCtxData {
     void *request;
     void *response;
     void *conn;
-} TashHttpCtxData;
+} StoneHttpCtxData;
 
 typedef struct HttpStream {
     uint32_t magic;
@@ -5128,7 +5128,7 @@ static int http_fd_write_all(int fd, const void *data, size_t len, int *closed) 
         }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (tash_process_await_fd(fd, POLLOUT, 30000) <= 0) return -1;
+            if (stone_process_await_fd(fd, POLLOUT, 30000) <= 0) return -1;
             continue;
         }
         return -1;
@@ -5145,7 +5145,7 @@ static int http_stream_raw_write(HttpStream *s, const void *data, size_t len) {
     return 0;
 }
 
-int8_t tash_http_stream_write(int64_t handle, void *data) {
+int8_t stone_http_stream_write(int64_t handle, void *data) {
     HttpStream *s = http_stream(handle);
     if (s == NULL || s->closed) return 0;
     const char *d = str_data(data);
@@ -5166,7 +5166,7 @@ int8_t tash_http_stream_write(int64_t handle, void *data) {
     return http_stream_raw_write(s, d, n) == 0 ? 1 : 0;
 }
 
-int8_t tash_http_stream_close(int64_t handle) {
+int8_t stone_http_stream_close(int64_t handle) {
     HttpStream *s = http_stream(handle);
     if (s == NULL) return 0;
     if (!s->closed) {
@@ -5183,7 +5183,7 @@ int8_t tash_http_stream_close(int64_t handle) {
     return 1;
 }
 
-int8_t tash_http_stream_closed(int64_t handle) {
+int8_t stone_http_stream_closed(int64_t handle) {
     HttpStream *s = http_stream(handle);
     if (s == NULL) return 1;
     return s->closed ? 1 : 0;
@@ -5198,12 +5198,12 @@ static int http_sha1_accept_key(const char *client_key, char *out, size_t cap) {
     memcpy(buf, client_key, klen);
     memcpy(buf + klen, guid, strlen(guid));
     uint8_t digest[20];
-    TashSha1 sha;
-    tash_sha1_init(&sha);
-    tash_sha1_update(&sha, (const uint8_t *)buf, total);
-    tash_sha1_final(&sha, digest);
+    StoneSha1 sha;
+    stone_sha1_init(&sha);
+    stone_sha1_update(&sha, (const uint8_t *)buf, total);
+    stone_sha1_final(&sha, digest);
     free(buf);
-    void *b64 = tash_base64_encode(tash_str_new((const char *)digest, 20));
+    void *b64 = stone_base64_encode(stone_str_new((const char *)digest, 20));
     const char *text = str_data(b64);
     size_t n = strlen(text);
     if (n + 1 > cap) return 0;
@@ -5236,8 +5236,8 @@ static int http_find_header(const char *headers, size_t hlen, const char *name,
     return 0;
 }
 
-int8_t tash_http_stream_start(void *ctx_raw, void *proc, void *content_type, void *headers) {
-    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
+int8_t stone_http_stream_start(void *ctx_raw, void *proc, void *content_type, void *headers) {
+    StoneHttpCtxData *ctx = (StoneHttpCtxData *)ctx_raw;
     if (ctx == NULL || ctx->conn == NULL || proc == NULL) return 0;
     HttpConn *c = (HttpConn *)ctx->conn;
     if (c->streaming_mode != 0) return 0;
@@ -5249,8 +5249,8 @@ int8_t tash_http_stream_start(void *ctx_raw, void *proc, void *content_type, voi
     return 1;
 }
 
-int8_t tash_http_websocket_start(void *ctx_raw, void *proc) {
-    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
+int8_t stone_http_websocket_start(void *ctx_raw, void *proc) {
+    StoneHttpCtxData *ctx = (StoneHttpCtxData *)ctx_raw;
     if (ctx == NULL || ctx->conn == NULL || proc == NULL) return 0;
     HttpConn *c = (HttpConn *)ctx->conn;
     if (c->streaming_mode != 0) return 0;
@@ -5277,7 +5277,7 @@ typedef struct HttpStreamIsolatedCall {
 
 static void http_stream_isolated_thunk(void *env) {
     HttpStreamIsolatedCall *call = (HttpStreamIsolatedCall *)env;
-    if (call != NULL && call->proc != NULL) tash_proc_call_int(call->proc, call->stream);
+    if (call != NULL && call->proc != NULL) stone_proc_call_int(call->proc, call->stream);
 }
 
 static void http_stream_cleanup(void *arg, int failed) {
@@ -5286,17 +5286,17 @@ static void http_stream_cleanup(void *arg, int failed) {
     if (call == NULL) return;
     if (call->stream_obj != NULL) {
         if (!call->stream_obj->closed) {
-            tash_http_stream_close((int64_t)(intptr_t)call->stream_obj);
+            stone_http_stream_close((int64_t)(intptr_t)call->stream_obj);
         }
         free(call->stream_obj);
         call->stream_obj = NULL;
     }
     if (call->detached_owned != NULL) {
-        tash_owned_free_list(call->detached_owned);
+        stone_owned_free_list(call->detached_owned);
         call->detached_owned = NULL;
     }
     if (call->detached_arena != NULL) {
-        tash_arena_free_detached(call->detached_arena);
+        stone_arena_free_detached(call->detached_arena);
         call->detached_arena = NULL;
     }
 }
@@ -5304,8 +5304,8 @@ static void http_stream_cleanup(void *arg, int failed) {
 static int http_spawn_stream(HttpConn *c, void *detached_arena, void *detached_owned) {
     HttpStream *s = (HttpStream *)calloc(1, sizeof(HttpStream));
     if (s == NULL) {
-        tash_owned_free_list(detached_owned);
-        tash_arena_free_detached(detached_arena);
+        stone_owned_free_list(detached_owned);
+        stone_arena_free_detached(detached_arena);
         return 0;
     }
     s->magic = HTTP_STREAM_MAGIC;
@@ -5329,10 +5329,10 @@ static int http_spawn_stream(HttpConn *c, void *detached_arena, void *detached_o
     }
     HttpStreamIsolatedCall *call = (HttpStreamIsolatedCall *)GC_MALLOC(sizeof(HttpStreamIsolatedCall));
     if (call == NULL) {
-        tash_http_stream_close((int64_t)(intptr_t)s);
+        stone_http_stream_close((int64_t)(intptr_t)s);
         free(s);
-        tash_owned_free_list(detached_owned);
-        tash_arena_free_detached(detached_arena);
+        stone_owned_free_list(detached_owned);
+        stone_arena_free_detached(detached_arena);
         return 0;
     }
     call->proc = c->stream_proc;
@@ -5341,13 +5341,13 @@ static int http_spawn_stream(HttpConn *c, void *detached_arena, void *detached_o
     call->detached_arena = detached_arena;
     call->detached_owned = detached_owned;
     c->stream_proc = NULL;
-    void *wrapped = tash_proc_new((void *)http_stream_isolated_thunk, call);
+    void *wrapped = stone_proc_new((void *)http_stream_isolated_thunk, call);
     if (wrapped == NULL) {
         http_stream_cleanup(call, 1);
         c->fd = -1;
         return 0;
     }
-    int64_t pid = tash_process_spawn_cleanup_raw(wrapped, http_stream_cleanup, call);
+    int64_t pid = stone_process_spawn_cleanup_raw(wrapped, http_stream_cleanup, call);
     if (pid == 0) {
         c->fd = -1;
         return 0;
@@ -5365,7 +5365,7 @@ static int http_ws_read_exact(HttpStream *s, unsigned char *buf, size_t n) {
     size_t off = 0;
     while (off < n) {
         if (s->closed) return 0;
-        int pr = tash_process_await_fd(s->fd, POLLIN, 30000);
+        int pr = stone_process_await_fd(s->fd, POLLIN, 30000);
         if (pr == 0) continue;
         if (pr < 0) {
             s->closed = 1;
@@ -5403,19 +5403,19 @@ static int http_ws_send_frame(HttpStream *s, unsigned char opcode, const void *d
     return 1;
 }
 
-int8_t tash_http_ws_send_text(int64_t handle, void *data) {
+int8_t stone_http_ws_send_text(int64_t handle, void *data) {
     HttpStream *s = http_stream(handle);
     if (s == NULL) return 0;
     return http_ws_send_frame(s, 0x1, str_data(data), (size_t)str_len(data)) ? 1 : 0;
 }
 
-int8_t tash_http_ws_send_binary(int64_t handle, void *data) {
+int8_t stone_http_ws_send_binary(int64_t handle, void *data) {
     HttpStream *s = http_stream(handle);
     if (s == NULL) return 0;
     return http_ws_send_frame(s, 0x2, str_data(data), (size_t)str_len(data)) ? 1 : 0;
 }
 
-int8_t tash_http_ws_close(int64_t handle, int64_t code, void *reason) {
+int8_t stone_http_ws_close(int64_t handle, int64_t code, void *reason) {
     HttpStream *s = http_stream(handle);
     if (s == NULL) return 0;
     unsigned char payload[128];
@@ -5430,44 +5430,44 @@ int8_t tash_http_ws_close(int64_t handle, int64_t code, void *reason) {
         plen += rl;
     }
     http_ws_send_frame(s, 0x8, payload, plen);
-    tash_http_stream_close(handle);
+    stone_http_stream_close(handle);
     return 1;
 }
 
-void *tash_http_ws_recv(int64_t handle) {
+void *stone_http_ws_recv(int64_t handle) {
     HttpStream *s = http_stream(handle);
-    if (s == NULL || s->closed || !s->ws) return tash_str_new("", 0);
+    if (s == NULL || s->closed || !s->ws) return stone_str_new("", 0);
     for (;;) {
         unsigned char hdr[2];
-        if (!http_ws_read_exact(s, hdr, 2)) return tash_str_new("", 0);
+        if (!http_ws_read_exact(s, hdr, 2)) return stone_str_new("", 0);
         int fin = (hdr[0] & 0x80) != 0;
         unsigned char opcode = hdr[0] & 0x0f;
         int masked = (hdr[1] & 0x80) != 0;
         uint64_t plen = hdr[1] & 0x7f;
         if (plen == 126) {
             unsigned char ext[2];
-            if (!http_ws_read_exact(s, ext, 2)) return tash_str_new("", 0);
+            if (!http_ws_read_exact(s, ext, 2)) return stone_str_new("", 0);
             plen = ((uint64_t)ext[0] << 8) | ext[1];
         } else if (plen == 127) {
             unsigned char ext[8];
-            if (!http_ws_read_exact(s, ext, 8)) return tash_str_new("", 0);
+            if (!http_ws_read_exact(s, ext, 8)) return stone_str_new("", 0);
             plen = 0;
             for (int i = 0; i < 8; i++) plen = (plen << 8) | ext[i];
         }
         if (plen > 64 * 1024 * 1024) {
             s->closed = 1;
-            return tash_str_new("", 0);
+            return stone_str_new("", 0);
         }
         unsigned char mask[4] = { 0, 0, 0, 0 };
-        if (masked && !http_ws_read_exact(s, mask, 4)) return tash_str_new("", 0);
+        if (masked && !http_ws_read_exact(s, mask, 4)) return stone_str_new("", 0);
         unsigned char *payload = (unsigned char *)malloc((size_t)plen + 1);
         if (payload == NULL) {
             s->closed = 1;
-            return tash_str_new("", 0);
+            return stone_str_new("", 0);
         }
         if (plen > 0 && !http_ws_read_exact(s, payload, (size_t)plen)) {
             free(payload);
-            return tash_str_new("", 0);
+            return stone_str_new("", 0);
         }
         if (masked) {
             for (uint64_t i = 0; i < plen; i++) payload[i] ^= mask[i & 3];
@@ -5476,9 +5476,9 @@ void *tash_http_ws_recv(int64_t handle) {
             free(payload);
             if (!s->closed) {
                 http_ws_send_frame(s, 0x8, "", 0);
-                tash_http_stream_close(handle);
+                stone_http_stream_close(handle);
             }
-            return tash_str_new("", 0);
+            return stone_str_new("", 0);
         }
         if (opcode == 0x9) {
             http_ws_send_frame(s, 0xA, payload, (size_t)plen);
@@ -5493,7 +5493,7 @@ void *tash_http_ws_recv(int64_t handle) {
             /* Unfragmented messages are typical for Mountain apps; treat
              * fragments as a complete message if no continuation arrives. */
         }
-        void *res = tash_str_new((const char *)payload, (int64_t)plen);
+        void *res = stone_str_new((const char *)payload, (int64_t)plen);
         free(payload);
         return res;
     }
@@ -5687,7 +5687,7 @@ static const char *http_cookie_locale(const char *headers, size_t hlen) {
     return "ru";
 }
 
-typedef struct TashHttpReqData {
+typedef struct StoneHttpReqData {
     void *method;
     void *path;
     void *query;
@@ -5699,14 +5699,14 @@ typedef struct TashHttpReqData {
     void *user_agent;
     void *remote_addr;
     void *raw_headers;
-} TashHttpReqData;
+} StoneHttpReqData;
 
-typedef struct TashHttpResData {
+typedef struct StoneHttpResData {
     int64_t status;
     void *content_type;
     void *body;
     void *headers;
-} TashHttpResData;
+} StoneHttpResData;
 
 /* ── Pre-process page-cache fast path ──────────────────────────────────
  * Mountain::PageCache stores an extra copy of each cached response under a
@@ -5815,10 +5815,10 @@ static void http_sig_build(HttpSigBuilder *b, const char *method, size_t method_
     http_sig_field(b, 'a', accept, accept_len);
 }
 
-void *tash_http_fast_cache_key(void *ctx_raw) {
-    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
-    if (ctx == NULL || ctx->request == NULL) return tash_str_new("", 0);
-    TashHttpReqData *req = (TashHttpReqData *)ctx->request;
+void *stone_http_fast_cache_key(void *ctx_raw) {
+    StoneHttpCtxData *ctx = (StoneHttpCtxData *)ctx_raw;
+    if (ctx == NULL || ctx->request == NULL) return stone_str_new("", 0);
+    StoneHttpReqData *req = (StoneHttpReqData *)ctx->request;
     const char *method = str_data(req->method);
     size_t method_len = (size_t)str_len(req->method);
     const char *path = str_data(req->path);
@@ -5832,8 +5832,8 @@ void *tash_http_fast_cache_key(void *ctx_raw) {
     http_sig_init(&b, buf, sizeof(buf));
     http_sig_build(&b, method, method_len, path, path_len, query, query_len,
                    raw_headers, raw_headers_len);
-    if (b.failed || b.len == 0) return tash_str_new("", 0);
-    return tash_str_new(b.data, (int64_t)b.len);
+    if (b.failed || b.len == 0) return stone_str_new("", 0);
+    return stone_str_new(b.data, (int64_t)b.len);
 }
 
 static int http_fast_cache_lookup(HttpServer *s,
@@ -5868,11 +5868,11 @@ static int http_fast_cache_lookup(HttpServer *s,
     keybuf[off++] = '|';
     size_t keylen = off + 1;
     keybuf[off] = 'b';
-    void *body = tash_cache_get_bytes(keybuf, keylen);
-    if (tash_str_len(body) <= 0) return 0;
+    void *body = stone_cache_get_bytes(keybuf, keylen);
+    if (stone_str_len(body) <= 0) return 0;
     keybuf[off] = 'c';
-    void *ct = tash_cache_get_bytes(keybuf, keylen);
-    if (tash_str_len(ct) <= 0) ct = NULL;
+    void *ct = stone_cache_get_bytes(keybuf, keylen);
+    if (stone_str_len(ct) <= 0) ct = NULL;
     int accept_gzip = 0;
     const char *ae = "";
     size_t ae_len = 0;
@@ -5883,8 +5883,8 @@ static int http_fast_cache_lookup(HttpServer *s,
     void *gz = NULL;
     if (accept_gzip) {
         keybuf[off] = 'g';
-        gz = tash_cache_get_bytes(keybuf, keylen);
-        if (tash_str_len(gz) <= 0) gz = NULL;
+        gz = stone_cache_get_bytes(keybuf, keylen);
+        if (stone_str_len(gz) <= 0) gz = NULL;
     }
     *out_body = body;
     *out_ct = ct;
@@ -5892,8 +5892,8 @@ static int http_fast_cache_lookup(HttpServer *s,
     return 1;
 }
 
-static void http_fast_cache_headers(void *ct, void *gz, TashStrView *ct_view,
-                                    TashStrView *eh_view, void **ct_ptr, void **body_ptr) {
+static void http_fast_cache_headers(void *ct, void *gz, StoneStrView *ct_view,
+                                    StoneStrView *eh_view, void **ct_ptr, void **body_ptr) {
     static const char fallback_ct[] = "text/html; charset=utf-8";
     if (ct == NULL) {
         ct_view->len = (int64_t)(sizeof(fallback_ct) - 1);
@@ -5927,8 +5927,8 @@ static int http_fast_cache_serve(HttpWorker *w, HttpConn *c, HttpServer *s,
                                 raw_headers, raw_headers_len, &body, &ct, &gz)) {
         return 0;
     }
-    TashStrView ct_view;
-    TashStrView eh_view;
+    StoneStrView ct_view;
+    StoneStrView eh_view;
     void *ct_ptr = NULL;
     void *compressed = NULL;
     http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed);
@@ -5964,19 +5964,19 @@ struct HttpWorkerShared {
 
 struct HttpAsyncJob {
     HttpCtxHandlerFn fn;
-    TashHttpCtxData ctx;
-    TashHttpReqData req;
-    TashHttpResData res;
-    TashStrView method_v;
-    TashStrView path_v;
-    TashStrView query_v;
-    TashStrView locale_v;
-    TashStrView cookies_v;
-    TashStrView ctype_v;
-    TashStrView referer_v;
-    TashStrView user_agent_v;
-    TashStrView remote_addr_v;
-    TashStrView raw_headers_v;
+    StoneHttpCtxData ctx;
+    StoneHttpReqData req;
+    StoneHttpResData res;
+    StoneStrView method_v;
+    StoneStrView path_v;
+    StoneStrView query_v;
+    StoneStrView locale_v;
+    StoneStrView cookies_v;
+    StoneStrView ctype_v;
+    StoneStrView referer_v;
+    StoneStrView user_agent_v;
+    StoneStrView remote_addr_v;
+    StoneStrView raw_headers_v;
     char method[16];
     char path[4096];
     char query[4096];
@@ -6024,29 +6024,29 @@ static void http_async_cleanup(void *arg, int failed) {
     }
     if (job->res.body != NULL) {
         if (job->protocol == 0 && !job->stream_mode && !job->failed &&
-            tash_str_is_malloc_data(job->res.body)) {
-            char *data = (char *)tash_str_data(job->res.body);
-            int64_t len = tash_str_len(job->res.body);
-            if (len > 0 && data != NULL && tash_process_steal_owned(data, buf_detached_match)) {
-                job->res.body = tash_str_gc_wrap_malloc(data, len);
+            stone_str_is_malloc_data(job->res.body)) {
+            char *data = (char *)stone_str_data(job->res.body);
+            int64_t len = stone_str_len(job->res.body);
+            if (len > 0 && data != NULL && stone_process_steal_owned(data, buf_detached_match)) {
+                job->res.body = stone_str_gc_wrap_malloc(data, len);
                 job->owned_body = data;
                 job->owned_body_len = (size_t)len;
-            } else if (tash_mem_is_arena(job->res.body)) {
-                job->res.body = tash_str_gc_copy(job->res.body);
+            } else if (stone_mem_is_arena(job->res.body)) {
+                job->res.body = stone_str_gc_copy(job->res.body);
             }
-        } else if (tash_mem_is_arena(job->res.body)) {
-            job->res.body = tash_str_gc_copy(job->res.body);
+        } else if (stone_mem_is_arena(job->res.body)) {
+            job->res.body = stone_str_gc_copy(job->res.body);
         }
     }
-    if (job->res.content_type != NULL && tash_mem_is_arena(job->res.content_type)) {
-        job->res.content_type = tash_str_gc_copy(job->res.content_type);
+    if (job->res.content_type != NULL && stone_mem_is_arena(job->res.content_type)) {
+        job->res.content_type = stone_str_gc_copy(job->res.content_type);
     }
-    if (job->res.headers != NULL && tash_mem_is_arena(job->res.headers)) {
-        job->res.headers = tash_str_gc_copy(job->res.headers);
+    if (job->res.headers != NULL && stone_mem_is_arena(job->res.headers)) {
+        job->res.headers = stone_str_gc_copy(job->res.headers);
     }
     if (job->stream_mode != 0 && !job->failed) {
-        job->detached_owned = tash_process_detach_owned();
-        job->detached_arena = tash_process_detach_arena();
+        job->detached_owned = stone_process_detach_owned();
+        job->detached_arena = stone_process_detach_arena();
     }
     HttpWorkerShared *sh = job->shared;
     if (sh == NULL) return;
@@ -6101,18 +6101,18 @@ static int http_is_static_path(const char *p) {
     return 0;
 }
 
-int8_t tash_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
+int8_t stone_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
     const char *path = str_data(path_raw);
     if (!http_is_static_path(path)) return 0;
-    TashHttpCtxData *ctx = (TashHttpCtxData *)ctx_raw;
+    StoneHttpCtxData *ctx = (StoneHttpCtxData *)ctx_raw;
     if (ctx == NULL || ctx->response == NULL) return 0;
-    TashHttpResData *res = (TashHttpResData *)ctx->response;
+    StoneHttpResData *res = (StoneHttpResData *)ctx->response;
     void *decoded = url_decode_impl(path, strlen(path), 0);
     path = str_data(decoded);
     if (strstr(path, "..") != NULL || strstr(path, "//") != NULL) {
         res->status = 404;
-        res->content_type = tash_str_new("text/plain; charset=utf-8", 25);
-        res->body = tash_str_new("Not Found", 9);
+        res->content_type = stone_str_new("text/plain; charset=utf-8", 25);
+        res->body = stone_str_new("Not Found", 9);
         return 1;
     }
     const char *root = str_data(root_raw);
@@ -6149,8 +6149,8 @@ int8_t tash_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
     }
     close(fd);
     res->status = 200;
-    res->content_type = tash_str_new(http_mime_for(path), (int64_t)strlen(http_mime_for(path)));
-    res->body = tash_str_new(buf, (int64_t)got);
+    res->content_type = stone_str_new(http_mime_for(path), (int64_t)strlen(http_mime_for(path)));
+    res->body = stone_str_new(buf, (int64_t)got);
     free(buf);
     free(full);
     return 1;
@@ -6275,7 +6275,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         job->raw_headers_buf[raw_cap] = '\0';
         job->raw_headers_v.len = (int64_t)raw_cap;
         job->raw_headers_v.data = job->raw_headers_buf;
-        job->body_str = req_body_len > 0 ? tash_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
+        job->body_str = req_body_len > 0 ? stone_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
         job->req.method = &job->method_v;
         job->req.path = &job->path_v;
         job->req.query = &job->query_v;
@@ -6304,7 +6304,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         pthread_mutex_lock(&w->shared->mu);
         w->shared->inflight++;
         pthread_mutex_unlock(&w->shared->mu);
-        void *proc = tash_proc_new((void *)http_async_thunk, job);
+        void *proc = stone_proc_new((void *)http_async_thunk, job);
         if (proc == NULL) {
             pthread_mutex_lock(&w->shared->mu);
             if (w->shared->inflight > 0) w->shared->inflight--;
@@ -6313,7 +6313,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
             conn_close(w, c);
             return -1;
         }
-        job->pid = tash_process_spawn_arena_cleanup_raw(proc, http_async_cleanup, job);
+        job->pid = stone_process_spawn_arena_cleanup_raw(proc, http_async_cleanup, job);
         return 4;
     }
     conn_close(w, c);
@@ -6619,8 +6619,8 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
         if (http_fast_cache_lookup(s, req->method, mlen, req->path, plen,
                                    req->query, qlen, req->headers, fr_hlen,
                                    &body, &ct, &gz)) {
-            TashStrView ct_view;
-            TashStrView eh_view;
+            StoneStrView ct_view;
+            StoneStrView eh_view;
             void *ct_ptr = NULL;
             void *compressed = NULL;
             http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed);
@@ -6684,7 +6684,7 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
     memcpy(job->peer_ip, c->peer_ip, sizeof(job->peer_ip));
     job->remote_addr_v.len = (int64_t)strlen(job->peer_ip);
     job->remote_addr_v.data = job->peer_ip;
-    job->body_str = req->body_len > 0 ? tash_str_new(req->body, (int64_t)req->body_len) : s->empty_str;
+    job->body_str = req->body_len > 0 ? stone_str_new(req->body, (int64_t)req->body_len) : s->empty_str;
     job->req.method = &job->method_v;
     job->req.path = &job->path_v;
     job->req.query = &job->query_v;
@@ -6713,12 +6713,12 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
     pthread_mutex_lock(&w->shared->mu);
     w->shared->inflight++;
     pthread_mutex_unlock(&w->shared->mu);
-    void *proc = tash_proc_new((void *)http_async_thunk, job);
+    void *proc = stone_proc_new((void *)http_async_thunk, job);
     if (proc == NULL) {
         http_async_cleanup(job, 1);
         return 0;
     }
-    job->pid = tash_process_spawn_arena_cleanup_raw(proc, http_async_cleanup, job);
+    job->pid = stone_process_spawn_arena_cleanup_raw(proc, http_async_cleanup, job);
     return 0;
 }
 
@@ -6748,7 +6748,7 @@ static void h2_async_complete(HttpWorker *w, HttpAsyncJob *job) {
     if (job->failed) {
         job->res.status = 500;
         job->res.content_type = s->default_content_type;
-        job->res.body = tash_str_new("Internal Server Error", 21);
+        job->res.body = stone_str_new("Internal Server Error", 21);
         job->res.headers = s->empty_str;
     }
     int rc = h2_send_response(h2, job->stream_id, job->res.status,
@@ -6988,9 +6988,9 @@ static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_
             free(job->owned_body);
             job->owned_body = NULL;
         }
-        tash_owned_free_list(job->detached_owned);
+        stone_owned_free_list(job->detached_owned);
         job->detached_owned = NULL;
-        tash_arena_free_detached(job->detached_arena);
+        stone_arena_free_detached(job->detached_arena);
         job->detached_arena = NULL;
         return;
     }
@@ -7000,9 +7000,9 @@ static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_
             free(job->owned_body);
             job->owned_body = NULL;
         }
-        tash_owned_free_list(job->detached_owned);
+        stone_owned_free_list(job->detached_owned);
         job->detached_owned = NULL;
-        tash_arena_free_detached(job->detached_arena);
+        stone_arena_free_detached(job->detached_arena);
         job->detached_arena = NULL;
         return;
     }
@@ -7011,7 +7011,7 @@ static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_
         http_clear_stream_state(c);
         job->res.status = 500;
         job->res.content_type = s->default_content_type;
-        job->res.body = tash_str_new("Internal Server Error", 21);
+        job->res.body = stone_str_new("Internal Server Error", 21);
         job->res.headers = s->empty_str;
     }
     if (c->streaming_mode != 0) {
@@ -7045,9 +7045,9 @@ static void http_async_complete(HttpWorker *w, HttpAsyncJob *job, _Atomic int64_
         job->owned_body_len = 0;
     }
     int sent = http_try_send(w, c);
-    tash_owned_free_list(job->detached_owned);
+    stone_owned_free_list(job->detached_owned);
     job->detached_owned = NULL;
-    tash_arena_free_detached(job->detached_arena);
+    stone_arena_free_detached(job->detached_arena);
     job->detached_arena = NULL;
     if (sent < 0) {
         conn_clear_async(c);
@@ -7094,13 +7094,13 @@ static void http_worker_shutdown(HttpWorker *w, HttpWorkerShared *shared) {
     pthread_mutex_unlock(&shared->mu);
     for (HttpConn *c = w->conns; c != NULL; c = c->next) {
         if (c->async_job != NULL && c->async_job->pid > 0) {
-            tash_process_kill_pid(c->async_job->pid);
+            stone_process_kill_pid(c->async_job->pid);
         }
         if (c->h2 != NULL) {
             H2Conn *h2 = (H2Conn *)c->h2;
             HttpH2Pending *p = h2->pending;
             while (p != NULL) {
-                if (p->job != NULL && p->job->pid > 0) tash_process_kill_pid(p->job->pid);
+                if (p->job != NULL && p->job->pid > 0) stone_process_kill_pid(p->job->pid);
                 p = p->next;
             }
         }
@@ -7287,12 +7287,12 @@ static void *http_worker_thread(void *arg) {
     return NULL;
 }
 
-void tash_http_run(int64_t server, int64_t max_requests) {
+void stone_http_run(int64_t server, int64_t max_requests) {
     HttpServer *s = http_server(server);
     long nworkers = sysconf(_SC_NPROCESSORS_ONLN);
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 8) nworkers = 8;
-    const char *env = getenv("TASH_HTTP_WORKERS");
+    const char *env = getenv("STONE_HTTP_WORKERS");
     if (env != NULL && atoi(env) > 0) nworkers = atoi(env);
     if (nworkers > 64) nworkers = 64;
     HttpRunShared shared;
@@ -7332,7 +7332,7 @@ void tash_http_run(int64_t server, int64_t max_requests) {
     free(threads);
 }
 
-void tash_http_close(int64_t server) {
+void stone_http_close(int64_t server) {
     HttpServer *s = (HttpServer *)(intptr_t)server;
     if (s == NULL || s->magic != HTTP_MAGIC) return;
     if (s->listen_fd >= 0) close(s->listen_fd);
@@ -7443,7 +7443,7 @@ static void img_error_json(char *out, size_t cap, const char *msg) {
     snprintf(out, cap, "{\"ok\":false,\"error\":\"%s\"}", esc);
 }
 
-void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void *ext_v,
+void *stone_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void *ext_v,
                           void *desktop_json_v, void *mobile_json_v) {
     static const int widths_all[] = {80, 160, 260, 320, 640, 960, 1280, 1600, 1920, 2560, 3840};
     const char *src = str_data(src_path_v);
@@ -7459,15 +7459,15 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
     int mc_rc = img_parse_crop(mj, &mc);
     if (dc_rc == 0 || mc_rc == 0) {
         img_error_json(result, sizeof(result), "Некорректные параметры кадрирования");
-        return tash_str_new(result, (int64_t)strlen(result));
+        return stone_str_new(result, (int64_t)strlen(result));
     }
     if (dc_rc == 2 || mc_rc == 2) {
         img_error_json(result, sizeof(result), "Область кадрирования слишком мала");
-        return tash_str_new(result, (int64_t)strlen(result));
+        return stone_str_new(result, (int64_t)strlen(result));
     }
-    if (!tash_fs_exists((void *)tash_str_new(src, (int64_t)strlen(src)))) {
+    if (!stone_fs_exists((void *)stone_str_new(src, (int64_t)strlen(src)))) {
         img_error_json(result, sizeof(result), "Оригинал изображения не найден");
-        return tash_str_new(result, (int64_t)strlen(result));
+        return stone_str_new(result, (int64_t)strlen(result));
     }
     char qsrc[4096], qout[4096];
     img_shell_quote(src, qsrc, sizeof(qsrc));
@@ -7477,16 +7477,16 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
              "MAGICK_WIDTH_LIMIT=30000 MAGICK_HEIGHT_LIMIT=30000 MAGICK_MEMORY_LIMIT=1GiB "
              "MAGICK_MAP_LIMIT=2GiB MAGICK_DISK_LIMIT=4GiB MAGICK_TIME_LIMIT=60 "
              "magick %s -auto-orient -format '%%w %%h' info:", qsrc);
-    void *capv = tash_fs_capture((void *)tash_str_new(cmd, (int64_t)strlen(cmd)));
+    void *capv = stone_fs_capture((void *)stone_str_new(cmd, (int64_t)strlen(cmd)));
     const char *captured = str_data(capv);
     int iw = 0, ih = 0;
     if (sscanf(captured, "%d %d", &iw, &ih) != 2 || iw <= 0 || ih <= 0) {
         img_error_json(result, sizeof(result), "Unable to read image dimensions");
-        return tash_str_new(result, (int64_t)strlen(result));
+        return stone_str_new(result, (int64_t)strlen(result));
     }
     if ((int64_t)iw * (int64_t)ih > 100000000LL) {
         img_error_json(result, sizeof(result), "Слишком большое разрешение изображения");
-        return tash_str_new(result, (int64_t)strlen(result));
+        return stone_str_new(result, (int64_t)strlen(result));
     }
     ImgCrop crops[2] = { dc, mc };
     const char *devices[2] = { "desktop", "mobile" };
@@ -7539,9 +7539,9 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
             img_append(cmd, &cl, sizeof(cmd), " +delete ')'");
         }
         img_append(cmd, &cl, sizeof(cmd), " null:");
-        if (!tash_fs_run((void *)tash_str_new(cmd, (int64_t)strlen(cmd)))) {
+        if (!stone_fs_run((void *)stone_str_new(cmd, (int64_t)strlen(cmd)))) {
             img_error_json(result, sizeof(result), "Не удалось обработать изображение");
-            return tash_str_new(result, (int64_t)strlen(result));
+            return stone_str_new(result, (int64_t)strlen(result));
         }
     }
     char vjson[16384];
@@ -7599,15 +7599,272 @@ void *tash_image_generate(void *src_path_v, void *out_dir_v, void *stem_v, void 
     img_append(cjson, &cl2, sizeof(cjson), tmp);
     snprintf(result, sizeof(result), "{\"ok\":true,\"variants\":%s,\"crops\":%s}", vjson, cjson);
     (void)qout;
-    return tash_str_new(result, (int64_t)strlen(result));
+    return stone_str_new(result, (int64_t)strlen(result));
+}
+
+
+/* Generic image processing for Mountain::Uploader (crop/resize/quality). */
+static int img_range(const char *json, const char *key, const char **os, const char **oe) {
+    if (json == NULL) return 0;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (p == NULL) return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') return 0;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '{') return 0;
+    const char *start = p;
+    int depth = 0, in_str = 0, esc = 0;
+    for (; *p; p++) {
+        char c = *p;
+        if (in_str) {
+            if (esc) esc = 0;
+            else if (c == '\\') esc = 1;
+            else if (c == '"') in_str = 0;
+        } else if (c == '"') in_str = 1;
+        else if (c == '{') depth++;
+        else if (c == '}') {
+            depth--;
+            if (depth == 0) {
+                *os = start;
+                *oe = p + 1;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int img_range_num(const char *s, const char *e, const char *key, double *out) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(s, pat);
+    if (p == NULL || p >= e) return 0;
+    p += strlen(pat);
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (p >= e || *p != ':') return 0;
+    p++;
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    char *end = NULL;
+    double v = strtod(p, &end);
+    if (end == p || end > e) return 0;
+    *out = v;
+    return 1;
+}
+
+static int img_range_str(const char *s, const char *e, const char *key, char *out, size_t cap) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(s, pat);
+    if (p == NULL || p >= e) return 0;
+    p += strlen(pat);
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (p >= e || *p != ':') return 0;
+    p++;
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (p >= e || *p != '"') return 0;
+    p++;
+    size_t o = 0;
+    while (p < e && *p != '"') {
+        if (*p == '\\' && p + 1 < e) p++;
+        if (o + 1 < cap) out[o++] = *p;
+        p++;
+    }
+    out[o] = '\0';
+    return o > 0;
+}
+
+static int img_range_bool(const char *s, const char *e, const char *key, int fallback) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(s, pat);
+    if (p == NULL || p >= e) return fallback;
+    p += strlen(pat);
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (p >= e || *p != ':') return fallback;
+    p++;
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (p + 4 <= e && strncmp(p, "true", 4) == 0) return 1;
+    if (p + 5 <= e && strncmp(p, "false", 5) == 0) return 0;
+    return (*p == '1') ? 1 : 0;
+}
+
+void *stone_image_process(void *src_path_v, void *dst_path_v, void *options_v) {
+    const char *src = str_data(src_path_v);
+    const char *dst = str_data(dst_path_v);
+    const char *opts = options_v ? str_data(options_v) : "";
+    char result[8192];
+    result[0] = '\0';
+    if (src == NULL || src[0] == '\0' || dst == NULL || dst[0] == '\0') {
+        img_error_json(result, sizeof(result), "Пути исходного и целевого файла обязательны");
+        return stone_str_new(result, (int64_t)strlen(result));
+    }
+    void *src_handle = stone_str_new(src, (int64_t)strlen(src));
+    if (!stone_fs_exists(src_handle)) {
+        img_error_json(result, sizeof(result), "Исходный файл не найден");
+        return stone_str_new(result, (int64_t)strlen(result));
+    }
+    char qsrc[4096], qdst[4096];
+    img_shell_quote(src, qsrc, sizeof(qsrc));
+    img_shell_quote(dst, qdst, sizeof(qdst));
+    int auto_orient = img_range_bool(opts, opts + strlen(opts), "auto_orient", 1);
+    int strip = img_range_bool(opts, opts + strlen(opts), "strip", 1);
+    double qv = 85.0;
+    if (img_json_number(opts, "quality", &qv)) {
+        if (qv < 1) qv = 1;
+        if (qv > 100) qv = 100;
+    }
+    char format[32];
+    format[0] = '\0';
+    img_range_str(opts, opts + strlen(opts), "format", format, sizeof(format));
+    size_t fl = strlen(format);
+    for (size_t k = 0; k < fl; k++) {
+        if (format[k] >= 'A' && format[k] <= 'Z') format[k] = (char)(format[k] + 32);
+    }
+    if (strcmp(format, "jpeg") == 0) strcpy(format, "jpg");
+
+    int has_crop = 0;
+    int crop_x = 0, crop_y = 0, crop_w = 0, crop_h = 0;
+    const char *cs = NULL, *ce = NULL;
+    if (img_range(opts, "crop", &cs, &ce)) {
+        double x = 0, y = 0, w = 0, h = 0;
+        if (!img_range_num(cs, ce, "x", &x) || !img_range_num(cs, ce, "y", &y) ||
+            !img_range_num(cs, ce, "width", &w) || !img_range_num(cs, ce, "height", &h)) {
+            img_error_json(result, sizeof(result), "Некорректные параметры кадрирования");
+            return stone_str_new(result, (int64_t)strlen(result));
+        }
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x > 1) x = 1;
+        if (y > 1) y = 1;
+        if (w <= 0 || h <= 0 || x + w > 1.0001 || y + h > 1.0001) {
+            img_error_json(result, sizeof(result), "Область кадрирования выходит за границы изображения");
+            return stone_str_new(result, (int64_t)strlen(result));
+        }
+        has_crop = 1;
+        char cmd[8192];
+        snprintf(cmd, sizeof(cmd),
+                 "MAGICK_WIDTH_LIMIT=30000 MAGICK_HEIGHT_LIMIT=30000 MAGICK_MEMORY_LIMIT=1GiB "
+                 "MAGICK_MAP_LIMIT=2GiB MAGICK_DISK_LIMIT=4GiB MAGICK_TIME_LIMIT=60 magick %s %s -format '%%w %%h' info:",
+                 qsrc, auto_orient ? "-auto-orient" : "");
+        void *capv = stone_fs_capture((void *)stone_str_new(cmd, (int64_t)strlen(cmd)));
+        int iw = 0, ih = 0;
+        if (sscanf(str_data(capv), "%d %d", &iw, &ih) != 2 || iw <= 0 || ih <= 0) {
+            img_error_json(result, sizeof(result), "Unable to read image dimensions");
+            return stone_str_new(result, (int64_t)strlen(result));
+        }
+        crop_w = img_clampi((int)llround(iw * w), 1, iw);
+        crop_h = img_clampi((int)llround(ih * h), 1, ih);
+        crop_x = img_clampi((int)llround(iw * x), 0, iw - crop_w);
+        crop_y = img_clampi((int)llround(ih * y), 0, ih - crop_h);
+    }
+
+    int has_resize = 0;
+    int rw = 0, rh = 0, allow_upscale = 0;
+    char mode[32];
+    strcpy(mode, "inside");
+    const char *rs = NULL, *re = NULL;
+    if (img_range(opts, "resize", &rs, &re)) {
+        double wv = 0, hv = 0;
+        int has_w = img_range_num(rs, re, "width", &wv);
+        int has_h = img_range_num(rs, re, "height", &hv);
+        if (!has_w && !has_h) {
+            img_error_json(result, sizeof(result), "Параметры resize требуют width или height");
+            return stone_str_new(result, (int64_t)strlen(result));
+        }
+        rw = has_w ? (int)llround(wv) : 0;
+        rh = has_h ? (int)llround(hv) : 0;
+        if (rw < 0) rw = 0;
+        if (rh < 0) rh = 0;
+        if (rw == 0 && rh == 0) {
+            img_error_json(result, sizeof(result), "Параметры resize должны быть больше нуля");
+            return stone_str_new(result, (int64_t)strlen(result));
+        }
+        img_range_str(rs, re, "mode", mode, sizeof(mode));
+        allow_upscale = img_range_bool(rs, re, "allow_upscale", 0);
+        has_resize = 1;
+    }
+
+    char cmd[16384];
+    size_t cl = 0;
+    cmd[0] = '\0';
+    img_append(cmd, &cl, sizeof(cmd),
+               "MAGICK_WIDTH_LIMIT=30000 MAGICK_HEIGHT_LIMIT=30000 MAGICK_MEMORY_LIMIT=1GiB "
+               "MAGICK_MAP_LIMIT=2GiB MAGICK_DISK_LIMIT=4GiB MAGICK_TIME_LIMIT=60 magick ");
+    img_append(cmd, &cl, sizeof(cmd), qsrc);
+    img_append(cmd, &cl, sizeof(cmd), " ");
+    if (auto_orient) img_append(cmd, &cl, sizeof(cmd), "-auto-orient ");
+    if (has_crop) {
+        char part[256];
+        snprintf(part, sizeof(part), "-crop %dx%d+%d+%d +repage ", crop_w, crop_h, crop_x, crop_y);
+        img_append(cmd, &cl, sizeof(cmd), part);
+    }
+    if (has_resize) {
+        char geom[128];
+        if (rw > 0 && rh > 0) snprintf(geom, sizeof(geom), "%dx%d", rw, rh);
+        else if (rw > 0) snprintf(geom, sizeof(geom), "%dx", rw);
+        else snprintf(geom, sizeof(geom), "x%d", rh);
+        if (strcmp(mode, "fill") == 0) {
+            strncat(geom, "!", sizeof(geom) - strlen(geom) - 1);
+        } else if (strcmp(mode, "cover") == 0) {
+            strncat(geom, "^", sizeof(geom) - strlen(geom) - 1);
+        } else if (strcmp(mode, "inside") == 0 && !allow_upscale) {
+            strncat(geom, ">", sizeof(geom) - strlen(geom) - 1);
+        }
+        char qgeom[256];
+        img_shell_quote(geom, qgeom, sizeof(qgeom));
+        img_append(cmd, &cl, sizeof(cmd), "-resize ");
+        img_append(cmd, &cl, sizeof(cmd), qgeom);
+        img_append(cmd, &cl, sizeof(cmd), " ");
+        if (strcmp(mode, "cover") == 0 && rw > 0 && rh > 0) {
+            char part[256];
+            snprintf(part, sizeof(part), "-gravity center -extent %dx%d ", rw, rh);
+            img_append(cmd, &cl, sizeof(cmd), part);
+        }
+    }
+    if (strip) img_append(cmd, &cl, sizeof(cmd), "-strip ");
+    {
+        char part[128];
+        snprintf(part, sizeof(part), "-quality %d ", (int)llround(qv));
+        img_append(cmd, &cl, sizeof(cmd), part);
+    }
+    if (strcmp(format, "webp") == 0) img_append(cmd, &cl, sizeof(cmd), "-define webp:method=6 ");
+    img_append(cmd, &cl, sizeof(cmd), qdst);
+    if (!stone_fs_run((void *)stone_str_new(cmd, (int64_t)strlen(cmd)))) {
+        img_error_json(result, sizeof(result), "Не удалось обработать изображение");
+        return stone_str_new(result, (int64_t)strlen(result));
+    }
+    int ow = 0, oh = 0;
+    {
+        char qcmd[8192];
+        snprintf(qcmd, sizeof(qcmd),
+                 "magick %s -format '%%w %%h' info:",
+                 qdst);
+        void *ocap = stone_fs_capture((void *)stone_str_new(qcmd, (int64_t)strlen(qcmd)));
+        sscanf(str_data(ocap), "%d %d", &ow, &oh);
+    }
+    char esc_dst[4096];
+    size_t eo = 0;
+    for (const char *p = dst; *p && eo + 2 < sizeof(esc_dst); p++) {
+        if (*p == '"' || *p == '\\') esc_dst[eo++] = '\\';
+        esc_dst[eo++] = *p;
+    }
+    esc_dst[eo] = '\0';
+    snprintf(result, sizeof(result),
+             "{\"ok\":true,\"path\":\"%s\",\"width\":%d,\"height\":%d,\"quality\":%d,\"format\":\"%s\"}",
+             esc_dst, ow, oh, (int)llround(qv), format);
+    return stone_str_new(result, (int64_t)strlen(result));
 }
 
 /* ================================================================== */
 /* Spec test framework runtime                                         */
 /* ================================================================== */
 
-#define SPEC_FAIL_PREFIX "__TASH_SPEC_FAILURE__:"
-#define SPEC_PENDING_PREFIX "__TASH_SPEC_PENDING__:"
+#define SPEC_FAIL_PREFIX "__STONE_SPEC_FAILURE__:"
+#define SPEC_PENDING_PREFIX "__STONE_SPEC_PENDING__:"
 
 typedef struct SpecGroup {
     char *name;
@@ -7666,7 +7923,7 @@ static char *spec_dup_bytes(const char *s, size_t len) {
     return out;
 }
 
-static char *spec_dup_tash(void *s) {
+static char *spec_dup_stone(void *s) {
     const char *d = str_data(s);
     int64_t n = str_len(s);
     return spec_dup_bytes(d, n > 0 ? (size_t)n : 0);
@@ -7705,24 +7962,24 @@ static void spec_push_hook(void ***arr, int *count, int *cap, void *proc) {
     (*arr)[(*count)++] = proc;
 }
 
-void tash_spec_begin_group(void *name) {
+void stone_spec_begin_group(void *name) {
     g_spec_had_activity = 1;
     spec_ensure_root();
-    char *n = spec_dup_tash(name);
+    char *n = spec_dup_stone(name);
     int parent = g_spec_current_group;
     int id = spec_add_group(n, parent);
     free(n);
     g_spec_current_group = id;
 }
 
-void tash_spec_end_group(void) {
+void stone_spec_end_group(void) {
     spec_ensure_root();
     if (g_spec_current_group > 0) {
         g_spec_current_group = g_spec_groups[g_spec_current_group].parent;
     }
 }
 
-void tash_spec_add_example(void *name, void *proc) {
+void stone_spec_add_example(void *name, void *proc) {
     g_spec_had_activity = 1;
     spec_ensure_root();
     if (g_spec_example_count == g_spec_example_cap) {
@@ -7731,7 +7988,7 @@ void tash_spec_add_example(void *name, void *proc) {
             sizeof(SpecExample) * (size_t)g_spec_example_cap);
     }
     SpecExample *ex = &g_spec_examples[g_spec_example_count++];
-    ex->name = spec_dup_tash(name);
+    ex->name = spec_dup_stone(name);
     ex->group = g_spec_current_group;
     ex->proc = proc;
 }
@@ -7746,30 +8003,30 @@ static void spec_add_hook_for_current(int which, void *proc) {
     else spec_push_hook(&g->after_each, &g->after_each_count, &g->after_each_cap, proc);
 }
 
-void tash_spec_before_each(void *proc) { spec_add_hook_for_current(2, proc); }
-void tash_spec_after_each(void *proc) { spec_add_hook_for_current(3, proc); }
-void tash_spec_before_all(void *proc) { spec_add_hook_for_current(0, proc); }
-void tash_spec_after_all(void *proc) { spec_add_hook_for_current(1, proc); }
+void stone_spec_before_each(void *proc) { spec_add_hook_for_current(2, proc); }
+void stone_spec_after_each(void *proc) { spec_add_hook_for_current(3, proc); }
+void stone_spec_before_all(void *proc) { spec_add_hook_for_current(0, proc); }
+void stone_spec_after_all(void *proc) { spec_add_hook_for_current(1, proc); }
 
-static void tash_spec_raise_marked(const char *prefix, const char *msg, int64_t msg_len) {
+static void stone_spec_raise_marked(const char *prefix, const char *msg, int64_t msg_len) {
     size_t plen = strlen(prefix);
     char *buf = (char *)malloc(plen + (size_t)msg_len + 1);
     if (buf == NULL) abort();
     memcpy(buf, prefix, plen);
     if (msg_len > 0) memcpy(buf + plen, msg, (size_t)msg_len);
     buf[plen + (size_t)msg_len] = '\0';
-    tash_exc_raise(tash_str_new(buf, (int64_t)(plen + (size_t)msg_len)));
+    stone_exc_raise(stone_str_new(buf, (int64_t)(plen + (size_t)msg_len)));
     free(buf);
 }
 
-void tash_spec_fail(void *message) {
+void stone_spec_fail(void *message) {
     g_spec_had_activity = 1;
-    tash_spec_raise_marked(SPEC_FAIL_PREFIX, str_data(message), str_len(message));
+    stone_spec_raise_marked(SPEC_FAIL_PREFIX, str_data(message), str_len(message));
 }
 
-void tash_spec_pending(void *message) {
+void stone_spec_pending(void *message) {
     g_spec_had_activity = 1;
-    tash_spec_raise_marked(SPEC_PENDING_PREFIX, str_data(message), str_len(message));
+    stone_spec_raise_marked(SPEC_PENDING_PREFIX, str_data(message), str_len(message));
 }
 
 static void spec_record_issue(SpecIssue **arr, int *count, int *cap, const char *name, const char *message) {
@@ -7823,14 +8080,14 @@ static int spec_invoke_guarded(void *proc, int *kind, char **message) {
     *kind = 0;
     *message = NULL;
     if (proc == NULL) return 0;
-    void *env = tash_try_begin();
+    void *env = stone_try_begin();
     if (setjmp(*(jmp_buf *)env) == 0) {
-        tash_proc_call_void(proc);
-        tash_try_end(env);
+        stone_proc_call_void(proc);
+        stone_try_end(env);
         return 0;
     }
-    void *exc = tash_exc_take();
-    tash_exc_pop();
+    void *exc = stone_exc_take();
+    stone_exc_pop();
     const char *d = str_data(exc);
     int64_t n = str_len(exc);
     size_t plen = strlen(SPEC_FAIL_PREFIX);
@@ -7875,15 +8132,15 @@ static void spec_print_char(char ch, int verbose, const char *name) {
     if (verbose) printf(" %s\n", name);
 }
 
-int tash_spec_finish(void) {
+int stone_spec_finish(void) {
     if (g_spec_finished) return 0;
     g_spec_finished = 1;
     if (!g_spec_had_activity) return 0;
     spec_ensure_root();
-    const char *filter_env = getenv("TASH_SPEC_FILTER");
+    const char *filter_env = getenv("STONE_SPEC_FILTER");
     const char *filter = (filter_env != NULL && filter_env[0] != '\0') ? filter_env : NULL;
-    int verbose = spec_env_enabled("TASH_SPEC_VERBOSE");
-    int fail_fast = spec_env_enabled("TASH_SPEC_FAIL_FAST");
+    int verbose = spec_env_enabled("STONE_SPEC_VERBOSE");
+    int fail_fast = spec_env_enabled("STONE_SPEC_FAIL_FAST");
 
     struct timespec start_ts, end_ts;
     clock_gettime(CLOCK_MONOTONIC, &start_ts);
@@ -8044,18 +8301,18 @@ int tash_spec_finish(void) {
 
 #define NODE_MAX_FRAME (64 * 1024 * 1024)
 
-typedef struct TashNodeLink {
+typedef struct StoneNodeLink {
     char *name;
     char *host;
     int64_t port;
     int fd;
-    struct TashNodeLink *next;
-} TashNodeLink;
+    struct StoneNodeLink *next;
+} StoneNodeLink;
 
-static pthread_mutex_t g_tash_node_lock = PTHREAD_MUTEX_INITIALIZER;
-static TashNodeLink *g_tash_node_links = NULL;
-static char *g_tash_node_local_name = NULL;
-static int g_tash_node_listen_fd = -1;
+static pthread_mutex_t g_stone_node_lock = PTHREAD_MUTEX_INITIALIZER;
+static StoneNodeLink *g_stone_node_links = NULL;
+static char *g_stone_node_local_name = NULL;
+static int g_stone_node_listen_fd = -1;
 
 static int node_read_exact(int fd, void *buf, size_t len) {
     unsigned char *p = (unsigned char *)buf;
@@ -8135,14 +8392,14 @@ static void *node_conn_thread(void *arg) {
         const char *target = (const char *)(body + 3);
         const char *payload = (const char *)(body + 3 + tlen);
         size_t plen = (size_t)body_len - 3 - tlen;
-        void *target_str = tash_str_new(target, (int64_t)tlen);
+        void *target_str = stone_str_new(target, (int64_t)tlen);
         if (kind == 1) {
-            void *msg = tash_str_new(payload, (int64_t)plen);
-            (void)tash_process_send_named_raw(target_str, msg);
+            void *msg = stone_str_new(payload, (int64_t)plen);
+            (void)stone_process_send_named_raw(target_str, msg);
         } else if (kind == 2) {
-            void *bytes = tash_str_new(payload, (int64_t)plen);
-            int64_t term = tash_term_deserialize(bytes);
-            if (term != 0) (void)tash_process_send_named_term_raw(target_str, term);
+            void *bytes = stone_str_new(payload, (int64_t)plen);
+            int64_t term = stone_term_deserialize(bytes);
+            if (term != 0) (void)stone_process_send_named_term_raw(target_str, term);
         }
         free(body);
     }
@@ -8241,8 +8498,8 @@ static int64_t node_connect_block(void *arg) {
         const char *err = "Std::Node.connect: connection failed";
         return (int64_t)(intptr_t)res_err_c(err);
     }
-    pthread_mutex_lock(&g_tash_node_lock);
-    TashNodeLink *link = g_tash_node_links;
+    pthread_mutex_lock(&g_stone_node_lock);
+    StoneNodeLink *link = g_stone_node_links;
     while (link != NULL) {
         if (strcmp(link->name, name) == 0) {
             if (link->fd >= 0) close(link->fd);
@@ -8250,96 +8507,96 @@ static int64_t node_connect_block(void *arg) {
             free(link->host);
             link->host = strdup(host);
             link->port = job->port;
-            pthread_mutex_unlock(&g_tash_node_lock);
+            pthread_mutex_unlock(&g_stone_node_lock);
             return (int64_t)(intptr_t)res_ok_int(fd);
         }
         link = link->next;
     }
-    link = (TashNodeLink *)calloc(1, sizeof(TashNodeLink));
+    link = (StoneNodeLink *)calloc(1, sizeof(StoneNodeLink));
     if (link == NULL) {
         close(fd);
-        pthread_mutex_unlock(&g_tash_node_lock);
+        pthread_mutex_unlock(&g_stone_node_lock);
         return (int64_t)(intptr_t)res_err_c("Std::Node.connect: out of memory");
     }
     link->name = strdup(name);
     link->host = strdup(host);
     link->port = job->port;
     link->fd = fd;
-    link->next = g_tash_node_links;
-    g_tash_node_links = link;
-    pthread_mutex_unlock(&g_tash_node_lock);
+    link->next = g_stone_node_links;
+    g_stone_node_links = link;
+    pthread_mutex_unlock(&g_stone_node_lock);
     return (int64_t)(intptr_t)res_ok_int(fd);
 }
 
-void *tash_node_connect(void *name, void *host, int64_t port) {
+void *stone_node_connect(void *name, void *host, int64_t port) {
     NodeConnectJob job;
     job.name = name;
     job.host = host;
     job.port = port;
-    return (void *)(intptr_t)tash_process_blocking_call(node_connect_block, &job);
+    return (void *)(intptr_t)stone_process_blocking_call(node_connect_block, &job);
 }
 
-void *tash_node_start(void *name, void *host, int64_t port) {
+void *stone_node_start(void *name, void *host, int64_t port) {
     const char *n = str_data(name);
     if (n[0] == '\0') return res_err_c("Std::Node.start: node name is required");
-    pthread_mutex_lock(&g_tash_node_lock);
-    if (g_tash_node_listen_fd >= 0) {
-        pthread_mutex_unlock(&g_tash_node_lock);
+    pthread_mutex_lock(&g_stone_node_lock);
+    if (g_stone_node_listen_fd >= 0) {
+        pthread_mutex_unlock(&g_stone_node_lock);
         return res_err_c("Std::Node.start: node already running");
     }
     int64_t bound_port = port;
     int fd = node_listen_socket(str_data(host), port, &bound_port);
     if (fd < 0) {
-        pthread_mutex_unlock(&g_tash_node_lock);
+        pthread_mutex_unlock(&g_stone_node_lock);
         return res_err_c(strerror(errno));
     }
     pthread_t th;
     if (GC_pthread_create(&th, NULL, node_accept_thread, (void *)(intptr_t)fd) != 0) {
         close(fd);
-        pthread_mutex_unlock(&g_tash_node_lock);
+        pthread_mutex_unlock(&g_stone_node_lock);
         return res_err_c("Std::Node.start: cannot start thread");
     }
     GC_pthread_detach(th);
-    free(g_tash_node_local_name);
-    g_tash_node_local_name = strdup(n);
-    g_tash_node_listen_fd = fd;
-    pthread_mutex_unlock(&g_tash_node_lock);
+    free(g_stone_node_local_name);
+    g_stone_node_local_name = strdup(n);
+    g_stone_node_listen_fd = fd;
+    pthread_mutex_unlock(&g_stone_node_lock);
     return res_ok_int(bound_port);
 }
 
-void *tash_node_local_name(void) {
-    pthread_mutex_lock(&g_tash_node_lock);
-    const char *name = g_tash_node_local_name != NULL ? g_tash_node_local_name : "";
-    void *out = tash_str_new(name, (int64_t)strlen(name));
-    pthread_mutex_unlock(&g_tash_node_lock);
+void *stone_node_local_name(void) {
+    pthread_mutex_lock(&g_stone_node_lock);
+    const char *name = g_stone_node_local_name != NULL ? g_stone_node_local_name : "";
+    void *out = stone_str_new(name, (int64_t)strlen(name));
+    pthread_mutex_unlock(&g_stone_node_lock);
     return out;
 }
 
-int8_t tash_node_stop(void) {
-    pthread_mutex_lock(&g_tash_node_lock);
+int8_t stone_node_stop(void) {
+    pthread_mutex_lock(&g_stone_node_lock);
     int ok = 0;
-    if (g_tash_node_listen_fd >= 0) {
-        shutdown(g_tash_node_listen_fd, SHUT_RDWR);
-        close(g_tash_node_listen_fd);
-        g_tash_node_listen_fd = -1;
+    if (g_stone_node_listen_fd >= 0) {
+        shutdown(g_stone_node_listen_fd, SHUT_RDWR);
+        close(g_stone_node_listen_fd);
+        g_stone_node_listen_fd = -1;
         ok = 1;
     }
-    free(g_tash_node_local_name);
-    g_tash_node_local_name = NULL;
-    TashNodeLink *link = g_tash_node_links;
+    free(g_stone_node_local_name);
+    g_stone_node_local_name = NULL;
+    StoneNodeLink *link = g_stone_node_links;
     while (link != NULL) {
         if (link->fd >= 0) close(link->fd);
         link->fd = -1;
         link = link->next;
     }
-    pthread_mutex_unlock(&g_tash_node_lock);
+    pthread_mutex_unlock(&g_stone_node_lock);
     return ok ? 1 : 0;
 }
 
-int8_t tash_node_disconnect(void *name) {
+int8_t stone_node_disconnect(void *name) {
     const char *n = str_data(name);
-    pthread_mutex_lock(&g_tash_node_lock);
-    TashNodeLink *link = g_tash_node_links;
+    pthread_mutex_lock(&g_stone_node_lock);
+    StoneNodeLink *link = g_stone_node_links;
     int ok = 0;
     while (link != NULL) {
         if (strcmp(link->name, n) == 0) {
@@ -8352,7 +8609,7 @@ int8_t tash_node_disconnect(void *name) {
         }
         link = link->next;
     }
-    pthread_mutex_unlock(&g_tash_node_lock);
+    pthread_mutex_unlock(&g_stone_node_lock);
     return ok ? 1 : 0;
 }
 
@@ -8370,14 +8627,14 @@ static int8_t node_send_impl(NodeSendJob *job) {
     const char *name = str_data(job->name);
     const char *proc = str_data(job->process);
     size_t plen = (size_t)str_len(job->process);
-    pthread_mutex_lock(&g_tash_node_lock);
-    TashNodeLink *link = g_tash_node_links;
+    pthread_mutex_lock(&g_stone_node_lock);
+    StoneNodeLink *link = g_stone_node_links;
     while (link != NULL) {
         if (strcmp(link->name, name) == 0) break;
         link = link->next;
     }
     if (link == NULL || link->fd < 0) {
-        pthread_mutex_unlock(&g_tash_node_lock);
+        pthread_mutex_unlock(&g_stone_node_lock);
         return 0;
     }
     int ok = node_write_frame(link->fd, job->kind, proc, plen, job->payload, job->plen);
@@ -8385,7 +8642,7 @@ static int8_t node_send_impl(NodeSendJob *job) {
         close(link->fd);
         link->fd = -1;
     }
-    pthread_mutex_unlock(&g_tash_node_lock);
+    pthread_mutex_unlock(&g_stone_node_lock);
     return ok ? 1 : 0;
 }
 
@@ -8394,7 +8651,7 @@ static int64_t node_send_block(void *arg) {
     return node_send_impl(job) ? 1 : 0;
 }
 
-int8_t tash_node_send(void *name, void *process, void *message) {
+int8_t stone_node_send(void *name, void *process, void *message) {
     NodeSendJob job;
     job.name = name;
     job.process = process;
@@ -8403,12 +8660,12 @@ int8_t tash_node_send(void *name, void *process, void *message) {
     job.payload = str_data(message);
     job.plen = (size_t)str_len(message);
     job.ok = 0;
-    return (int8_t)tash_process_blocking_call(node_send_block, &job);
+    return (int8_t)stone_process_blocking_call(node_send_block, &job);
 }
 
-int8_t tash_node_send_term(void *name, void *process, int64_t term) {
+int8_t stone_node_send_term(void *name, void *process, int64_t term) {
     if (term == 0) return 0;
-    void *payload = tash_term_serialize(term);
+    void *payload = stone_term_serialize(term);
     int64_t plen = str_len(payload);
     if (plen <= 0) return 0;
     NodeSendJob job;
@@ -8419,5 +8676,5 @@ int8_t tash_node_send_term(void *name, void *process, int64_t term) {
     job.payload = str_data(payload);
     job.plen = (size_t)plen;
     job.ok = 0;
-    return (int8_t)tash_process_blocking_call(node_send_block, &job);
+    return (int8_t)stone_process_blocking_call(node_send_block, &job);
 }

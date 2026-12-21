@@ -1,0 +1,2 @@
+# Public entry point for `Std::Session` (defined in ./system/session.stone).
+require "./system/session.stone"

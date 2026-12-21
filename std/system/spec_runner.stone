@@ -1,0 +1,4 @@
+# Runtime bridge for the stone spec framework.
+# API: group/example registration, hooks, failure/pending reporting.
+module Std::SpecRunner
+end

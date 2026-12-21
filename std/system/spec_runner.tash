@@ -1,4 +1,0 @@
-# Runtime bridge for the Tash spec framework.
-# API: group/example registration, hooks, failure/pending reporting.
-module Std::SpecRunner
-end

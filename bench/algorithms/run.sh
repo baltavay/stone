@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build and benchmark Tash against C, C++, Rust, Crystal, and Zig.
+# Build and benchmark stone against C, C++, Rust, Crystal, and Zig.
 # Usage:
 #   bash bench/algorithms/run.sh
 #   RUNS=5 PIN_CPU=2 ZIG=/path/to/zig bash bench/algorithms/run.sh
@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build/algorithms}"
 RUNS="${RUNS:-5}"
-TASHC="${TASHC:-$ROOT/build/tashc}"
+STONEC="${STONEC:-$ROOT/build/stonec}"
 ZIG="${ZIG:-zig}"
 PIN_CPU="${PIN_CPU:-}"
 
@@ -21,11 +21,11 @@ mkdir -p "$BUILD_DIR/bin"
 mkdir -p "$BUILD_DIR/timings"
 rm -f "$BUILD_DIR/timings"/*.txt
 
-languages=(tash c cpp rust crystal zig)
+languages=(stone c cpp rust crystal zig)
 declare -A available=()
 declare -A binary=()
 declare -A label=(
-  [tash]="Tash"
+  [stone]="stone"
   [c]="C"
   [cpp]="C++"
   [rust]="Rust"
@@ -39,12 +39,12 @@ build_one() {
   mkdir -p "$out"
   binary[$lang]="$out/bench"
   case "$lang" in
-    tash)
-      if [[ -x "$TASHC" ]]; then
-        "$TASHC" --release "$SCRIPT_DIR/tash/bench.tash" -o "$out/bench"
+    stone)
+      if [[ -x "$STONEC" ]]; then
+        "$STONEC" --release "$SCRIPT_DIR/stone/bench.stone" -o "$out/bench"
         available[$lang]=1
       else
-        echo "warning: skipping Tash: missing $TASHC" >&2
+        echo "warning: skipping stone: missing $STONEC" >&2
       fi
       ;;
     c)
@@ -179,7 +179,7 @@ for workload in "${workloads[@]}"; do
 done
 
 echo
-echo "| Workload | Tash | C | C++ | Rust | Crystal | Zig | Fastest |"
+echo "| Workload | stone | C | C++ | Rust | Crystal | Zig | Fastest |"
 echo "|---|---:|---:|---:|---:|---:|---:|---|"
 for workload in "${workloads[@]}"; do
   printf "| %s |" "$workload"
@@ -201,4 +201,4 @@ for workload in "${workloads[@]}"; do
 done
 echo
 echo "Times are median wall-clock milliseconds including process startup (RUNS=$RUNS)."
-echo "Toolchain modes: Tash --release (-O2), C/C++ -O2, Rust -C opt-level=2, Crystal --release, Zig -O ReleaseSafe."
+echo "Toolchain modes: stone --release (-O2), C/C++ -O2, Rust -C opt-level=2, Crystal --release, Zig -O ReleaseSafe."

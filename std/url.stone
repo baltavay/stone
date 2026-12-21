@@ -1,0 +1,2 @@
+# Public entry point for `Std::Url` (defined in ./system/url.stone).
+require "./system/url.stone"

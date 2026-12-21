@@ -1,0 +1,2 @@
+# Public entry point for `Std::Buf` (defined in ./system/buf.stone).
+require "./system/buf.stone"

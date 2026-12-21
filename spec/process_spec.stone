@@ -1,0 +1,1029 @@
+require "std/process"
+require "std/supervisor"
+require "std/term"
+require "std/fs"
+require "std/auth"
+require "./support/spec_helper"
+
+module ProcessSpecSupport
+
+  def self.drain_mailbox : Void
+    i = 0
+    while i < 100
+      m = Std::Process.try_receive
+      return if m.none?
+
+      i = i + 1
+    end
+  end
+
+  def self.stop_and_wait(sup : Int) : Bool
+    Std::Process.monitor(sup)
+    ok = Std::Supervisor.stop(sup)
+    got = Std::Process.receive_if_timeout(proc do |m| m.starts_with("DOWN:#{sup}:") end, 2000)
+    got.some? && ok
+  end
+
+  def self.deep(depth : Int) : Int
+    return 0 if depth <= 0
+
+    ProcessSpecSupport.deep(depth - 1) + 1
+  end
+end
+
+describe "processes" do
+  it "spawns a process and passes copied string messages" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(main).to eq(1)
+    pid = Std::Process.spawn do
+      msg = Std::Process.receive
+      Std::Process.send(main, "pong:" + msg)
+    end
+    expect(pid > 1).to be_true
+    expect(Std::Process.send(pid, "ping")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("pong:ping")
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(pid)).to be_false
+  end
+
+  it "runs dirty-scheduler processes without blocking normal workers" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    dirty = Std::Process.spawn_dirty do
+      Std::Process.send(main, "dirty-ready")
+      Std::Process.receive
+    end
+    expect(dirty > 0).to be_true
+    reply = Std::Process.receive_timeout(1000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("dirty-ready")
+    named = Std::Process.spawn_dirty_named("dirty-spec", proc do
+      Std::Process.send(main, "dirty-named")
+    end)
+    expect(named > 0).to be_true
+    expect(Std::Process.receive_timeout(1000).value).to eq("dirty-named")
+    expect(Std::Process.exit(dirty, "kill")).to be_true
+    Std::Process.sleep(20)
+  end
+
+  it "offloads blocking filesystem operations from scheduler workers" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    Std::Process.spawn do
+      out = Std::Fs.capture("sleep 0.25")
+      Std::Process.send(main, "blocked:" + out)
+    end
+    Std::Process.spawn do
+      Std::Process.sleep(20)
+      Std::Process.send(main, "tick")
+    end
+    first = Std::Process.receive_timeout(2000)
+    expect(first.some?).to be_true
+    expect(first.value).to eq("tick")
+    second = Std::Process.receive_timeout(2000)
+    expect(second.some?).to be_true
+    expect(second.value.starts_with("blocked:")).to be_true
+  end
+
+  it "offloads bcrypt hashing from scheduler workers" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    Std::Process.spawn do
+      hash = Std::Auth.bcrypt_hash("offload-secret")
+      Std::Process.send(main, "hashed:#{hash.length}")
+    end
+    Std::Process.spawn do
+      Std::Process.sleep(10)
+      Std::Process.send(main, "tick")
+    end
+    first = Std::Process.receive_timeout(2000)
+    expect(first.some?).to be_true
+    expect(first.value).to eq("tick")
+    second = Std::Process.receive_timeout(5000)
+    expect(second.some?).to be_true
+    expect(second.value.starts_with("hashed:")).to be_true
+  end
+
+  it "supports named processes and try_receive" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn_named("spec-live", proc do
+      msg = Std::Process.receive
+      Std::Process.send(main, "named:" + msg)
+    end)
+    expect(pid > 1).to be_true
+    expect(Std::Process.spawn_named("spec-live", proc do end)).to eq(0)
+    expect(Std::Process.send_named("spec-live", "hi")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("named:hi")
+    Std::Process.sleep(20)
+    expect(Std::Process.send_named("spec-live", "late")).to be_false
+    expect(Std::Process.try_receive.none?).to be_true
+  end
+
+  it "supports selective receive with receive_if" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      msg = Std::Process.receive_if(proc do |m| m.starts_with("want") end)
+      rest = Std::Process.receive
+      Std::Process.send(main, "selected:" + msg + ":" + rest)
+    end
+    expect(Std::Process.send(pid, "skip")).to be_true
+    expect(Std::Process.send(pid, "want:yes")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("selected:want:yes:skip")
+
+    late = Std::Process.spawn do
+      m = Std::Process.receive_if(proc do |x| x.starts_with("late") end)
+      Std::Process.send(main, "late:" + m)
+    end
+    expect(Std::Process.send(late, "other1")).to be_true
+    expect(Std::Process.send(late, "other2")).to be_true
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(late)).to be_true
+    expect(Std::Process.send(late, "late:ok")).to be_true
+    reply2 = Std::Process.receive_timeout(2000)
+    expect(reply2.some?).to be_true
+    expect(reply2.value).to eq("late:late:ok")
+  end
+
+  it "returns None on receive_timeout and preempts CPU loops" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    empty = Std::Process.receive_timeout(20)
+    expect(empty.none?).to be_true
+
+    Std::Process.spawn do
+      i = 0
+      sum = 0
+      while i < 60_000_000
+        sum = sum + (i % 7)
+        i = i + 1
+      end
+      Std::Process.send(main, "busy_done")
+    end
+    Std::Process.spawn do
+      j = 0
+      while j < 4
+        Std::Process.send(main, "tick")
+        Std::Process.sleep(5)
+        j = j + 1
+      end
+    end
+
+    ticks = 0
+    done = false
+    i = 0
+    while i < 40 && !done
+      r = Std::Process.receive_timeout(1000)
+      if r.some?
+        if r.value == "busy_done"
+          done = true
+        else
+          ticks = ticks + 1
+        end
+      else
+        break
+      end
+      i = i + 1
+    end
+    expect(done).to be_true
+    expect(ticks > 0).to be_true
+  end
+
+  it "keeps suspended process stacks alive across allocations" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      first = "keep-" + "#{123}"
+      second = "value-" + first
+      Std::Process.send(main, "ready")
+      msg = Std::Process.receive
+      Std::Process.send(main, second + ":" + msg)
+    end
+    ready = Std::Process.receive_timeout(2000)
+    expect(ready.some?).to be_true
+    expect(ready.value).to eq("ready")
+    i = 0
+    acc = ""
+    while i < 30_000
+      acc = "x" + "#{i}"
+      i = i + 1
+    end
+    expect(Std::Process.send(pid, "go")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("value-keep-123:go")
+  end
+
+  it "contains process failures and supports monitors" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      Std::Process.send(main, "ready")
+      Std::Process.receive
+      panic("boom")
+    end
+    ready = Std::Process.receive_timeout(2000)
+    expect(ready.some?).to be_true
+    expect(Std::Process.monitor(pid)).to be_true
+    expect(Std::Process.send(pid, "go")).to be_true
+    down = Std::Process.receive_timeout(2000)
+    expect(down.some?).to be_true
+    expect(down.value).to start_with("DOWN:")
+    expect(down.value).to contain("boom")
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(pid)).to be_false
+    expect(Std::Process.failed?(pid)).to be_true
+
+    # The runtime remains healthy after a worker panic.
+    survivor = Std::Process.spawn do
+      m = Std::Process.receive
+      Std::Process.send(main, "alive:" + m)
+    end
+    expect(Std::Process.send(survivor, "yes")).to be_true
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("alive:yes")
+
+    # Exception state follows a process across a scheduler yield.
+    caught = Std::Process.spawn do
+      begin
+        Std::Process.sleep(10)
+        raise "caught"
+      rescue => e
+        Std::Process.send(main, "rescued:" + e)
+      end
+    end
+    rescued = Std::Process.receive_timeout(2000)
+    expect(rescued.some?).to be_true
+    expect(rescued.value).to eq("rescued:caught")
+  end
+
+  it "delivers DOWN on normal exit and supports demonitor" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      Std::Process.send(main, "ready")
+      Std::Process.receive
+      Std::Process.send(main, "bye")
+    end
+    ready = Std::Process.receive_timeout(2000)
+    expect(ready.some?).to be_true
+    expect(Std::Process.monitor(pid)).to be_true
+    expect(Std::Process.send(pid, "go")).to be_true
+    first = Std::Process.receive_timeout(2000)
+    second = Std::Process.receive_timeout(2000)
+    expect(first.some?).to be_true
+    expect(second.some?).to be_true
+    expect(first.value).to eq("bye")
+    expect(second.value).to eq("DOWN:#{pid}:normal")
+
+    pid2 = Std::Process.spawn do
+      Std::Process.receive
+    end
+    expect(Std::Process.monitor(pid2)).to be_true
+    expect(Std::Process.demonitor(pid2)).to be_true
+    expect(Std::Process.send(pid2, "done")).to be_true
+    Std::Process.sleep(20)
+    expect(Std::Process.try_receive.none?).to be_true
+  end
+
+  it "delivers EXIT signals to trapping linked processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.trap_exit(true)).to be_false
+
+    child = Std::Process.spawn_link do
+      Std::Process.send(main, "ready")
+      Std::Process.receive
+      panic("boom")
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("ready")
+    expect(Std::Process.send(child, "go")).to be_true
+    exit_msg = Std::Process.receive_timeout(2000)
+    expect(exit_msg.some?).to be_true
+    expect(exit_msg.value).to eq("EXIT:#{child}:boom")
+    Std::Process.sleep(20)
+    expect(Std::Process.failed?(child)).to be_true
+
+    normal = Std::Process.spawn_link do
+      Std::Process.send(main, "normal_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("normal_ready")
+    expect(Std::Process.send(normal, "go")).to be_true
+    normal_msg = Std::Process.receive_timeout(2000)
+    expect(normal_msg.some?).to be_true
+    expect(normal_msg.value).to eq("EXIT:#{normal}:normal")
+
+    linked = Std::Process.spawn do
+      Std::Process.send(main, "link_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("link_ready")
+    expect(Std::Process.link(linked)).to be_true
+    expect(Std::Process.send(linked, "go")).to be_true
+    linked_msg = Std::Process.receive_timeout(2000)
+    expect(linked_msg.some?).to be_true
+    expect(linked_msg.value).to eq("EXIT:#{linked}:normal")
+
+    unlinked = Std::Process.spawn_link do
+      Std::Process.send(main, "unlinked_ready")
+      Std::Process.receive
+      panic("ignored")
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("unlinked_ready")
+    expect(Std::Process.unlink(unlinked)).to be_true
+    expect(Std::Process.send(unlinked, "go")).to be_true
+    Std::Process.sleep(30)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(Std::Process.trap_exit(false)).to be_true
+  end
+
+  it "propagates linked failures and supports exit, kill and exit_current" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.trap_exit(true)).to be_false
+
+    parent = Std::Process.spawn_link do
+      Std::Process.spawn_link(proc do
+        panic("child_boom")
+      end)
+      Std::Process.sleep(1000)
+    end
+    parent_msg = Std::Process.receive_timeout(2000)
+    expect(parent_msg.some?).to be_true
+    expect(parent_msg.value).to eq("EXIT:#{parent}:child_boom")
+
+    victim = Std::Process.spawn_link do
+      Std::Process.send(main, "victim_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("victim_ready")
+    expect(Std::Process.exit(victim, "shutdown")).to be_true
+    victim_msg = Std::Process.receive_timeout(2000)
+    expect(victim_msg.some?).to be_true
+    expect(victim_msg.value).to eq("EXIT:#{victim}:shutdown")
+
+    trapper = Std::Process.spawn do
+      Std::Process.trap_exit(true)
+      Std::Process.send(main, "trapper_ready")
+      Std::Process.receive
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("trapper_ready")
+    expect(Std::Process.monitor(trapper)).to be_true
+    expect(Std::Process.exit(trapper, "kill")).to be_true
+    down = Std::Process.receive_timeout(2000)
+    expect(down.some?).to be_true
+    expect(down.value).to eq("DOWN:#{trapper}:killed")
+    expect(Std::Process.trap_exit(false)).to be_true
+
+    selfexit = Std::Process.spawn do
+      Std::Process.send(main, "self_ready")
+      Std::Process.receive
+      Std::Process.exit_current("quit")
+    end
+    expect(Std::Process.receive_timeout(2000).value).to eq("self_ready")
+    expect(Std::Process.monitor(selfexit)).to be_true
+    expect(Std::Process.send(selfexit, "go")).to be_true
+    quit = Std::Process.receive_timeout(2000)
+    expect(quit.some?).to be_true
+    expect(quit.value).to eq("DOWN:#{selfexit}:quit")
+  end
+
+  it "supervises children and enforces restart limits" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.trap_exit(true)).to be_false
+    sup = Std::Supervisor.start_link(proc do
+      panic("child_fail")
+    end, 1)
+    msg = Std::Process.receive_timeout(3000)
+    expect(msg.some?).to be_true
+    expect(msg.value).to eq("EXIT:#{sup}:restart_limit")
+    expect(Std::Process.trap_exit(false)).to be_true
+
+    clean = Std::Supervisor.start_link(proc do
+      Std::Process.receive
+    end, 2)
+    expect(ProcessSpecSupport.stop_and_wait(clean)).to be_true
+    expect(Std::Process.alive?(clean)).to be_false
+  end
+
+  it "runs timer sleep and yield without blocking other processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      Std::Process.yield_now
+      Std::Process.sleep(15)
+      Std::Process.send(main, "after_sleep")
+    end
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("after_sleep")
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(pid)).to be_false
+  end
+
+  it "keeps a private process dictionary across yields and isolates processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.erase("spec-dict-key").none?).to be_true
+    expect(Std::Process.get("spec-dict-key").none?).to be_true
+    expect(Std::Process.put("spec-dict-key", "one").none?).to be_true
+    before = Std::Process.put("spec-dict-key", "two")
+    expect(before.some?).to be_true
+    expect(before.value).to eq("one")
+    Std::Process.sleep(5)
+    expect(Std::Process.get("spec-dict-key").value).to eq("two")
+    child = Std::Process.spawn do
+      was_none = Std::Process.get("spec-dict-key").none?
+      Std::Process.put("spec-dict-key", "child")
+      Std::Process.send(main, "isnone=#{was_none}:" + Std::Process.get("spec-dict-key").value)
+    end
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("isnone=true:child")
+    expect(Std::Process.get("spec-dict-key").value).to eq("two")
+    erased = Std::Process.erase("spec-dict-key")
+    expect(erased.some?).to be_true
+    expect(erased.value).to eq("two")
+    expect(Std::Process.get("spec-dict-key").none?).to be_true
+    Std::Process.put("a", "1")
+    Std::Process.erase_all
+    expect(Std::Process.get("a").none?).to be_true
+    Std::Process.sleep(20)
+    expect(Std::Process.alive?(child)).to be_false
+  end
+
+  it "schedules, cancels and delivers send_after timers" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    expect(Std::Process.send_after(20, main, "timer_due") > 0).to be_true
+    due = Std::Process.receive_timeout(2000)
+    expect(due.some?).to be_true
+    expect(due.value).to eq("timer_due")
+
+    timers = Array(Int).new(0, 0)
+    i = 0
+    while i < 20
+      timers.push(Std::Process.send_after(5, main, "cancelled"))
+      i = i + 1
+    end
+    i = 0
+    while i < timers.length
+      expect(Std::Process.cancel_timer(timers[i])).to be_true
+      expect(Std::Process.cancel_timer(timers[i])).to be_false
+      i = i + 1
+    end
+    Std::Process.sleep(30)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(Std::Process.send_after(10, 999_999, "dead")).to eq(0)
+  end
+
+  it "starts and stops multi-child supervisors" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    c1 : Proc(Void) = proc do
+      Std::Process.send(main, "c1_ready")
+      Std::Process.receive
+    end
+    c2 : Proc(Void) = proc do
+      Std::Process.send(main, "c2_ready")
+      Std::Process.receive
+    end
+    children = Array(Proc(Void)).new(0, c1)
+    children.push(c1)
+    children.push(c2)
+    sup = Std::Supervisor.start_link_children(children, "one_for_one", 5, 60)
+    first = Std::Process.receive_timeout(2000)
+    second = Std::Process.receive_timeout(2000)
+    expect(first.some?).to be_true
+    expect(second.some?).to be_true
+    expect(ProcessSpecSupport.stop_and_wait(sup)).to be_true
+    expect(Std::Process.alive?(sup)).to be_false
+  end
+
+  it "supports selective receive timeouts and name lookup" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    named = Std::Process.spawn_named("spec-lookup", proc do
+      Std::Process.receive
+    end)
+    found = Std::Process.whereis("spec-lookup")
+    expect(found.some?).to be_true
+    expect(found.value).to eq(named)
+    expect(Std::Process.whereis("spec-missing-name").none?).to be_true
+
+    expect(Std::Process.send(main, "drop-one")).to be_true
+    expect(Std::Process.send(main, "drop-two")).to be_true
+    miss = Std::Process.receive_if_timeout(proc do |m| m == "special" end, 20)
+    expect(miss.none?).to be_true
+    second = Std::Process.receive_if_timeout(proc do |m| m == "drop-two" end, 500)
+    expect(second.some?).to be_true
+    expect(second.value).to eq("drop-two")
+    expect(Std::Process.try_receive.value).to eq("drop-one")
+    expect(Std::Process.exit(named, "kill")).to be_true
+    Std::Process.sleep(20)
+  end
+
+  it "supports per-child supervisor restart policies" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    t_factory : Proc(Void) = proc do
+      Std::Process.send(main, "transient_started")
+      Std::Process.sleep(10)
+    end
+    t_child = Std::Supervisor::Child.new(t_factory, "transient")
+    t_kids = Array(Std::Supervisor::Child).new(0, t_child)
+    t_kids.push(t_child)
+    tsup = Std::Supervisor.start_specs(t_kids, "one_for_one", 5, 60)
+    expect(Std::Process.receive_timeout(500).value).to eq("transient_started")
+    Std::Process.sleep(80)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(ProcessSpecSupport.stop_and_wait(tsup)).to be_true
+
+    p_factory : Proc(Void) = proc do
+      Std::Process.send(main, "permanent_started")
+    end
+    p_child = Std::Supervisor::Child.new(p_factory)
+    p_kids = Array(Std::Supervisor::Child).new(0, p_child)
+    p_kids.push(p_child)
+    psup = Std::Supervisor.start_specs(p_kids, "one_for_one", 2, 60)
+    expect(Std::Process.monitor(psup)).to be_true
+    starts = 0
+    down = ""
+    i = 0
+    while i < 10 && down == ""
+      msg = Std::Process.receive_timeout(1000)
+      if msg.some?
+        if msg.value == "permanent_started"
+          starts = starts + 1
+        elsif msg.value.starts_with("DOWN:")
+          down = msg.value
+        end
+      else
+        break
+      end
+      i = i + 1
+    end
+    expect(starts).to eq(3)
+    expect(down).to eq("DOWN:#{psup}:restart_limit")
+
+    x_factory : Proc(Void) = proc do
+      Std::Process.send(main, "temporary_started")
+    end
+    x_child = Std::Supervisor::Child.new(x_factory, "temporary")
+    x_kids = Array(Std::Supervisor::Child).new(0, x_child)
+    x_kids.push(x_child)
+    xsup = Std::Supervisor.start_specs(x_kids, "one_for_one", 5, 60)
+    expect(Std::Process.receive_timeout(500).value).to eq("temporary_started")
+    Std::Process.sleep(80)
+    expect(Std::Process.try_receive.none?).to be_true
+    expect(ProcessSpecSupport.stop_and_wait(xsup)).to be_true
+  end
+
+  it "passes copied structured terms between processes" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    child = Std::Process.spawn do
+      t = Std::Process.receive_term
+      out = "bad"
+      case t
+      when Std::Term::Tuple
+        list = t.get(0)
+        map = t.get(1)
+        len = 0
+        case list
+        when Std::Term::List
+          len = list.length
+        end
+        value = ""
+        case map
+        when Std::Term::Map
+          found = map.get(Std::Term::Atom.new("k"))
+          if found.some?
+            v = found.value
+            case v
+            when Std::Term::String
+              value = v.value
+            end
+          end
+        end
+        out = "len=#{len}|val=#{value}|atom=#{Std::Term.atom?(t.get(2))}"
+      end
+      Std::Process.send(main, out)
+    end
+    list = Std::Term::List.new
+    list.add(Std::Term::Integer.new(1))
+    map = Std::Term::Map.new
+    map.put(Std::Term::Atom.new("k"), Std::Term::String.new("v"))
+    outer = Std::Term::Tuple.new
+    Std::Term::Tuple.add(outer, list)
+    outer.add(map)
+    outer.add(Std::Term::Atom.new("ok"))
+    expect(Std::Process.send_term(child, outer)).to be_true
+    list.add(Std::Term::Integer.new(2))
+    reply = Std::Process.receive_timeout(2000)
+    expect(reply.some?).to be_true
+    expect(reply.value).to eq("len=1|val=v|atom=true")
+    expect(Std::Process.monitor(child)).to be_true
+    down = Std::Process.receive_timeout(1000)
+    expect(down.some?).to be_true
+    expect(down.value.starts_with("DOWN:")).to be_true
+
+    expect(Std::Process.send_term(main, Std::Term::Integer.new(9))).to be_true
+    local = Std::Process.try_receive_term
+    expect(local.some?).to be_true
+    nine = false
+    local_term = local.value
+    case local_term
+    when Std::Term::Integer
+      nine = local_term.value == 9
+    end
+    expect(nine).to be_true
+    expect(Std::Term.equal?(Std::Term::Integer.new(9), Std::Term::Integer.new(9))).to be_true
+    expect(Std::Term.equal?(Std::Term::Integer.new(9), Std::Term::Integer.new(10))).to be_false
+
+    expect(Std::Process.send(main, "string-first")).to be_true
+    expect(Std::Process.send_term(main, Std::Term::Integer.new(5))).to be_true
+    expect(Std::Process.try_receive.value).to eq("string-first")
+    got_term = Std::Process.try_receive_term
+    expect(got_term.some?).to be_true
+    five = false
+    got_value = got_term.value
+    case got_value
+    when Std::Term::Integer
+      five = got_value.value == 5
+    end
+    expect(five).to be_true
+
+    Std::Process.send_term(main, Std::Term::String.new("skip"))
+    Std::Process.send_term(main, Std::Term::Integer.new(7))
+    picked = Std::Process.receive_term_if_timeout(proc do |x|
+      ok = false
+      case x
+      when Std::Term::Integer
+        ok = x.value == 7
+      end
+      ok
+    end, 500)
+    expect(picked.some?).to be_true
+    seven = false
+    picked_value = picked.value
+    case picked_value
+    when Std::Term::Integer
+      seven = picked_value.value == 7
+    end
+    expect(seven).to be_true
+    rest = Std::Process.receive_term_if(proc do |x| Std::Term.string?(x) end)
+    rest_value = ""
+    case rest
+    when Std::Term::String
+      rest_value = rest.value
+    end
+    expect(rest_value).to eq("skip")
+  end
+
+  it "shuts down nested supervisors and enforces shutdown timeouts" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    inner_factory : Proc(Void) = proc do
+      Std::Process.send_term(main, Std::Term::Pid.new(Std::Process.current))
+      Std::Process.receive
+    end
+    inner_spec = Std::Supervisor::Child.new(inner_factory, "permanent", 100)
+    inner_specs = Array(Std::Supervisor::Child).new(0, inner_spec)
+    inner_specs.push(inner_spec)
+    nested_factory : Proc(Void) = proc do
+      Std::Supervisor.run_specs(inner_specs, "one_for_one", 5, 60)
+    end
+    nested_spec = Std::Supervisor::Child.new(nested_factory, "permanent", 300)
+    nested_specs = Array(Std::Supervisor::Child).new(0, nested_spec)
+    nested_specs.push(nested_spec)
+    parent = Std::Supervisor.start_specs(nested_specs, "one_for_one", 5, 60)
+    expect(parent > 0).to be_true
+    inner_pid_term = Std::Process.receive_term_timeout(2000)
+    expect(inner_pid_term.some?).to be_true
+    inner_pid = -1
+    inner_value = inner_pid_term.value
+    case inner_value
+    when Std::Term::Pid
+      inner_pid = inner_value.value
+    end
+    expect(inner_pid > 0).to be_true
+    expect(Std::Process.monitor(inner_pid)).to be_true
+    expect(ProcessSpecSupport.stop_and_wait(parent)).to be_true
+    inner_down = Std::Process.receive_timeout(2000)
+    expect(inner_down.some?).to be_true
+    expect(inner_down.value.starts_with("DOWN:#{inner_pid}:")).to be_true
+
+    stuck_factory : Proc(Void) = proc do
+      Std::Process.trap_exit(true)
+      Std::Process.send_term(main, Std::Term::Pid.new(Std::Process.current))
+      loop do
+        Std::Process.sleep(1000)
+      end
+    end
+    stuck_spec = Std::Supervisor::Child.new(stuck_factory, "permanent", 40)
+    stuck_specs = Array(Std::Supervisor::Child).new(0, stuck_spec)
+    stuck_specs.push(stuck_spec)
+    stuck_sup = Std::Supervisor.start_specs(stuck_specs, "one_for_one", 5, 60)
+    expect(stuck_sup > 0).to be_true
+    stuck_term = Std::Process.receive_term_timeout(2000)
+    expect(stuck_term.some?).to be_true
+    stuck_pid = -1
+    stuck_value = stuck_term.value
+    case stuck_value
+    when Std::Term::Pid
+      stuck_pid = stuck_value.value
+    end
+    expect(stuck_pid > 0).to be_true
+    expect(Std::Process.monitor(stuck_pid)).to be_true
+    expect(ProcessSpecSupport.stop_and_wait(stuck_sup)).to be_true
+    stuck_down = Std::Process.receive_timeout(2000)
+    expect(stuck_down.some?).to be_true
+    expect(stuck_down.value).to eq("DOWN:#{stuck_pid}:killed")
+  end
+
+  it "runs dynamic supervisors with runtime child specs" do
+    ProcessSpecSupport.drain_mailbox
+    main = Std::Process.current
+    factory : Proc(Void) = proc do
+      Std::Process.send_term(main, Std::Term::Pid.new(Std::Process.current))
+      msg = Std::Process.receive
+      panic("dyn_fail") if msg == "boom"
+    end
+    sup = Std::Supervisor.start_dynamic(2, 60)
+    expect(sup > 0).to be_true
+    expect(Std::Supervisor.start_child(sup, "dyn-worker", factory, "permanent", 200)).to be_true
+    first = Std::Process.receive_term_timeout(2000)
+    expect(first.some?).to be_true
+    first_pid = -1
+    first_value = first.value
+    case first_value
+    when Std::Term::Pid
+      first_pid = first_value.value
+    end
+    expect(first_pid > 0).to be_true
+    expect(Std::Process.send(first_pid, "boom")).to be_true
+    second = Std::Process.receive_term_timeout(2000)
+    expect(second.some?).to be_true
+    second_pid = -1
+    second_value = second.value
+    case second_value
+    when Std::Term::Pid
+      second_pid = second_value.value
+    end
+    expect(second_pid > 0).to be_true
+    expect(second_pid != first_pid).to be_true
+    expect(Std::Process.monitor(second_pid)).to be_true
+    expect(Std::Supervisor.terminate_child(sup, "dyn-worker")).to be_true
+    child_down = Std::Process.receive_timeout(2000)
+    expect(child_down.some?).to be_true
+    expect(child_down.value.starts_with("DOWN:#{second_pid}:")).to be_true
+    expect(Std::Process.monitor(sup)).to be_true
+    expect(Std::Supervisor.stop_dynamic(sup)).to be_true
+    sup_down = Std::Process.receive_timeout(2000)
+    expect(sup_down.some?).to be_true
+    expect(sup_down.value.starts_with("DOWN:#{sup}:")).to be_true
+  end
+
+  it "supports structured monitor refs and process info" do
+    ProcessSpecSupport.drain_mailbox
+    worker = Std::Process.spawn_named("info_worker", proc do
+      Std::Process.receive
+    end)
+    expect(worker > 0).to be_true
+    info = Std::Process.info(worker)
+    name_value = ""
+    state_value = ""
+    mailbox_value = -1
+    case info
+    when Std::Term::Map
+      n = info.get(Std::Term::Atom.new("name"))
+      if n.some?
+        nv = n.value
+        case nv
+        when Std::Term::String
+          name_value = nv.value
+        end
+      end
+      s = info.get(Std::Term::Atom.new("state"))
+      if s.some?
+        sv = s.value
+        case sv
+        when Std::Term::String
+          state_value = sv.value
+        end
+      end
+      m = info.get(Std::Term::Atom.new("mailbox"))
+      if m.some?
+        mv = m.value
+        case mv
+        when Std::Term::Integer
+          mailbox_value = mv.value
+        end
+      end
+    end
+    expect(name_value).to eq("info_worker")
+    expect(state_value == "dead").to be_false
+    expect(mailbox_value).to eq(0)
+
+    ref = Std::Process.monitor_ref(worker)
+    expect(ref > 0).to be_true
+    expect(Std::Process.send(worker, "bye")).to be_true
+    down = Std::Process.receive_term_timeout(2000)
+    expect(down.some?).to be_true
+    event_value = ""
+    reason_value = ""
+    got_ref = -1
+    got_pid = -1
+    down_term = down.value
+    case down_term
+    when Std::Term::Map
+      d = down_term
+      ev = d.get(Std::Term::Atom.new("event"))
+      if ev.some?
+        evv = ev.value
+        case evv
+        when Std::Term::Atom
+          event_value = evv.value
+        end
+      end
+      rv = d.get(Std::Term::Atom.new("ref"))
+      if rv.some?
+        rvv = rv.value
+        case rvv
+        when Std::Term::Integer
+          got_ref = rvv.value
+        end
+      end
+      pv = d.get(Std::Term::Atom.new("pid"))
+      if pv.some?
+        pvv = pv.value
+        case pvv
+        when Std::Term::Pid
+          got_pid = pvv.value
+        end
+      end
+      reason = d.get(Std::Term::Atom.new("reason"))
+      if reason.some?
+        reasonv = reason.value
+        case reasonv
+        when Std::Term::String
+          reason_value = reasonv.value
+        end
+      end
+    end
+    expect(event_value).to eq("DOWN")
+    expect(got_ref).to eq(ref)
+    expect(got_pid).to eq(worker)
+    expect(reason_value).to eq("normal")
+    expect(Std::Process.demonitor_ref(ref)).to be_false
+
+    dead_ref = Std::Process.monitor_ref(worker)
+    dead_down = Std::Process.receive_term_timeout(1000)
+    expect(dead_down.some?).to be_true
+    expect(dead_ref > ref).to be_true
+    dead_reason = ""
+    dead_down_term = dead_down.value
+    case dead_down_term
+    when Std::Term::Map
+      dd = dead_down_term
+      dv = dd.get(Std::Term::Atom.new("reason"))
+      if dv.some?
+        dvv = dv.value
+        case dvv
+        when Std::Term::String
+          dead_reason = dvv.value
+        end
+      end
+    end
+    expect(dead_reason).to eq("noproc")
+    dead_info = Std::Process.info(worker)
+    alive_value = ""
+    case dead_info
+    when Std::Term::Map
+      av = dead_info.get(Std::Term::Atom.new("alive"))
+      if av.some?
+        avv = av.value
+        case avv
+        when Std::Term::Atom
+          alive_value = avv.value
+        end
+      end
+    end
+    expect(alive_value).to eq("false")
+
+    cancelled_ref = Std::Process.monitor_ref(Std::Process.current)
+    expect(Std::Process.demonitor_ref(cancelled_ref)).to be_true
+  end
+
+  it "uses stack arenas and reports stack metrics" do
+    ProcessSpecSupport.drain_mailbox
+    old_max = Std::Env.get("STONE_PROCESS_STACK_MAX_KB")
+    Std::Env.set("STONE_PROCESS_STACK_MAX_KB", "256")
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      depth = ProcessSpecSupport.deep(4000)
+      Std::Process.send(main, "grew:#{depth}")
+      Std::Process.receive
+    end
+    got = Std::Process.receive_timeout(5000)
+    expect(got.some?).to be_true
+    expect(got.value).to eq("grew:4000")
+    stack_bytes = 0
+    reserved_bytes = 0
+    info = Std::Process.info(pid)
+    case info
+    when Std::Term::Map
+      sb = info.get(Std::Term::Atom.new("stack_bytes"))
+      if sb.some?
+        sv = sb.value
+        case sv
+        when Std::Term::Integer
+          stack_bytes = sv.value
+        end
+      end
+      rb = info.get(Std::Term::Atom.new("stack_reserved_bytes"))
+      if rb.some?
+        rv = rb.value
+        case rv
+        when Std::Term::Integer
+          reserved_bytes = rv.value
+        end
+      end
+    end
+    expect(stack_bytes > 65_536).to be_true
+    expect(reserved_bytes >= 262_144).to be_true
+    Std::Process.send(pid, "stop")
+    Std::Process.sleep(20)
+    Std::Env.set("STONE_PROCESS_STACK_MAX_KB", old_max)
+  end
+
+  it "isolates processes that exhaust their stack limit" do
+    ProcessSpecSupport.drain_mailbox
+    old_max = Std::Env.get("STONE_PROCESS_STACK_MAX_KB")
+    Std::Env.set("STONE_PROCESS_STACK_MAX_KB", "64")
+    main = Std::Process.current
+    pid = Std::Process.spawn do
+      depth = ProcessSpecSupport.deep(4000)
+      Std::Process.send(main, "grew:#{depth}")
+    end
+    i = 0
+    while i < 100 && !Std::Process.failed?(pid)
+      Std::Process.sleep(5)
+      i = i + 1
+    end
+    Std::Env.set("STONE_PROCESS_STACK_MAX_KB", old_max)
+    expect(Std::Process.failed?(pid)).to be_true
+    expect(Std::Process.receive_timeout(20).none?).to be_true
+  end
+
+  it "supports thousands of concurrent lightweight processes" do
+    ProcessSpecSupport.drain_mailbox
+    baseline = Std::Process.count
+    pids = Array(Int).new(0, 0)
+    i = 0
+    while i < 2200
+      pid = Std::Process.spawn do
+        Std::Process.receive
+      end
+      pids.push(pid)
+      i = i + 1
+    end
+    expect(Std::Process.count >= baseline + 2200).to be_true
+    i = 0
+    while i < pids.length
+      Std::Process.exit(pids[i], "kill")
+      i = i + 1
+    end
+    waited = 0
+    while waited < 400 && Std::Process.count > baseline
+      Std::Process.sleep(5)
+      waited = waited + 1
+    end
+    expect(Std::Process.count).to eq(baseline)
+  end
+
+  it "reports live process count" do
+    ProcessSpecSupport.drain_mailbox
+    base = Std::Process.count
+    expect(base >= 1).to be_true
+    pid = Std::Process.spawn do
+      Std::Process.sleep(200)
+    end
+    expect(Std::Process.count >= base + 1).to be_true
+    expect(Std::Process.exit(pid, "kill")).to be_true
+    Std::Process.sleep(30)
+    expect(Std::Process.count <= base).to be_true
+  end
+end

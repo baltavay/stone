@@ -1,7 +1,7 @@
 # Algorithm benchmarks
 
 This directory contains the same four CPU-bound workloads implemented in
-Tash, C, C++, Rust, Crystal, and Zig. Each implementation reads the `BENCH`
+stone, C, C++, Rust, Crystal, and Zig. Each implementation reads the `BENCH`
 environment variable, runs one workload, and prints a checksum. The harness
 verifies every checksum and reports median wall-clock time over repeated runs.
 
@@ -37,12 +37,12 @@ Useful environment variables:
   always run first).
 - `PIN_CPU=2` — pin each run to a CPU core with `taskset` for lower noise.
 - `ZIG=/path/to/zig` — Zig executable if it is not on `PATH`.
-- `TASHC=/path/to/tashc` — compiler path if not at `build/tashc`.
+- `STONEC=/path/to/stonec` — compiler path if not at `build/stonec`.
 - `BUILD_DIR=...` — output and timing directory (default `build/algorithms`).
 
 Build modes used by the harness:
 
-- Tash: `tashc --release` (`cc -O2`)
+- stone: `stonec --release` (`cc -O2`)
 - C: `gcc -O2 -std=c11`
 - C++: `g++ -O2 -std=c++17`
 - Rust: `rustc -C opt-level=2`
@@ -59,14 +59,14 @@ Environment: AMD Ryzen 5 3500X (6 cores), Linux 7.3.6, GCC 16.2.1,
 rustc 1.94.1, Crystal 1.21.0, `RUNS=5`, `PIN_CPU=2`. Zig was not installed
 for this rerun, so its column is `n/a`.
 
-| Workload | Tash | C | C++ | Rust | Crystal | Zig | Fastest |
+| Workload | stone | C | C++ | Rust | Crystal | Zig | Fastest |
 |---|---:|---:|---:|---:|---:|---:|---|
-| fib | 234.3 | 253.1 | 260.2 | 420.7 | 596.2 | n/a | Tash |
-| sieve | 395.8 | 415.2 | 448.0 | 412.6 | 528.0 | n/a | Tash |
-| matmul | 155.8 | 177.1 | 172.9 | 165.7 | 226.1 | n/a | Tash |
+| fib | 234.3 | 253.1 | 260.2 | 420.7 | 596.2 | n/a | stone |
+| sieve | 395.8 | 415.2 | 448.0 | 412.6 | 528.0 | n/a | stone |
+| matmul | 155.8 | 177.1 | 172.9 | 165.7 | 226.1 | n/a | stone |
 | qsort | 242.3 | 240.2 | 248.8 | 249.1 | 326.2 | n/a | C |
 
-Tash compiles to C and uses `cc -O2`; array-heavy workloads use preallocated
+stone compiles to C and uses `cc -O2`; array-heavy workloads use preallocated
 `Array(Int).new` with atomic storage for primitive elements, inline checked
 access fast paths, loop versioning that hoists array bounds guards out of
 simple counted loops (including conditional counter increments), and 4x

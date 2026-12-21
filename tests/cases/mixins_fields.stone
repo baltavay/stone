@@ -1,0 +1,37 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+module Base
+  name : String
+
+  def initialize(@name : String)
+  end
+
+  def greet : String
+    "hi " + @name
+  end
+end
+
+module Child
+  include Base
+  suffix : String = "!"
+
+  def shout : String
+    greet + @suffix
+  end
+end
+
+module SameField
+  include Base
+  name : String
+  extra : Int = 7
+
+  def describe : String
+    @name + ":" + "#{@extra}"
+  end
+end
+
+c = Child.new("Bob")
+puts c.greet
+puts c.shout
+s = SameField.new("Ann")
+puts s.greet
+puts s.describe

@@ -1,2 +1,0 @@
-# Public entry point for `Std::Sqlite` (defined in ./data/sqlite.tash).
-require "./data/sqlite.tash"

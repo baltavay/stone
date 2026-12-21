@@ -1,3 +1,0 @@
-# Public entry point for `Std::App` (defined in ./system/app.tash).
-require "./system/app.tash"
-require "./system/app_application.tash"

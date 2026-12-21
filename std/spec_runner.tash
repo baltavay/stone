@@ -1,2 +1,0 @@
-# Public entry point for `Std::SpecRunner` (defined in ./system/spec_runner.tash).
-require "./system/spec_runner.tash"

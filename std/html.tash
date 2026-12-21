@@ -1,2 +1,0 @@
-# Public entry point for `Std::Html` (defined in ./system/html.tash).
-require "./system/html.tash"

@@ -25,7 +25,7 @@
 
 /* BEAM-inspired actor runtime.
  *
- * Tash processes are stackful green processes scheduled onto a pool of
+ * stone processes are stackful green processes scheduled onto a pool of
  * pthread scheduler workers. Each process has its own stack and mailbox;
  * messages are copied. A process parks on receive/sleep/yield and a scheduler
  * worker switches to the next runnable process with a compact context switch.
@@ -44,7 +44,7 @@
  */
 
 #if defined(__x86_64__)
-typedef struct TashContext {
+typedef struct STONEContext {
     void *rbx;
     void *rbp;
     void *r12;
@@ -56,14 +56,14 @@ typedef struct TashContext {
     uint32_t mxcsr;
     uint16_t fcw;
     uint16_t pad;
-} TashContext;
+} STONEContext;
 
-extern void tash_ctx_switch(TashContext *from, TashContext *to);
+extern void stone_ctx_switch(STONEContext *from, STONEContext *to);
 __asm__(
     ".text\n"
-    ".globl tash_ctx_switch\n"
-    ".type tash_ctx_switch,@function\n"
-    "tash_ctx_switch:\n"
+    ".globl stone_ctx_switch\n"
+    ".type stone_ctx_switch,@function\n"
+    "stone_ctx_switch:\n"
     "movq %rbx, 0(%rdi)\n"
     "movq %rbp, 8(%rdi)\n"
     "movq %r12, 16(%rdi)\n"
@@ -88,12 +88,12 @@ __asm__(
     "jmp *%rax\n"
     "1:\n"
     "ret\n"
-    ".size tash_ctx_switch, .-tash_ctx_switch\n"
+    ".size stone_ctx_switch, .-stone_ctx_switch\n"
 );
 #else
-typedef struct TashContext {
+typedef struct STONEContext {
     ucontext_t uc;
-} TashContext;
+} STONEContext;
 #endif
 
 #define PROCESS_STACK_DEFAULT_KB 64
@@ -107,13 +107,13 @@ typedef struct TashContext {
 #define MSG_KIND_STRING 0
 #define MSG_KIND_TERM 1
 
-typedef struct TashMessage {
+typedef struct StoneMessage {
     int kind;
     void *value;
-    struct TashMessage *next;
-} TashMessage;
+    struct StoneMessage *next;
+} StoneMessage;
 
-typedef enum TashProcessState {
+typedef enum StoneProcessState {
     PST_NEW = 0,
     PST_RUNNING,
     PST_RUNNABLE,
@@ -121,61 +121,61 @@ typedef enum TashProcessState {
     PST_PARKING,
     PST_YIELDING,
     PST_DEAD
-} TashProcessState;
+} StoneProcessState;
 
-typedef enum TashWaitKind {
+typedef enum StoneWaitKind {
     WAIT_NONE = 0,
     WAIT_RECEIVE,
     WAIT_RECEIVE_TIMEOUT,
     WAIT_SLEEP,
     WAIT_IO,
     WAIT_BLOCK
-} TashWaitKind;
+} StoneWaitKind;
 
-typedef struct TashIoWaiter {
+typedef struct StoneIoWaiter {
     int fd;
     short events;
     int64_t target_pid;
     int64_t deadline_ms;
     int has_deadline;
     int result;
-    struct TashIoWaiter *next;
-} TashIoWaiter;
+    struct StoneIoWaiter *next;
+} StoneIoWaiter;
 
-typedef struct TashDictEntry {
+typedef struct StoneDictEntry {
     char *key;
     int64_t key_len;
     void *value;
-    struct TashDictEntry *next;
-} TashDictEntry;
+    struct StoneDictEntry *next;
+} StoneDictEntry;
 
-typedef struct TashTimer {
+typedef struct StoneTimer {
     int64_t id;
     int64_t target_pid;
     int64_t deadline_ms;
     void *message;
-    struct TashTimer *next;
-} TashTimer;
+    struct StoneTimer *next;
+} StoneTimer;
 
 
-typedef struct TashStackArena {
+typedef struct StoneStackArena {
     size_t slot_size;
     size_t slot_count;
     unsigned char *used;
     char *memory;
-    struct TashStackArena *next;
-} TashStackArena;
+    struct StoneStackArena *next;
+} StoneStackArena;
 
-typedef struct TashArena {
-    TashArenaChunk **list;
+typedef struct StoneArena {
+    StoneArenaChunk **list;
     size_t count;
     size_t cap;
-    TashArenaChunk *cur;
-} TashArena;
+    StoneArenaChunk *cur;
+} StoneArena;
 
-#define TASH_ARENA_CHUNK_MIN (1024u * 1024u)
+#define STONE_ARENA_CHUNK_MIN (1024u * 1024u)
 
-typedef struct TashProcess {
+typedef struct StoneProcess {
     int64_t pid;
     int is_main;
     int active;
@@ -205,7 +205,7 @@ typedef struct TashProcess {
     void *pending_fail_reason;
     void *stack_low;
     uintptr_t stack_peak_low;
-    TashStackArena *stack_arena;
+    StoneStackArena *stack_arena;
     size_t stack_slot_index;
     size_t stack_size;
     size_t stack_limit;
@@ -213,61 +213,61 @@ typedef struct TashProcess {
     void *stack_save;
     size_t stack_save_len;
     char *name;
-    TashDictEntry *dict;
-    TashOwned *owned_blocks;
-    TashArena *arena;
+    StoneDictEntry *dict;
+    StoneOwned *owned_blocks;
+    StoneArena *arena;
     void **gc_hold;
     int gc_hold_count;
     int gc_hold_cap;
-    TashContext ctx;
-    TashMessage *mail_head;
-    TashMessage *mail_tail;
-    struct TashProcess *next_all;
-    struct TashProcess *next_run;
-} TashProcess;
+    STONEContext ctx;
+    StoneMessage *mail_head;
+    StoneMessage *mail_tail;
+    struct StoneProcess *next_all;
+    struct StoneProcess *next_run;
+} StoneProcess;
 
-typedef struct TashScheduler {
-    TashContext ctx;
+typedef struct StoneScheduler {
+    STONEContext ctx;
     void *gc_stack_base;
-} TashScheduler;
+} StoneScheduler;
 
-typedef struct TashMonitor {
+typedef struct StoneMonitor {
     int64_t watcher_pid;
     int64_t target_pid;
     int64_t ref;
     int structured;
-    struct TashMonitor *next;
-} TashMonitor;
+    struct StoneMonitor *next;
+} StoneMonitor;
 
-typedef struct TashLink {
+typedef struct StoneLink {
     int64_t a;
     int64_t b;
-    struct TashLink *next;
-} TashLink;
+    struct StoneLink *next;
+} StoneLink;
 
-typedef struct TashFunEntry {
+typedef struct StoneFunEntry {
     char *name;
     int64_t name_len;
     void *proc;
-    struct TashFunEntry *next;
-} TashFunEntry;
+    struct StoneFunEntry *next;
+} StoneFunEntry;
 
-typedef struct TashBlockJob {
+typedef struct StoneBlockJob {
     int64_t (*fn)(void *);
     void *arg;
     int64_t ret;
     int done;
-    struct TashProcess *waiter;
-    struct TashBlockJob *next;
-} TashBlockJob;
+    struct StoneProcess *waiter;
+    struct StoneBlockJob *next;
+} StoneBlockJob;
 
-typedef struct TashProcMap {
-    TashProcess **slots;
+typedef struct StoneProcMap {
+    StoneProcess **slots;
     unsigned char *state;
     size_t cap;
     size_t count;
     size_t used;
-} TashProcMap;
+} StoneProcMap;
 
 static pthread_mutex_t g_conc_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_conc_cond = PTHREAD_COND_INITIALIZER;
@@ -279,28 +279,28 @@ static pthread_cond_t g_io_cond = PTHREAD_COND_INITIALIZER;
 
 static int g_conc_initialized = 0;
 static int g_next_pid = 2;
-static TashProcess *g_processes = NULL;
-static TashProcMap g_proc_map = { NULL, NULL, 0, 0, 0 };
-static TashProcess *g_run_head[2] = { NULL, NULL };
-static TashProcess *g_run_tail[2] = { NULL, NULL };
+static StoneProcess *g_processes = NULL;
+static StoneProcMap g_proc_map = { NULL, NULL, 0, 0, 0 };
+static StoneProcess *g_run_head[2] = { NULL, NULL };
+static StoneProcess *g_run_tail[2] = { NULL, NULL };
 static int g_dirty_started = 0;
-static TashIoWaiter *g_io_waiters = NULL;
+static StoneIoWaiter *g_io_waiters = NULL;
 static int g_io_started = 0;
 static int g_io_wake[2] = { -1, -1 };
 static pthread_t g_io_thread;
-static TashMonitor *g_monitors = NULL;
+static StoneMonitor *g_monitors = NULL;
 static int64_t g_next_monitor_ref = 1;
-static TashLink *g_links = NULL;
-static TashFunEntry *g_fun_registry = NULL;
-static TashBlockJob *g_block_head = NULL;
-static TashBlockJob *g_block_tail = NULL;
+static StoneLink *g_links = NULL;
+static StoneFunEntry *g_fun_registry = NULL;
+static StoneBlockJob *g_block_head = NULL;
+static StoneBlockJob *g_block_tail = NULL;
 static int g_block_started = 0;
 static int g_block_workers = 0;
-static TashTimer *g_timers = NULL;
+static StoneTimer *g_timers = NULL;
 static int64_t g_next_timer_id = 1;
 static int g_process_count = 0;
 static int g_max_processes = PROCESS_MAX_DEFAULT;
-static TashProcess g_main_process;
+static StoneProcess g_main_process;
 static pthread_t g_main_thread;
 static int g_main_thread_set = 0;
 static int g_main_initialized = 0;
@@ -308,42 +308,42 @@ static int g_scheduler_count = 0;
 static int g_timer_started = 0;
 static int g_push_roots_installed = 0;
 static GC_push_other_roots_proc g_prev_push_other_roots = NULL;
-static TashStackArena *g_stack_arenas = NULL;
+static StoneStackArena *g_stack_arenas = NULL;
 static pthread_mutex_t g_stack_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static _Thread_local TashProcess *tls_process = NULL;
-_Thread_local TashArenaChunk *tash_arena_fast_cur = NULL;
-_Thread_local int *tash_tick_reductions = NULL;
-_Thread_local uintptr_t tash_tick_stack_guard = 0;
-_Thread_local uintptr_t *tash_tick_peak = NULL;
-_Thread_local int *tash_tick_pending_fail = NULL;
-static TashOwned *g_orphan_owned = NULL;
-static _Thread_local TashScheduler *tls_scheduler = NULL;
-static TashArenaChunk *g_arena_pool = NULL;
+static _Thread_local StoneProcess *tls_process = NULL;
+_Thread_local StoneArenaChunk *stone_arena_fast_cur = NULL;
+_Thread_local int *stone_tick_reductions = NULL;
+_Thread_local uintptr_t stone_tick_stack_guard = 0;
+_Thread_local uintptr_t *stone_tick_peak = NULL;
+_Thread_local int *stone_tick_pending_fail = NULL;
+static StoneOwned *g_orphan_owned = NULL;
+static _Thread_local StoneScheduler *tls_scheduler = NULL;
+static StoneArenaChunk *g_arena_pool = NULL;
 static int g_arena_pool_count = 0;
 static pthread_mutex_t g_arena_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static inline void arena_fast_sync(TashProcess *p) {
-    tash_arena_fast_cur = (p != NULL && p->arena != NULL) ? p->arena->cur : NULL;
+static inline void arena_fast_sync(StoneProcess *p) {
+    stone_arena_fast_cur = (p != NULL && p->arena != NULL) ? p->arena->cur : NULL;
 }
 
 static void *worker_loop(void *arg);
-static void tash_arena_free_all(TashArena *a);
+static void stone_arena_free_all(StoneArena *a);
 static void ets_cleanup_owner(int64_t pid);
 static void *timer_loop(void *arg);
 static void *io_poller_loop(void *arg);
 static void *block_worker_loop(void *arg);
-static void check_pending_fail(TashProcess *p);
+static void check_pending_fail(StoneProcess *p);
 static void ensure_io_poller_locked(void);
-static int enqueue_message_locked(TashProcess *target, void *message);
-static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t reason_len,
+static int enqueue_message_locked(StoneProcess *target, void *message);
+static void mark_process_dead_locked(StoneProcess *p, const char *reason, int64_t reason_len,
                                     int failed, int current_thread);
-static void notify_links_locked(TashProcess *dying, const char *reason, int64_t reason_len, int failed);
-void tash_process_exit_self_raw(void *reason);
+static void notify_links_locked(StoneProcess *dying, const char *reason, int64_t reason_len, int failed);
+void stone_process_exit_self_raw(void *reason);
 static void process_trampoline(void);
-static void process_ctx_init(TashContext *ctx, void *stack_low, void *stack_high, void (*entry)(void));
-static void process_ctx_switch(TashContext *from, TashContext *to);
-static void process_suspend_to_scheduler(TashProcess *p);
+static void process_ctx_init(STONEContext *ctx, void *stack_low, void *stack_high, void (*entry)(void));
+static void process_ctx_switch(STONEContext *from, STONEContext *to);
+static void process_suspend_to_scheduler(StoneProcess *p);
 
 static int64_t now_ms(void) {
     struct timespec ts;
@@ -352,17 +352,17 @@ static int64_t now_ms(void) {
 }
 
 static const char *str_data_safe(void *s) {
-    return s != NULL ? tash_str_data(s) : "";
+    return s != NULL ? stone_str_data(s) : "";
 }
 
 static int64_t str_len_safe(void *s) {
-    return s != NULL ? tash_str_len(s) : 0;
+    return s != NULL ? stone_str_len(s) : 0;
 }
 
 static void *copy_string_value(void *s) {
     const char *data = str_data_safe(s);
     int64_t len = str_len_safe(s);
-    return tash_str_new_gc(data, len);
+    return stone_str_new_gc(data, len);
 }
 
 static int reason_is_normal(const char *reason, int64_t len) {
@@ -387,7 +387,7 @@ static int proc_map_ensure_locked(void) {
     if (g_proc_map.cap != 0 && g_proc_map.used * 10 < g_proc_map.cap * 7) return 1;
     size_t cap = g_proc_map.cap == 0 ? 1024 : g_proc_map.cap;
     while ((g_proc_map.count + 1) * 10 >= cap * 7) cap *= 2;
-    TashProcess **slots = (TashProcess **)calloc(cap, sizeof(TashProcess *));
+    StoneProcess **slots = (StoneProcess **)calloc(cap, sizeof(StoneProcess *));
     unsigned char *state = (unsigned char *)calloc(cap, 1);
     if (slots == NULL || state == NULL) {
         free(slots);
@@ -396,7 +396,7 @@ static int proc_map_ensure_locked(void) {
     }
     for (size_t i = 0; i < g_proc_map.cap; i++) {
         if (g_proc_map.state[i] != 1) continue;
-        TashProcess *p = g_proc_map.slots[i];
+        StoneProcess *p = g_proc_map.slots[i];
         size_t idx = proc_map_hash(p->pid) & (cap - 1);
         while (state[idx] == 1) idx = (idx + 1) & (cap - 1);
         slots[idx] = p;
@@ -411,7 +411,7 @@ static int proc_map_ensure_locked(void) {
     return 1;
 }
 
-static void proc_map_put_locked(TashProcess *p) {
+static void proc_map_put_locked(StoneProcess *p) {
     if (p == NULL) return;
     if (!proc_map_ensure_locked()) return;
     size_t mask = g_proc_map.cap - 1;
@@ -448,7 +448,7 @@ static void proc_map_remove_locked(int64_t pid) {
     }
 }
 
-static TashProcess *find_process_locked(int64_t pid) {
+static StoneProcess *find_process_locked(int64_t pid) {
     if (g_proc_map.cap == 0) return NULL;
     size_t mask = g_proc_map.cap - 1;
     size_t idx = proc_map_hash(pid) & mask;
@@ -461,8 +461,8 @@ static TashProcess *find_process_locked(int64_t pid) {
     }
 }
 
-static TashProcess *find_name_locked(const char *name) {
-    TashProcess *p = g_processes;
+static StoneProcess *find_name_locked(const char *name) {
+    StoneProcess *p = g_processes;
     while (p != NULL) {
         if (p->active && p->state != PST_DEAD && p->name != NULL && strcmp(p->name, name) == 0) {
             return p;
@@ -472,7 +472,7 @@ static TashProcess *find_name_locked(const char *name) {
     return NULL;
 }
 
-static void enqueue_run_locked(TashProcess *p) {
+static void enqueue_run_locked(StoneProcess *p) {
     if (p == NULL || p->in_run_queue) return;
     int q = p->dirty ? 1 : 0;
     p->in_run_queue = 1;
@@ -487,8 +487,8 @@ static void enqueue_run_locked(TashProcess *p) {
     pthread_cond_signal(q ? &g_dirty_cond : &g_sched_cond);
 }
 
-static TashProcess *dequeue_run_locked(int q) {
-    TashProcess *p = g_run_head[q];
+static StoneProcess *dequeue_run_locked(int q) {
+    StoneProcess *p = g_run_head[q];
     if (p == NULL) return NULL;
     g_run_head[q] = p->next_run;
     if (g_run_head[q] == NULL) g_run_tail[q] = NULL;
@@ -497,8 +497,8 @@ static TashProcess *dequeue_run_locked(int q) {
     return p;
 }
 
-static void mailbox_append_locked(TashProcess *p, void *value, int kind) {
-    TashMessage *m = (TashMessage *)GC_MALLOC(sizeof(TashMessage));
+static void mailbox_append_locked(StoneProcess *p, void *value, int kind) {
+    StoneMessage *m = (StoneMessage *)GC_MALLOC(sizeof(StoneMessage));
     if (m == NULL) abort();
     m->kind = kind;
     m->value = value;
@@ -512,20 +512,20 @@ static void mailbox_append_locked(TashProcess *p, void *value, int kind) {
     }
 }
 
-static void mailbox_prepend_list_locked(TashProcess *p, TashMessage *head, TashMessage *tail) {
+static void mailbox_prepend_list_locked(StoneProcess *p, StoneMessage *head, StoneMessage *tail) {
     if (head == NULL) return;
     tail->next = p->mail_head;
     p->mail_head = head;
     if (p->mail_tail == NULL) p->mail_tail = tail;
 }
 
-static TashMessage *mailbox_pop_node_locked(TashProcess *p);
+static StoneMessage *mailbox_pop_node_locked(StoneProcess *p);
 
-static void *mailbox_pop_kind_locked(TashProcess *p, int kind) {
-    TashMessage *skipped_head = NULL;
-    TashMessage *skipped_tail = NULL;
+static void *mailbox_pop_kind_locked(StoneProcess *p, int kind) {
+    StoneMessage *skipped_head = NULL;
+    StoneMessage *skipped_tail = NULL;
     for (;;) {
-        TashMessage *m = mailbox_pop_node_locked(p);
+        StoneMessage *m = mailbox_pop_node_locked(p);
         if (m == NULL) break;
         if (m->kind == kind) {
             void *value = m->value;
@@ -545,8 +545,8 @@ static void *mailbox_pop_kind_locked(TashProcess *p, int kind) {
     return NULL;
 }
 
-static TashMessage *mailbox_pop_node_locked(TashProcess *p) {
-    TashMessage *m = p->mail_head;
+static StoneMessage *mailbox_pop_node_locked(StoneProcess *p) {
+    StoneMessage *m = p->mail_head;
     if (m == NULL) return NULL;
     p->mail_head = m->next;
     if (p->mail_head == NULL) p->mail_tail = NULL;
@@ -558,16 +558,16 @@ static void *make_prefixed_message(const char *prefix, const char *reason, int64
     int64_t plen = (int64_t)strlen(prefix);
     int64_t total = plen + reason_len;
     char *buf = (char *)malloc((size_t)total + 1);
-    if (buf == NULL) return tash_str_empty();
+    if (buf == NULL) return stone_str_empty();
     memcpy(buf, prefix, (size_t)plen);
     if (reason_len > 0) memcpy(buf + plen, reason, (size_t)reason_len);
     buf[total] = '\0';
-    void *message = tash_str_new_gc(buf, total);
+    void *message = stone_str_new_gc(buf, total);
     free(buf);
     return message;
 }
 
-static void mailbox_notify_locked(TashProcess *target) {
+static void mailbox_notify_locked(StoneProcess *target) {
     if (target->is_main) {
         pthread_cond_broadcast(&g_conc_cond);
     } else if (target->state == PST_WAITING) {
@@ -582,7 +582,7 @@ static void mailbox_notify_locked(TashProcess *target) {
     }
 }
 
-static int enqueue_message_locked(TashProcess *target, void *message) {
+static int enqueue_message_locked(StoneProcess *target, void *message) {
     if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
     void *copy = copy_string_value(message);
     mailbox_append_locked(target, copy, MSG_KIND_STRING);
@@ -590,16 +590,16 @@ static int enqueue_message_locked(TashProcess *target, void *message) {
     return 1;
 }
 
-static int enqueue_term_message_locked(TashProcess *target, int64_t term) {
+static int enqueue_term_message_locked(StoneProcess *target, int64_t term) {
     if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
-    void *copy = tash_term_clone((void *)(intptr_t)term);
+    void *copy = stone_term_clone((void *)(intptr_t)term);
     if (copy == NULL) return 0;
     mailbox_append_locked(target, copy, MSG_KIND_TERM);
     mailbox_notify_locked(target);
     return 1;
 }
 
-static void enqueue_prefixed_message_locked(TashProcess *target, const char *prefix,
+static void enqueue_prefixed_message_locked(StoneProcess *target, const char *prefix,
                                             const char *reason, int64_t reason_len) {
     if (target == NULL || !target->active || target->state == PST_DEAD) return;
     void *message = make_prefixed_message(prefix, reason, reason_len);
@@ -607,21 +607,21 @@ static void enqueue_prefixed_message_locked(TashProcess *target, const char *pre
 }
 
 static int64_t term_atom_cstr(const char *text) {
-    return tash_term_atom(tash_str_new_gc(text, (int64_t)strlen(text)));
+    return stone_term_atom(stone_str_new_gc(text, (int64_t)strlen(text)));
 }
 
 static int64_t term_down_map(int64_t ref, int64_t pid, const char *reason, int64_t reason_len) {
-    int64_t term = tash_term_map_new();
+    int64_t term = stone_term_map_new();
     if (term <= 0) return 0;
-    (void)tash_term_map_put(term, term_atom_cstr("event"), term_atom_cstr("DOWN"));
-    (void)tash_term_map_put(term, term_atom_cstr("ref"), tash_term_int(ref));
-    (void)tash_term_map_put(term, term_atom_cstr("pid"), tash_term_pid(pid));
-    (void)tash_term_map_put(term, term_atom_cstr("reason"),
-                            tash_term_string(tash_str_new_gc(reason, reason_len)));
+    (void)stone_term_map_put(term, term_atom_cstr("event"), term_atom_cstr("DOWN"));
+    (void)stone_term_map_put(term, term_atom_cstr("ref"), stone_term_int(ref));
+    (void)stone_term_map_put(term, term_atom_cstr("pid"), stone_term_pid(pid));
+    (void)stone_term_map_put(term, term_atom_cstr("reason"),
+                            stone_term_string(stone_str_new_gc(reason, reason_len)));
     return term;
 }
 
-static void notify_monitors_locked(TashProcess *target, const char *reason, int64_t reason_len) {
+static void notify_monitors_locked(StoneProcess *target, const char *reason, int64_t reason_len) {
     if (target == NULL) return;
     if (reason == NULL || reason_len <= 0) {
         reason = "error";
@@ -631,12 +631,12 @@ static void notify_monitors_locked(TashProcess *target, const char *reason, int6
     int plen = snprintf(prefix, sizeof(prefix), "DOWN:%" PRId64 ":", target->pid);
     if (plen < 0) plen = 0;
     void *message = make_prefixed_message(prefix, reason, reason_len);
-    TashMonitor **pp = &g_monitors;
+    StoneMonitor **pp = &g_monitors;
     while (*pp != NULL) {
-        TashMonitor *m = *pp;
+        StoneMonitor *m = *pp;
         if (m->target_pid == target->pid) {
             *pp = m->next;
-            TashProcess *watcher = find_process_locked(m->watcher_pid);
+            StoneProcess *watcher = find_process_locked(m->watcher_pid);
             if (watcher != NULL) {
                 if (m->structured) {
                     int64_t term = term_down_map(m->ref, target->pid, reason, reason_len);
@@ -653,7 +653,7 @@ static void notify_monitors_locked(TashProcess *target, const char *reason, int6
 }
 
 static int links_has_locked(int64_t a, int64_t b) {
-    TashLink *l = g_links;
+    StoneLink *l = g_links;
     while (l != NULL) {
         if ((l->a == a && l->b == b) || (l->a == b && l->b == a)) return 1;
         l = l->next;
@@ -663,7 +663,7 @@ static int links_has_locked(int64_t a, int64_t b) {
 
 static int links_add_locked(int64_t a, int64_t b) {
     if (a == b || links_has_locked(a, b)) return 1;
-    TashLink *l = (TashLink *)GC_MALLOC(sizeof(TashLink));
+    StoneLink *l = (StoneLink *)GC_MALLOC(sizeof(StoneLink));
     if (l == NULL) return 0;
     l->a = a;
     l->b = b;
@@ -674,9 +674,9 @@ static int links_add_locked(int64_t a, int64_t b) {
 
 static int links_remove_locked(int64_t a, int64_t b) {
     int removed = 0;
-    TashLink **pp = &g_links;
+    StoneLink **pp = &g_links;
     while (*pp != NULL) {
-        TashLink *l = *pp;
+        StoneLink *l = *pp;
         if ((l->a == a && l->b == b) || (l->a == b && l->b == a)) {
             *pp = l->next;
             l->next = NULL;
@@ -688,16 +688,16 @@ static int links_remove_locked(int64_t a, int64_t b) {
     return removed;
 }
 
-static void set_pending_fail_locked(TashProcess *p, const char *reason, int64_t reason_len) {
+static void set_pending_fail_locked(StoneProcess *p, const char *reason, int64_t reason_len) {
     if (p == NULL || p->state == PST_DEAD) return;
     p->pending_fail = 1;
-    p->pending_fail_reason = tash_str_new_gc(reason, reason_len);
+    p->pending_fail_reason = stone_str_new_gc(reason, reason_len);
 }
 
 static void remove_io_waiters_for_pid_locked(int64_t pid) {
-    TashIoWaiter **pp = &g_io_waiters;
+    StoneIoWaiter **pp = &g_io_waiters;
     while (*pp != NULL) {
-        TashIoWaiter *w = *pp;
+        StoneIoWaiter *w = *pp;
         if (w->target_pid == pid) {
             *pp = w->next;
             w->next = NULL;
@@ -707,12 +707,12 @@ static void remove_io_waiters_for_pid_locked(int64_t pid) {
     }
 }
 
-static void stack_arena_release(TashProcess *p);
+static void stack_arena_release(StoneProcess *p);
 
 static void remove_timers_for_pid_locked(int64_t pid) {
-    TashTimer **pp = &g_timers;
+    StoneTimer **pp = &g_timers;
     while (*pp != NULL) {
-        TashTimer *t = *pp;
+        StoneTimer *t = *pp;
         if (t->target_pid == pid) {
             *pp = t->next;
             t->next = NULL;
@@ -722,10 +722,10 @@ static void remove_timers_for_pid_locked(int64_t pid) {
     }
 }
 
-void tash_owned_free_list(void *list) {
-    TashOwned *owned = (TashOwned *)list;
+void stone_owned_free_list(void *list) {
+    StoneOwned *owned = (StoneOwned *)list;
     while (owned != NULL) {
-        TashOwned *next = owned->next;
+        StoneOwned *next = owned->next;
         if (owned->free_fn != NULL) owned->free_fn(owned);
         owned->free_fn = NULL;
         owned->next = NULL;
@@ -733,20 +733,20 @@ void tash_owned_free_list(void *list) {
     }
 }
 
-void *tash_process_detach_owned(void) {
-    TashProcess *p = tls_process;
+void *stone_process_detach_owned(void) {
+    StoneProcess *p = tls_process;
     if (p == NULL) return NULL;
     void *list = p->owned_blocks;
     p->owned_blocks = NULL;
     return list;
 }
 
-int tash_process_steal_owned(void *ctx, int (*match)(void *, void *)) {
-    TashProcess *p = tls_process;
+int stone_process_steal_owned(void *ctx, int (*match)(void *, void *)) {
+    StoneProcess *p = tls_process;
     if (p == NULL || match == NULL) return 0;
-    TashOwned **pp = &p->owned_blocks;
+    StoneOwned **pp = &p->owned_blocks;
     while (*pp != NULL) {
-        TashOwned *node = *pp;
+        StoneOwned *node = *pp;
         if (match(node, ctx)) {
             *pp = node->next;
             node->next = NULL;
@@ -757,25 +757,25 @@ int tash_process_steal_owned(void *ctx, int (*match)(void *, void *)) {
     return 0;
 }
 
-static void cleanup_dead_process_locked(TashProcess *p) {
+static void cleanup_dead_process_locked(StoneProcess *p) {
     if (p == NULL) return;
     if (p->cleanup_fn != NULL) {
         void (*fn)(void *, int) = p->cleanup_fn;
         void *arg = p->cleanup_arg;
         p->cleanup_fn = NULL;
         p->cleanup_arg = NULL;
-        TashProcess *prev_proc = tls_process;
-        TashArenaChunk *prev_fast = tash_arena_fast_cur;
+        StoneProcess *prev_proc = tls_process;
+        StoneArenaChunk *prev_fast = stone_arena_fast_cur;
         tls_process = p;
         arena_fast_sync(p);
         fn(arg, p->failed);
         tls_process = prev_proc;
-        tash_arena_fast_cur = prev_fast;
+        stone_arena_fast_cur = prev_fast;
     }
     if (p->owned_blocks != NULL) {
-        TashOwned *owned = p->owned_blocks;
+        StoneOwned *owned = p->owned_blocks;
         p->owned_blocks = NULL;
-        tash_owned_free_list(owned);
+        stone_owned_free_list(owned);
     }
     if (p->stack_low != NULL) {
         stack_arena_release(p);
@@ -796,7 +796,7 @@ static void cleanup_dead_process_locked(TashProcess *p) {
         p->name = NULL;
     }
     if (!p->failed && !p->keep_for_waiter) {
-        TashProcess **pp = &g_processes;
+        StoneProcess **pp = &g_processes;
         while (*pp != NULL) {
             if (*pp == p) {
                 *pp = p->next_all;
@@ -808,31 +808,31 @@ static void cleanup_dead_process_locked(TashProcess *p) {
         proc_map_remove_locked(p->pid);
     }
     if (p->arena != NULL) {
-        TashArena *a = p->arena;
+        StoneArena *a = p->arena;
         p->arena = NULL;
-        if (tash_arena_fast_cur != NULL && tls_process == p) tash_arena_fast_cur = NULL;
-        tash_arena_free_all(a);
+        if (stone_arena_fast_cur != NULL && tls_process == p) stone_arena_fast_cur = NULL;
+        stone_arena_free_all(a);
     }
     p->cleanup_done = 1;
 }
 
-static void notify_links_locked(TashProcess *dying, const char *reason, int64_t reason_len, int failed) {
+static void notify_links_locked(StoneProcess *dying, const char *reason, int64_t reason_len, int failed) {
     if (dying == NULL) return;
-    TashProcess **targets = NULL;
+    StoneProcess **targets = NULL;
     int count = 0;
     int cap = 0;
-    TashLink **pp = &g_links;
+    StoneLink **pp = &g_links;
     while (*pp != NULL) {
-        TashLink *l = *pp;
+        StoneLink *l = *pp;
         if (l->a == dying->pid || l->b == dying->pid) {
             int64_t other_pid = l->a == dying->pid ? l->b : l->a;
             *pp = l->next;
             l->next = NULL;
-            TashProcess *other = find_process_locked(other_pid);
+            StoneProcess *other = find_process_locked(other_pid);
             if (other != NULL && other != dying && other->active && other->state != PST_DEAD) {
                 if (count == cap) {
                     cap = cap == 0 ? 8 : cap * 2;
-                    TashProcess **next = (TashProcess **)realloc(targets, sizeof(TashProcess *) * (size_t)cap);
+                    StoneProcess **next = (StoneProcess **)realloc(targets, sizeof(StoneProcess *) * (size_t)cap);
                     if (next == NULL) break;
                     targets = next;
                 }
@@ -846,7 +846,7 @@ static void notify_links_locked(TashProcess *dying, const char *reason, int64_t 
     int plen = snprintf(prefix, sizeof(prefix), "EXIT:%" PRId64 ":", dying->pid);
     if (plen < 0) plen = 0;
     for (int i = 0; i < count; i++) {
-        TashProcess *other = targets[i];
+        StoneProcess *other = targets[i];
         if (other == NULL || !other->active || other->state == PST_DEAD) continue;
         if (other->trap_exit) {
             enqueue_prefixed_message_locked(other, prefix, reason, reason_len);
@@ -857,7 +857,7 @@ static void notify_links_locked(TashProcess *dying, const char *reason, int64_t 
     free(targets);
 }
 
-static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t reason_len,
+static void mark_process_dead_locked(StoneProcess *p, const char *reason, int64_t reason_len,
                                      int failed, int current_thread) {
     if (p == NULL || p->state == PST_DEAD) return;
     if (reason == NULL || reason_len < 0) {
@@ -889,7 +889,7 @@ static void mark_process_dead_locked(TashProcess *p, const char *reason, int64_t
     }
     p->state = PST_DEAD;
     p->failed = failed ? 1 : 0;
-    p->exit_reason = failed ? tash_str_new_gc(reason, reason_len) : NULL;
+    p->exit_reason = failed ? stone_str_new_gc(reason, reason_len) : NULL;
     p->has_deadline = 0;
     p->wake_pending = 0;
     p->wait_kind = WAIT_NONE;
@@ -920,12 +920,12 @@ static size_t stack_slot_round(size_t want) {
     return size;
 }
 
-static int stack_arena_acquire(TashProcess *p, size_t limit) {
+static int stack_arena_acquire(StoneProcess *p, size_t limit) {
     size_t slot_size = stack_slot_round(limit);
-    TashStackArena *arena = NULL;
+    StoneStackArena *arena = NULL;
     size_t index = 0;
     pthread_mutex_lock(&g_stack_lock);
-    for (TashStackArena *a = g_stack_arenas; a != NULL; a = a->next) {
+    for (StoneStackArena *a = g_stack_arenas; a != NULL; a = a->next) {
         if (a->slot_size != slot_size) continue;
         for (size_t i = 0; i < a->slot_count; i++) {
             if (!a->used[i]) {
@@ -947,7 +947,7 @@ static int stack_arena_acquire(TashProcess *p, size_t limit) {
             pthread_mutex_unlock(&g_stack_lock);
             return 0;
         }
-        arena = (TashStackArena *)calloc(1, sizeof(TashStackArena));
+        arena = (StoneStackArena *)calloc(1, sizeof(StoneStackArena));
         if (arena == NULL) {
             munmap(memory, bytes);
             pthread_mutex_unlock(&g_stack_lock);
@@ -982,9 +982,9 @@ static int stack_arena_acquire(TashProcess *p, size_t limit) {
     return 1;
 }
 
-static void stack_arena_release(TashProcess *p) {
+static void stack_arena_release(StoneProcess *p) {
     if (p == NULL || p->stack_arena == NULL || p->stack_low == NULL) return;
-    TashStackArena *arena = p->stack_arena;
+    StoneStackArena *arena = p->stack_arena;
     size_t index = p->stack_slot_index;
     void *slot = p->stack_low;
     size_t size = p->stack_size;
@@ -1012,7 +1012,7 @@ static void stack_arena_release(TashProcess *p) {
     (void)p;
 }
 
-static void process_park_stack(TashProcess *p) {
+static void process_park_stack(StoneProcess *p) {
     if (p == NULL || p->stack_low == NULL || p->is_main || p->stack_save != NULL) return;
     if (p->wait_kind == WAIT_BLOCK) return;
     uintptr_t high = (uintptr_t)p->stack_low + p->stack_size;
@@ -1031,7 +1031,7 @@ static void process_park_stack(TashProcess *p) {
     madvise((void *)page_low, (size_t)(high - page_low), MADV_DONTNEED);
 }
 
-static void process_restore_stack(TashProcess *p) {
+static void process_restore_stack(StoneProcess *p) {
     if (p == NULL || p->stack_save == NULL) return;
     void *rsp = p->ctx.rsp;
     memcpy(rsp, p->stack_save, p->stack_save_len);
@@ -1040,12 +1040,12 @@ static void process_restore_stack(TashProcess *p) {
 }
 
 static void process_trampoline(void) {
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     /* A newly started process is entered with the GC allocator lock held
      * by the scheduler switch. Release it before running user code. */
     if (tls_scheduler != NULL) GC_alloc_unlock();
     if (p != NULL && p->start_proc != NULL) {
-        tash_proc_call_void(p->start_proc);
+        stone_proc_call_void(p->start_proc);
     }
     if (tls_scheduler != NULL && p != NULL) {
         p->normal_exit = 1;
@@ -1054,18 +1054,18 @@ static void process_trampoline(void) {
     _exit(0);
 }
 
-static TashProcess *create_process(void *proc, const char *name) {
-    TashProcess *p = (TashProcess *)GC_MALLOC(sizeof(TashProcess));
+static StoneProcess *create_process(void *proc, const char *name) {
+    StoneProcess *p = (StoneProcess *)GC_MALLOC(sizeof(StoneProcess));
     if (p == NULL) abort();
     memset(p, 0, sizeof(*p));
 
     long limit_kb = PROCESS_STACK_RESERVED_DEFAULT_KB;
-    const char *env_limit = getenv("TASH_PROCESS_STACK_MAX_KB");
+    const char *env_limit = getenv("STONE_PROCESS_STACK_MAX_KB");
     if (env_limit != NULL) {
         long v = atol(env_limit);
         if (v >= 1 && v <= PROCESS_STACK_RESERVED_MAX_KB) limit_kb = v;
     } else {
-        const char *env_kb = getenv("TASH_PROCESS_STACK_KB");
+        const char *env_kb = getenv("STONE_PROCESS_STACK_KB");
         if (env_kb != NULL) {
             long v = atol(env_kb);
             if (v >= 1 && v <= PROCESS_STACK_RESERVED_MAX_KB) limit_kb = v;
@@ -1075,7 +1075,7 @@ static TashProcess *create_process(void *proc, const char *name) {
     if (!stack_arena_acquire(p, limit)) return NULL;
 
     p->start_proc = proc;
-    p->exc_state = tash_exc_state_new();
+    p->exc_state = stone_exc_state_new();
     p->state = PST_NEW;
     p->active = 1;
     p->reductions = PROCESS_REDUCTIONS_DEFAULT;
@@ -1087,14 +1087,14 @@ static TashProcess *create_process(void *proc, const char *name) {
     return p;
 }
 
-static void register_process_locked(TashProcess *p) {
+static void register_process_locked(StoneProcess *p) {
     p->next_all = g_processes;
     g_processes = p;
     proc_map_put_locked(p);
     g_process_count++;
 }
 
-static void destroy_unregistered_process(TashProcess *p) {
+static void destroy_unregistered_process(StoneProcess *p) {
     if (p == NULL) return;
     if (p->stack_low != NULL) {
         stack_arena_release(p);
@@ -1106,24 +1106,24 @@ static void destroy_unregistered_process(TashProcess *p) {
         void *arg = p->cleanup_arg;
         p->cleanup_fn = NULL;
         p->cleanup_arg = NULL;
-        TashProcess *prev_proc = tls_process;
-        TashArenaChunk *prev_fast = tash_arena_fast_cur;
+        StoneProcess *prev_proc = tls_process;
+        StoneArenaChunk *prev_fast = stone_arena_fast_cur;
         tls_process = p;
         arena_fast_sync(p);
         fn(arg, 1);
         tls_process = prev_proc;
-        tash_arena_fast_cur = prev_fast;
+        stone_arena_fast_cur = prev_fast;
     }
     if (p->owned_blocks != NULL) {
-        TashOwned *owned = p->owned_blocks;
+        StoneOwned *owned = p->owned_blocks;
         p->owned_blocks = NULL;
-        tash_owned_free_list(owned);
+        stone_owned_free_list(owned);
     }
     if (p->arena != NULL) {
-        TashArena *a = p->arena;
+        StoneArena *a = p->arena;
         p->arena = NULL;
-        if (tash_arena_fast_cur != NULL && tls_process == p) tash_arena_fast_cur = NULL;
-        tash_arena_free_all(a);
+        if (stone_arena_fast_cur != NULL && tls_process == p) stone_arena_fast_cur = NULL;
+        stone_arena_free_all(a);
     }
     p->active = 0;
     p->state = PST_DEAD;
@@ -1132,7 +1132,7 @@ static void destroy_unregistered_process(TashProcess *p) {
     p->dict = NULL;
 }
 
-static void process_ctx_init(TashContext *ctx, void *stack_low, void *stack_high, void (*entry)(void)) {
+static void process_ctx_init(STONEContext *ctx, void *stack_low, void *stack_high, void (*entry)(void)) {
     memset(ctx, 0, sizeof(*ctx));
 #if defined(__x86_64__)
     (void)stack_low;
@@ -1153,15 +1153,15 @@ static void process_ctx_init(TashContext *ctx, void *stack_low, void *stack_high
 #endif
 }
 
-static void process_ctx_switch(TashContext *from, TashContext *to) {
+static void process_ctx_switch(STONEContext *from, STONEContext *to) {
 #if defined(__x86_64__)
-    tash_ctx_switch(from, to);
+    stone_ctx_switch(from, to);
 #else
     swapcontext(&from->uc, &to->uc);
 #endif
 }
 
-static void process_suspend_to_scheduler(TashProcess *p) {
+static void process_suspend_to_scheduler(StoneProcess *p) {
     if (tls_scheduler == NULL) return;
     GC_alloc_lock();
     gc_set_stack_bottom_locked(tls_scheduler->gc_stack_base);
@@ -1169,11 +1169,11 @@ static void process_suspend_to_scheduler(TashProcess *p) {
     GC_alloc_unlock();
 }
 
-static void tash_process_push_roots(void) {
+static void stone_process_push_roots(void) {
     if (g_prev_push_other_roots != NULL) {
         g_prev_push_other_roots();
     }
-    for (TashProcess *p = g_processes; p != NULL; p = p->next_all) {
+    for (StoneProcess *p = g_processes; p != NULL; p = p->next_all) {
         if (p->stack_low == NULL || p->stack_size == 0) continue;
         if (p->stack_save != NULL) continue;
         /* Scan the whole reserved stack slot. A process may be in a state
@@ -1209,7 +1209,7 @@ static void ensure_conc_runtime(void) {
     if (!g_conc_initialized) {
         if (!g_push_roots_installed) {
             g_prev_push_other_roots = GC_get_push_other_roots();
-            GC_set_push_other_roots(tash_process_push_roots);
+            GC_set_push_other_roots(stone_process_push_roots);
             g_push_roots_installed = 1;
         }
         g_conc_initialized = 1;
@@ -1221,11 +1221,11 @@ static void ensure_conc_runtime(void) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         if (n < 1) n = 1;
         if (n > 32) n = 32;
-        const char *env = getenv("TASH_PROCESS_SCHEDULERS");
+        const char *env = getenv("STONE_PROCESS_SCHEDULERS");
         if (env != NULL && atoi(env) > 0) n = atoi(env);
         if (n > 64) n = 64;
         g_scheduler_count = (int)n;
-        const char *max_env = getenv("TASH_PROCESS_MAX");
+        const char *max_env = getenv("STONE_PROCESS_MAX");
         if (max_env != NULL) {
             long mv = atol(max_env);
             if (mv > 0) g_max_processes = (int)mv;
@@ -1249,7 +1249,7 @@ static void ensure_conc_init(void) {
             tls_process = &g_main_process;
             arena_fast_sync(tls_process);
         } else {
-            TashProcess *root = (TashProcess *)GC_MALLOC(sizeof(TashProcess));
+            StoneProcess *root = (StoneProcess *)GC_MALLOC(sizeof(StoneProcess));
             if (root == NULL) abort();
             memset(root, 0, sizeof(*root));
             pthread_mutex_lock(&g_conc_lock);
@@ -1266,7 +1266,7 @@ static void ensure_conc_init(void) {
     }
 }
 
-static void handle_process_after_switch_locked(TashProcess *p) {
+static void handle_process_after_switch_locked(StoneProcess *p) {
     if (p == NULL) return;
     if (p->stack_overflow) {
         p->stack_overflow = 0;
@@ -1331,7 +1331,7 @@ static void ensure_block_workers_locked(void) {
     if (g_block_started) return;
     g_block_started = 1;
     long n = 4;
-    const char *env = getenv("TASH_BLOCKING_WORKERS");
+    const char *env = getenv("STONE_BLOCKING_WORKERS");
     if (env != NULL && atoi(env) > 0) n = atoi(env);
     if (n > 32) n = 32;
     for (long i = 0; i < n; i++) {
@@ -1350,7 +1350,7 @@ static void *block_worker_loop(void *arg) {
         while (g_block_head == NULL) {
             pthread_cond_wait(&g_block_cond, &g_conc_lock);
         }
-        TashBlockJob *job = g_block_head;
+        StoneBlockJob *job = g_block_head;
         g_block_head = job->next;
         if (g_block_head == NULL) g_block_tail = NULL;
         pthread_mutex_unlock(&g_conc_lock);
@@ -1360,7 +1360,7 @@ static void *block_worker_loop(void *arg) {
         pthread_mutex_lock(&g_conc_lock);
         job->ret = ret;
         job->done = 1;
-        TashProcess *p = job->waiter;
+        StoneProcess *p = job->waiter;
         if (p != NULL && p->active && p->state != PST_DEAD && p->wait_kind == WAIT_BLOCK) {
             p->block_done = 1;
             p->io_result = 1;
@@ -1376,9 +1376,9 @@ static void *block_worker_loop(void *arg) {
     return NULL;
 }
 
-int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg) {
+int64_t stone_process_blocking_call(int64_t (*fn)(void *), void *arg) {
     if (fn == NULL) return 0;
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main || tls_scheduler == NULL || p->dirty) {
         return fn(arg);
     }
@@ -1386,7 +1386,7 @@ int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg) {
     p = tls_process;
     if (p == NULL || p->is_main || tls_scheduler == NULL || p->dirty) return fn(arg);
 
-    TashBlockJob *job = (TashBlockJob *)GC_MALLOC(sizeof(TashBlockJob));
+    StoneBlockJob *job = (StoneBlockJob *)GC_MALLOC(sizeof(StoneBlockJob));
     if (job == NULL) return fn(arg);
     memset(job, 0, sizeof(*job));
     job->fn = fn;
@@ -1426,7 +1426,7 @@ int64_t tash_process_blocking_call(int64_t (*fn)(void *), void *arg) {
 
 static void *worker_loop(void *arg) {
     int q = arg != NULL ? 1 : 0;
-    TashScheduler sched;
+    StoneScheduler sched;
     memset(&sched, 0, sizeof(sched));
     struct GC_stack_base base;
     if (GC_get_stack_base(&base) == GC_SUCCESS) {
@@ -1438,7 +1438,7 @@ static void *worker_loop(void *arg) {
         while (g_run_head[q] == NULL) {
             pthread_cond_wait(q ? &g_dirty_cond : &g_sched_cond, &g_conc_lock);
         }
-        TashProcess *p = dequeue_run_locked(q);
+        StoneProcess *p = dequeue_run_locked(q);
         if (p == NULL) {
             pthread_mutex_unlock(&g_conc_lock);
             continue;
@@ -1455,23 +1455,23 @@ static void *worker_loop(void *arg) {
 
         tls_process = p;
         arena_fast_sync(p);
-        tash_tick_reductions = &p->reductions;
-        tash_tick_stack_guard = p->stack_guard;
-        tash_tick_peak = &p->stack_peak_low;
-        tash_tick_pending_fail = &p->pending_fail;
-        tash_exc_state_set(p->exc_state);
+        stone_tick_reductions = &p->reductions;
+        stone_tick_stack_guard = p->stack_guard;
+        stone_tick_peak = &p->stack_peak_low;
+        stone_tick_pending_fail = &p->pending_fail;
+        stone_exc_state_set(p->exc_state);
         void *stack_top = (char *)p->stack_low + p->stack_size;
         GC_alloc_lock();
         gc_set_stack_bottom_locked(stack_top);
         process_ctx_switch(&sched.ctx, &p->ctx);
         GC_alloc_unlock();
-        tash_exc_state_set(NULL);
-        tash_tick_reductions = NULL;
-        tash_tick_stack_guard = 0;
-        tash_tick_peak = NULL;
-        tash_tick_pending_fail = NULL;
+        stone_exc_state_set(NULL);
+        stone_tick_reductions = NULL;
+        stone_tick_stack_guard = 0;
+        stone_tick_peak = NULL;
+        stone_tick_pending_fail = NULL;
         tls_process = NULL;
-        tash_arena_fast_cur = NULL;
+        stone_arena_fast_cur = NULL;
 
         pthread_mutex_lock(&g_conc_lock);
         if (p->state == PST_PARKING) {
@@ -1498,8 +1498,8 @@ static void ensure_io_poller_locked(void) {
     }
 }
 
-static int io_waiter_linked_locked(TashIoWaiter *target) {
-    TashIoWaiter *w = g_io_waiters;
+static int io_waiter_linked_locked(StoneIoWaiter *target) {
+    StoneIoWaiter *w = g_io_waiters;
     while (w != NULL) {
         if (w == target) return 1;
         w = w->next;
@@ -1507,8 +1507,8 @@ static int io_waiter_linked_locked(TashIoWaiter *target) {
     return 0;
 }
 
-static void io_remove_waiter_locked(TashIoWaiter *target) {
-    TashIoWaiter **pp = &g_io_waiters;
+static void io_remove_waiter_locked(StoneIoWaiter *target) {
+    StoneIoWaiter **pp = &g_io_waiters;
     while (*pp != NULL) {
         if (*pp == target) {
             *pp = target->next;
@@ -1519,8 +1519,8 @@ static void io_remove_waiter_locked(TashIoWaiter *target) {
     }
 }
 
-static void io_wake_target_locked(TashIoWaiter *w, int result) {
-    TashProcess *p = find_process_locked(w->target_pid);
+static void io_wake_target_locked(StoneIoWaiter *w, int result) {
+    StoneProcess *p = find_process_locked(w->target_pid);
     if (p == NULL || !p->active || p->state == PST_DEAD) return;
     p->io_result = result;
     p->wake_pending = 1;
@@ -1541,9 +1541,9 @@ static void *io_poller_loop(void *arg) {
             pthread_cond_wait(&g_io_cond, &g_conc_lock);
         }
         size_t n = 0;
-        for (TashIoWaiter *w = g_io_waiters; w != NULL; w = w->next) n++;
+        for (StoneIoWaiter *w = g_io_waiters; w != NULL; w = w->next) n++;
         struct pollfd *pfds = (struct pollfd *)calloc(n + 1, sizeof(struct pollfd));
-        TashIoWaiter **waiters = (TashIoWaiter **)calloc(n, sizeof(TashIoWaiter *));
+        StoneIoWaiter **waiters = (StoneIoWaiter **)calloc(n, sizeof(StoneIoWaiter *));
         if (pfds == NULL || waiters == NULL) {
             free(pfds);
             free(waiters);
@@ -1555,7 +1555,7 @@ static void *io_poller_loop(void *arg) {
         int64_t nearest = 0;
         int has_deadline = 0;
         size_t idx = 0;
-        for (TashIoWaiter *w = g_io_waiters; w != NULL; w = w->next) {
+        for (StoneIoWaiter *w = g_io_waiters; w != NULL; w = w->next) {
             waiters[idx] = w;
             pfds[idx].fd = w->fd;
             pfds[idx].events = w->events;
@@ -1585,7 +1585,7 @@ static void *io_poller_loop(void *arg) {
         }
         int64_t now = now_ms();
         for (size_t i = 0; i < n; i++) {
-            TashIoWaiter *w = waiters[i];
+            StoneIoWaiter *w = waiters[i];
             if (!io_waiter_linked_locked(w)) continue;
             int result = -1;
             if (pr >= 0) {
@@ -1617,7 +1617,7 @@ static void *timer_loop(void *arg) {
         int64_t now = now_ms();
         int64_t nearest = 0;
         int has_deadline = 0;
-        TashProcess *p = g_processes;
+        StoneProcess *p = g_processes;
         while (p != NULL) {
             if (p->active && p->state != PST_DEAD && p->has_deadline && p->wait_kind != WAIT_IO) {
                 if (p->state == PST_WAITING || p->state == PST_PARKING) {
@@ -1629,7 +1629,7 @@ static void *timer_loop(void *arg) {
             }
             p = p->next_all;
         }
-        TashTimer *t = g_timers;
+        StoneTimer *t = g_timers;
         while (t != NULL) {
             if (!has_deadline || t->deadline_ms < nearest) {
                 nearest = t->deadline_ms;
@@ -1654,13 +1654,13 @@ static void *timer_loop(void *arg) {
                     }
                     p = p->next_all;
                 }
-                TashTimer **pp = &g_timers;
+                StoneTimer **pp = &g_timers;
                 while (*pp != NULL) {
-                    TashTimer *cur = *pp;
+                    StoneTimer *cur = *pp;
                     if (cur->deadline_ms <= now) {
                         *pp = cur->next;
                         cur->next = NULL;
-                        TashProcess *target = find_process_locked(cur->target_pid);
+                        StoneProcess *target = find_process_locked(cur->target_pid);
                         if (target != NULL && target->active && target->state != PST_DEAD) {
                             (void)enqueue_message_locked(target, cur->message);
                         }
@@ -1693,7 +1693,7 @@ static void ensure_dirty_workers_locked(void) {
     if (g_dirty_started) return;
     g_dirty_started = 1;
     long n = 4;
-    const char *env = getenv("TASH_DIRTY_SCHEDULERS");
+    const char *env = getenv("STONE_DIRTY_SCHEDULERS");
     if (env != NULL && atoi(env) > 0) n = atoi(env);
     if (n > 32) n = 32;
     for (long i = 0; i < n; i++) {
@@ -1704,9 +1704,9 @@ static void ensure_dirty_workers_locked(void) {
     }
 }
 
-int64_t tash_process_spawn_dirty_raw(void *proc) {
+int64_t stone_process_spawn_dirty_raw(void *proc) {
     ensure_conc_init();
-    TashProcess *p = create_process(proc, NULL);
+    StoneProcess *p = create_process(proc, NULL);
     if (p == NULL) return 0;
     p->dirty = 1;
     pthread_mutex_lock(&g_conc_lock);
@@ -1724,15 +1724,15 @@ int64_t tash_process_spawn_dirty_raw(void *proc) {
     return p->pid;
 }
 
-int64_t tash_process_spawn_dirty_named_raw(void *name, void *proc) {
+int64_t stone_process_spawn_dirty_named_raw(void *name, void *proc) {
     ensure_conc_init();
     const char *cname = str_data_safe(name);
-    TashProcess *p = create_process(proc, cname);
+    StoneProcess *p = create_process(proc, cname);
     if (p == NULL) return 0;
     p->dirty = 1;
     pthread_mutex_lock(&g_conc_lock);
     ensure_dirty_workers_locked();
-    TashProcess *existing = find_name_locked(cname);
+    StoneProcess *existing = find_name_locked(cname);
     if (existing != NULL && existing != p && existing->active && existing->state != PST_DEAD) {
         pthread_mutex_unlock(&g_conc_lock);
         destroy_unregistered_process(p);
@@ -1751,8 +1751,8 @@ int64_t tash_process_spawn_dirty_named_raw(void *name, void *proc) {
     return p->pid;
 }
 
-static TashFunEntry *fun_find_locked(const char *name, int64_t name_len) {
-    TashFunEntry *e = g_fun_registry;
+static StoneFunEntry *fun_find_locked(const char *name, int64_t name_len) {
+    StoneFunEntry *e = g_fun_registry;
     while (e != NULL) {
         if (e->name_len == name_len && (name_len == 0 || memcmp(e->name, name, (size_t)name_len) == 0)) {
             return e;
@@ -1762,19 +1762,19 @@ static TashFunEntry *fun_find_locked(const char *name, int64_t name_len) {
     return NULL;
 }
 
-int8_t tash_process_register_factory_raw(void *name, void *proc) {
+int8_t stone_process_register_factory_raw(void *name, void *proc) {
     ensure_conc_init();
     if (name == NULL || proc == NULL) return 0;
     const char *n = str_data_safe(name);
     int64_t nl = str_len_safe(name);
     pthread_mutex_lock(&g_conc_lock);
-    TashFunEntry *e = fun_find_locked(n, nl);
+    StoneFunEntry *e = fun_find_locked(n, nl);
     if (e != NULL) {
         e->proc = proc;
         pthread_mutex_unlock(&g_conc_lock);
         return 1;
     }
-    e = (TashFunEntry *)GC_MALLOC(sizeof(TashFunEntry));
+    e = (StoneFunEntry *)GC_MALLOC(sizeof(StoneFunEntry));
     if (e == NULL) {
         pthread_mutex_unlock(&g_conc_lock);
         return 0;
@@ -1794,16 +1794,16 @@ int8_t tash_process_register_factory_raw(void *name, void *proc) {
     return 1;
 }
 
-int8_t tash_process_unregister_factory_raw(void *name) {
+int8_t stone_process_unregister_factory_raw(void *name) {
     ensure_conc_init();
     if (name == NULL) return 0;
     const char *n = str_data_safe(name);
     int64_t nl = str_len_safe(name);
     pthread_mutex_lock(&g_conc_lock);
     int removed = 0;
-    TashFunEntry **pp = &g_fun_registry;
+    StoneFunEntry **pp = &g_fun_registry;
     while (*pp != NULL) {
-        TashFunEntry *e = *pp;
+        StoneFunEntry *e = *pp;
         if (e->name_len == nl && (nl == 0 || memcmp(e->name, n, (size_t)nl) == 0)) {
             *pp = e->next;
             e->next = NULL;
@@ -1816,22 +1816,22 @@ int8_t tash_process_unregister_factory_raw(void *name) {
     return removed ? 1 : 0;
 }
 
-int64_t tash_process_spawn_factory_raw(void *name) {
+int64_t stone_process_spawn_factory_raw(void *name) {
     ensure_conc_init();
     if (name == NULL) return 0;
     const char *n = str_data_safe(name);
     int64_t nl = str_len_safe(name);
     pthread_mutex_lock(&g_conc_lock);
-    TashFunEntry *e = fun_find_locked(n, nl);
+    StoneFunEntry *e = fun_find_locked(n, nl);
     void *proc = e != NULL ? e->proc : NULL;
     pthread_mutex_unlock(&g_conc_lock);
     if (proc == NULL) return 0;
-    return tash_process_spawn_raw(proc);
+    return stone_process_spawn_raw(proc);
 }
 
-int64_t tash_process_spawn_raw(void *proc) {
+int64_t stone_process_spawn_raw(void *proc) {
     ensure_conc_init();
-    TashProcess *p = create_process(proc, NULL);
+    StoneProcess *p = create_process(proc, NULL);
     if (p == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     if (g_max_processes > 0 && g_process_count >= g_max_processes) {
@@ -1847,13 +1847,13 @@ int64_t tash_process_spawn_raw(void *proc) {
     return p->pid;
 }
 
-int64_t tash_process_spawn_named_raw(void *name, void *proc) {
+int64_t stone_process_spawn_named_raw(void *name, void *proc) {
     ensure_conc_init();
     const char *cname = str_data_safe(name);
-    TashProcess *p = create_process(proc, cname);
+    StoneProcess *p = create_process(proc, cname);
     if (p == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *existing = find_name_locked(cname);
+    StoneProcess *existing = find_name_locked(cname);
     if (existing != NULL && existing != p && existing->active && existing->state != PST_DEAD) {
         pthread_mutex_unlock(&g_conc_lock);
         destroy_unregistered_process(p);
@@ -1872,10 +1872,10 @@ int64_t tash_process_spawn_named_raw(void *name, void *proc) {
     return p->pid;
 }
 
-int64_t tash_process_spawn_link_raw(void *proc) {
+int64_t stone_process_spawn_link_raw(void *proc) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
-    TashProcess *p = create_process(proc, NULL);
+    StoneProcess *self = tls_process;
+    StoneProcess *p = create_process(proc, NULL);
     if (p == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     if (g_max_processes > 0 && g_process_count >= g_max_processes) {
@@ -1892,57 +1892,57 @@ int64_t tash_process_spawn_link_raw(void *proc) {
     return p->pid;
 }
 
-int64_t tash_process_self(void) {
+int64_t stone_process_self(void) {
     ensure_conc_init();
     return tls_process != NULL ? tls_process->pid : 1;
 }
 
-int8_t tash_process_send_raw(int64_t pid, void *message) {
+int8_t stone_process_send_raw(int64_t pid, void *message) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     int ok = enqueue_message_locked(target, message);
     pthread_mutex_unlock(&g_conc_lock);
     return ok ? 1 : 0;
 }
 
-int8_t tash_process_send_named_raw(void *name, void *message) {
+int8_t stone_process_send_named_raw(void *name, void *message) {
     ensure_conc_init();
     const char *cname = str_data_safe(name);
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_name_locked(cname);
+    StoneProcess *target = find_name_locked(cname);
     int ok = enqueue_message_locked(target, message);
     pthread_mutex_unlock(&g_conc_lock);
     return ok ? 1 : 0;
 }
 
-int8_t tash_process_send_term_raw(int64_t pid, int64_t term) {
+int8_t stone_process_send_term_raw(int64_t pid, int64_t term) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     int ok = enqueue_term_message_locked(target, term);
     pthread_mutex_unlock(&g_conc_lock);
     return ok ? 1 : 0;
 }
 
-int8_t tash_process_send_named_term_raw(void *name, int64_t term) {
+int8_t stone_process_send_named_term_raw(void *name, int64_t term) {
     ensure_conc_init();
     const char *cname = str_data_safe(name);
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_name_locked(cname);
+    StoneProcess *target = find_name_locked(cname);
     int ok = enqueue_term_message_locked(target, term);
     pthread_mutex_unlock(&g_conc_lock);
     return ok ? 1 : 0;
 }
 
-static void check_pending_fail(TashProcess *p) {
+static void check_pending_fail(StoneProcess *p) {
     if (p == NULL || !p->pending_fail) return;
     void *reason = p->pending_fail_reason;
     p->pending_fail = 0;
-    tash_process_fail_current(reason);
+    stone_process_fail_current(reason);
 }
 
-static void *main_receive_kind(TashProcess *p, int kind, int64_t timeout_ms, int *timed_out) {
+static void *main_receive_kind(StoneProcess *p, int kind, int64_t timeout_ms, int *timed_out) {
     int64_t deadline = timeout_ms > 0 ? now_ms() + timeout_ms : 0;
     for (;;) {
         check_pending_fail(p);
@@ -1981,18 +1981,18 @@ static void *main_receive_kind(TashProcess *p, int kind, int64_t timeout_ms, int
     return NULL;
 }
 
-static void *main_receive(TashProcess *p, int64_t timeout_ms, int *timed_out) {
+static void *main_receive(StoneProcess *p, int64_t timeout_ms, int *timed_out) {
     return main_receive_kind(p, MSG_KIND_STRING, timeout_ms, timed_out);
 }
 
-void *tash_process_receive_raw(void) {
+void *stone_process_receive_raw(void) {
     ensure_conc_init();
     check_pending_fail(tls_process);
     if (tls_process == NULL || tls_process->is_main) {
-        TashProcess *mp = tls_process != NULL ? tls_process : &g_main_process;
+        StoneProcess *mp = tls_process != NULL ? tls_process : &g_main_process;
         return main_receive(mp, 0, NULL);
     }
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
         void *msg = mailbox_pop_kind_locked(p, MSG_KIND_STRING);
@@ -2010,27 +2010,27 @@ void *tash_process_receive_raw(void) {
     }
 }
 
-void *tash_process_try_receive_raw(void) {
+void *stone_process_try_receive_raw(void) {
     ensure_conc_init();
     check_pending_fail(tls_process);
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     void *msg = NULL;
     pthread_mutex_lock(&g_conc_lock);
     if (p != NULL) msg = mailbox_pop_kind_locked(p, MSG_KIND_STRING);
     pthread_mutex_unlock(&g_conc_lock);
-    if (msg != NULL) return tash_result_new(0, (int64_t)(intptr_t)msg);
-    return tash_result_new(1, 0);
+    if (msg != NULL) return stone_result_new(0, (int64_t)(intptr_t)msg);
+    return stone_result_new(1, 0);
 }
 
-void *tash_process_receive_timeout_raw(int64_t ms) {
+void *stone_process_receive_timeout_raw(int64_t ms) {
     ensure_conc_init();
     check_pending_fail(tls_process);
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main) {
         int timed_out = 0;
         void *msg = main_receive(p != NULL ? p : &g_main_process, ms, &timed_out);
-        if (msg != NULL) return tash_result_new(0, (int64_t)(intptr_t)msg);
-        return tash_result_new(1, 0);
+        if (msg != NULL) return stone_result_new(0, (int64_t)(intptr_t)msg);
+        return stone_result_new(1, 0);
     }
     int64_t deadline = now_ms() + (ms > 0 ? ms : 0);
     for (;;) {
@@ -2039,12 +2039,12 @@ void *tash_process_receive_timeout_raw(int64_t ms) {
         if (msg != NULL) {
             p->has_deadline = 0;
             pthread_mutex_unlock(&g_conc_lock);
-            return tash_result_new(0, (int64_t)(intptr_t)msg);
+            return stone_result_new(0, (int64_t)(intptr_t)msg);
         }
         if (now_ms() >= deadline) {
             p->has_deadline = 0;
             pthread_mutex_unlock(&g_conc_lock);
-            return tash_result_new(1, 0);
+            return stone_result_new(1, 0);
         }
         p->state = PST_PARKING;
         p->wake_pending = 0;
@@ -2058,15 +2058,15 @@ void *tash_process_receive_timeout_raw(int64_t ms) {
     }
 }
 
-int64_t tash_process_receive_term_raw(void) {
+int64_t stone_process_receive_term_raw(void) {
     ensure_conc_init();
     check_pending_fail(tls_process);
     if (tls_process == NULL || tls_process->is_main) {
-        TashProcess *mp = tls_process != NULL ? tls_process : &g_main_process;
+        StoneProcess *mp = tls_process != NULL ? tls_process : &g_main_process;
         void *msg = main_receive_kind(mp, MSG_KIND_TERM, 0, NULL);
         return (int64_t)(intptr_t)msg;
     }
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     for (;;) {
         pthread_mutex_lock(&g_conc_lock);
         void *msg = mailbox_pop_kind_locked(p, MSG_KIND_TERM);
@@ -2084,27 +2084,27 @@ int64_t tash_process_receive_term_raw(void) {
     }
 }
 
-void *tash_process_try_receive_term_raw(void) {
+void *stone_process_try_receive_term_raw(void) {
     ensure_conc_init();
     check_pending_fail(tls_process);
-    TashProcess *p = tls_process != NULL ? tls_process : &g_main_process;
+    StoneProcess *p = tls_process != NULL ? tls_process : &g_main_process;
     void *msg = NULL;
     pthread_mutex_lock(&g_conc_lock);
     msg = mailbox_pop_kind_locked(p, MSG_KIND_TERM);
     pthread_mutex_unlock(&g_conc_lock);
-    if (msg != NULL) return tash_result_new(0, (int64_t)(intptr_t)msg);
-    return tash_result_new(1, 0);
+    if (msg != NULL) return stone_result_new(0, (int64_t)(intptr_t)msg);
+    return stone_result_new(1, 0);
 }
 
-void *tash_process_receive_term_timeout_raw(int64_t ms) {
+void *stone_process_receive_term_timeout_raw(int64_t ms) {
     ensure_conc_init();
     check_pending_fail(tls_process);
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main) {
         int timed_out = 0;
         void *msg = main_receive_kind(p != NULL ? p : &g_main_process, MSG_KIND_TERM, ms, &timed_out);
-        if (msg != NULL) return tash_result_new(0, (int64_t)(intptr_t)msg);
-        return tash_result_new(1, 0);
+        if (msg != NULL) return stone_result_new(0, (int64_t)(intptr_t)msg);
+        return stone_result_new(1, 0);
     }
     int64_t deadline = now_ms() + (ms > 0 ? ms : 0);
     for (;;) {
@@ -2113,12 +2113,12 @@ void *tash_process_receive_term_timeout_raw(int64_t ms) {
         if (msg != NULL) {
             p->has_deadline = 0;
             pthread_mutex_unlock(&g_conc_lock);
-            return tash_result_new(0, (int64_t)(intptr_t)msg);
+            return stone_result_new(0, (int64_t)(intptr_t)msg);
         }
         if (now_ms() >= deadline) {
             p->has_deadline = 0;
             pthread_mutex_unlock(&g_conc_lock);
-            return tash_result_new(1, 0);
+            return stone_result_new(1, 0);
         }
         p->state = PST_PARKING;
         p->wake_pending = 0;
@@ -2132,10 +2132,10 @@ void *tash_process_receive_term_timeout_raw(int64_t ms) {
     }
 }
 
-int tash_process_await_fd(int fd, int events, int timeout_ms) {
+int stone_process_await_fd(int fd, int events, int timeout_ms) {
     ensure_conc_init();
     check_pending_fail(tls_process);
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main || tls_scheduler == NULL) {
         struct pollfd pfd;
         pfd.fd = fd;
@@ -2149,7 +2149,7 @@ int tash_process_await_fd(int fd, int events, int timeout_ms) {
             return -1;
         }
     }
-    TashIoWaiter *w = (TashIoWaiter *)GC_MALLOC(sizeof(TashIoWaiter));
+    StoneIoWaiter *w = (StoneIoWaiter *)GC_MALLOC(sizeof(StoneIoWaiter));
     if (w == NULL) return -1;
     memset(w, 0, sizeof(*w));
     w->fd = fd;
@@ -2187,11 +2187,11 @@ int tash_process_await_fd(int fd, int events, int timeout_ms) {
     return p->io_result;
 }
 
-void tash_process_sleep_raw(int64_t ms) {
+void stone_process_sleep_raw(int64_t ms) {
     ensure_conc_init();
     check_pending_fail(tls_process);
     if (ms <= 0) return;
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main) {
         struct timespec ts;
         ts.tv_sec = ms / 1000;
@@ -2220,10 +2220,10 @@ void tash_process_sleep_raw(int64_t ms) {
     }
 }
 
-void tash_process_yield_raw(void) {
+void stone_process_yield_raw(void) {
     ensure_conc_init();
     check_pending_fail(tls_process);
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main) {
         sched_yield();
         return;
@@ -2237,7 +2237,7 @@ void tash_process_yield_raw(void) {
     check_pending_fail(p);
 }
 
-static int send_exit_signal_locked(TashProcess *target, int64_t from_pid,
+static int send_exit_signal_locked(StoneProcess *target, int64_t from_pid,
                                    const char *reason, int64_t reason_len) {
     if (target == NULL || !target->active || target->state == PST_DEAD) return 0;
     int kill = reason_is_kill(reason, reason_len);
@@ -2262,38 +2262,38 @@ static int send_exit_signal_locked(TashProcess *target, int64_t from_pid,
     return 1;
 }
 
-int8_t tash_process_exit_raw(int64_t pid, void *reason) {
+int8_t stone_process_exit_raw(int64_t pid, void *reason) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     const char *rdata = str_data_safe(reason);
     int64_t rlen = str_len_safe(reason);
     if (pid == self->pid) {
         if (reason_is_normal(rdata, rlen)) {
-            tash_process_exit_self_raw(reason);
+            stone_process_exit_self_raw(reason);
         } else {
-            tash_process_fail_current(reason);
+            stone_process_fail_current(reason);
         }
         return 1;
     }
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     int ok = send_exit_signal_locked(target, self->pid, rdata, rlen);
     pthread_mutex_unlock(&g_conc_lock);
     return ok ? 1 : 0;
 }
 
-void tash_process_kill_pid(int64_t pid) {
+void stone_process_kill_pid(int64_t pid) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     if (target != NULL) (void)send_exit_signal_locked(target, 0, "kill", 4);
     pthread_mutex_unlock(&g_conc_lock);
 }
 
-void tash_process_exit_self_raw(void *reason) {
+void stone_process_exit_self_raw(void *reason) {
     ensure_conc_init();
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     const char *rdata = str_data_safe(reason);
     int64_t rlen = str_len_safe(reason);
     int failed = reason_is_normal(rdata, rlen) ? 0 : 1;
@@ -2311,16 +2311,16 @@ void tash_process_exit_self_raw(void *reason) {
     _exit(failed ? 1 : 0);
 }
 
-int8_t tash_process_link_raw(int64_t pid) {
+int8_t stone_process_link_raw(int64_t pid) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     if (pid == self->pid) {
         pthread_mutex_unlock(&g_conc_lock);
         return 1;
     }
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     if (target == NULL || !target->active || target->state == PST_DEAD) {
         pthread_mutex_unlock(&g_conc_lock);
         return 0;
@@ -2330,9 +2330,9 @@ int8_t tash_process_link_raw(int64_t pid) {
     return ok ? 1 : 0;
 }
 
-int8_t tash_process_unlink_raw(int64_t pid) {
+int8_t stone_process_unlink_raw(int64_t pid) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     int removed = links_remove_locked(self->pid, pid);
@@ -2340,9 +2340,9 @@ int8_t tash_process_unlink_raw(int64_t pid) {
     return removed ? 1 : 0;
 }
 
-int8_t tash_process_trap_exit_raw(int8_t enabled) {
+int8_t stone_process_trap_exit_raw(int8_t enabled) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     int old = self->trap_exit;
@@ -2351,30 +2351,30 @@ int8_t tash_process_trap_exit_raw(int8_t enabled) {
     return old ? 1 : 0;
 }
 
-int8_t tash_process_alive_raw(int64_t pid) {
+int8_t stone_process_alive_raw(int64_t pid) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *p = find_process_locked(pid);
+    StoneProcess *p = find_process_locked(pid);
     int alive = p != NULL && p->active && p->state != PST_DEAD;
     pthread_mutex_unlock(&g_conc_lock);
     return alive ? 1 : 0;
 }
 
-int8_t tash_process_failed_raw(int64_t pid) {
+int8_t stone_process_failed_raw(int64_t pid) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *p = find_process_locked(pid);
+    StoneProcess *p = find_process_locked(pid);
     int failed = p != NULL && p->failed;
     pthread_mutex_unlock(&g_conc_lock);
     return failed ? 1 : 0;
 }
 
-int8_t tash_process_monitor_raw(int64_t pid) {
+int8_t stone_process_monitor_raw(int64_t pid) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     if (target == NULL || !target->active || target->state == PST_DEAD) {
         char prefix[64];
         int n = snprintf(prefix, sizeof(prefix), "DOWN:%" PRId64 ":", pid);
@@ -2385,7 +2385,7 @@ int8_t tash_process_monitor_raw(int64_t pid) {
         pthread_mutex_unlock(&g_conc_lock);
         return ok ? 1 : 0;
     }
-    TashMonitor *m = g_monitors;
+    StoneMonitor *m = g_monitors;
     while (m != NULL) {
         if (m->watcher_pid == self->pid && m->target_pid == pid && !m->structured) {
             pthread_mutex_unlock(&g_conc_lock);
@@ -2393,7 +2393,7 @@ int8_t tash_process_monitor_raw(int64_t pid) {
         }
         m = m->next;
     }
-    TashMonitor *node = (TashMonitor *)GC_MALLOC(sizeof(TashMonitor));
+    StoneMonitor *node = (StoneMonitor *)GC_MALLOC(sizeof(StoneMonitor));
     if (node == NULL) {
         pthread_mutex_unlock(&g_conc_lock);
         return 0;
@@ -2408,20 +2408,20 @@ int8_t tash_process_monitor_raw(int64_t pid) {
     return 1;
 }
 
-int64_t tash_process_monitor_ref_raw(int64_t pid) {
+int64_t stone_process_monitor_ref_raw(int64_t pid) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     int64_t ref = g_next_monitor_ref++;
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     if (target == NULL || !target->active || target->state == PST_DEAD) {
         int64_t term = term_down_map(ref, pid, "noproc", 6);
         if (term > 0) (void)enqueue_term_message_locked(self, term);
         pthread_mutex_unlock(&g_conc_lock);
         return ref;
     }
-    TashMonitor *node = (TashMonitor *)GC_MALLOC(sizeof(TashMonitor));
+    StoneMonitor *node = (StoneMonitor *)GC_MALLOC(sizeof(StoneMonitor));
     if (node == NULL) {
         pthread_mutex_unlock(&g_conc_lock);
         return 0;
@@ -2436,15 +2436,15 @@ int64_t tash_process_monitor_ref_raw(int64_t pid) {
     return ref;
 }
 
-int8_t tash_process_demonitor_ref_raw(int64_t ref) {
+int8_t stone_process_demonitor_ref_raw(int64_t ref) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     int removed = 0;
-    TashMonitor **pp = &g_monitors;
+    StoneMonitor **pp = &g_monitors;
     while (*pp != NULL) {
-        TashMonitor *m = *pp;
+        StoneMonitor *m = *pp;
         if (m->watcher_pid == self->pid && m->ref == ref) {
             *pp = m->next;
             m->next = NULL;
@@ -2457,15 +2457,15 @@ int8_t tash_process_demonitor_ref_raw(int64_t ref) {
     return removed ? 1 : 0;
 }
 
-int8_t tash_process_demonitor_raw(int64_t pid) {
+int8_t stone_process_demonitor_raw(int64_t pid) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     int removed = 0;
-    TashMonitor **pp = &g_monitors;
+    StoneMonitor **pp = &g_monitors;
     while (*pp != NULL) {
-        TashMonitor *m = *pp;
+        StoneMonitor *m = *pp;
         if (m->watcher_pid == self->pid && m->target_pid == pid && !m->structured) {
             *pp = m->next;
             m->next = NULL;
@@ -2491,10 +2491,10 @@ static const char *process_state_name(int state) {
     }
 }
 
-static int64_t mailbox_length_locked(TashProcess *p) {
+static int64_t mailbox_length_locked(StoneProcess *p) {
     if (p == NULL) return 0;
     int64_t count = 0;
-    TashMessage *m = p->mail_head;
+    StoneMessage *m = p->mail_head;
     while (m != NULL) {
         count++;
         m = m->next;
@@ -2502,10 +2502,10 @@ static int64_t mailbox_length_locked(TashProcess *p) {
     return count;
 }
 
-int64_t tash_process_info_raw(int64_t pid) {
+int64_t stone_process_info_raw(int64_t pid) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *p = find_process_locked(pid);
+    StoneProcess *p = find_process_locked(pid);
     int alive = p != NULL && p->active && p->state != PST_DEAD;
     const char *state = p == NULL ? "unknown" : process_state_name(p->state);
     int failed = p != NULL && p->failed;
@@ -2520,33 +2520,33 @@ int64_t tash_process_info_raw(int64_t pid) {
         uintptr_t peak = p->stack_peak_low != 0 ? p->stack_peak_low : (uintptr_t)p->stack_low;
         stack_bytes = (int64_t)(high - peak);
     }
-    void *name = (p != NULL && p->name != NULL) ? tash_str_new(p->name, (int64_t)strlen(p->name))
-                                                : tash_str_new("", 0);
+    void *name = (p != NULL && p->name != NULL) ? stone_str_new(p->name, (int64_t)strlen(p->name))
+                                                : stone_str_new("", 0);
     pthread_mutex_unlock(&g_conc_lock);
-    int64_t info = tash_term_map_new();
+    int64_t info = stone_term_map_new();
     if (info <= 0) return 0;
-    (void)tash_term_map_put(info, term_atom_cstr("pid"), tash_term_pid(pid));
-    (void)tash_term_map_put(info, term_atom_cstr("state"), tash_term_string(tash_str_new(state, (int64_t)strlen(state))));
-    (void)tash_term_map_put(info, term_atom_cstr("alive"), term_atom_cstr(alive ? "true" : "false"));
-    (void)tash_term_map_put(info, term_atom_cstr("failed"), term_atom_cstr(failed ? "true" : "false"));
-    (void)tash_term_map_put(info, term_atom_cstr("trap_exit"), term_atom_cstr(trap ? "true" : "false"));
-    (void)tash_term_map_put(info, term_atom_cstr("dirty"), term_atom_cstr(dirty ? "true" : "false"));
-    (void)tash_term_map_put(info, term_atom_cstr("mailbox"), tash_term_int(mailbox));
-    (void)tash_term_map_put(info, term_atom_cstr("reductions"), tash_term_int(reductions));
-    (void)tash_term_map_put(info, term_atom_cstr("stack_bytes"), tash_term_int(stack_bytes));
-    (void)tash_term_map_put(info, term_atom_cstr("stack_reserved_bytes"), tash_term_int(stack_reserved));
-    (void)tash_term_map_put(info, term_atom_cstr("name"), tash_term_string(name));
+    (void)stone_term_map_put(info, term_atom_cstr("pid"), stone_term_pid(pid));
+    (void)stone_term_map_put(info, term_atom_cstr("state"), stone_term_string(stone_str_new(state, (int64_t)strlen(state))));
+    (void)stone_term_map_put(info, term_atom_cstr("alive"), term_atom_cstr(alive ? "true" : "false"));
+    (void)stone_term_map_put(info, term_atom_cstr("failed"), term_atom_cstr(failed ? "true" : "false"));
+    (void)stone_term_map_put(info, term_atom_cstr("trap_exit"), term_atom_cstr(trap ? "true" : "false"));
+    (void)stone_term_map_put(info, term_atom_cstr("dirty"), term_atom_cstr(dirty ? "true" : "false"));
+    (void)stone_term_map_put(info, term_atom_cstr("mailbox"), stone_term_int(mailbox));
+    (void)stone_term_map_put(info, term_atom_cstr("reductions"), stone_term_int(reductions));
+    (void)stone_term_map_put(info, term_atom_cstr("stack_bytes"), stone_term_int(stack_bytes));
+    (void)stone_term_map_put(info, term_atom_cstr("stack_reserved_bytes"), stone_term_int(stack_reserved));
+    (void)stone_term_map_put(info, term_atom_cstr("name"), stone_term_string(name));
     return info;
 }
 
 static void *option_string(void *s) {
-    if (s == NULL) return tash_result_new(1, 0);
-    return tash_result_new(0, (int64_t)(intptr_t)s);
+    if (s == NULL) return stone_result_new(1, 0);
+    return stone_result_new(0, (int64_t)(intptr_t)s);
 }
 
-static TashDictEntry *dict_find_locked(TashProcess *p, const char *key, int64_t key_len) {
+static StoneDictEntry *dict_find_locked(StoneProcess *p, const char *key, int64_t key_len) {
     if (p == NULL) return NULL;
-    TashDictEntry *e = p->dict;
+    StoneDictEntry *e = p->dict;
     while (e != NULL) {
         if (e->key_len == key_len && (key_len == 0 || memcmp(e->key, key, (size_t)key_len) == 0)) {
             return e;
@@ -2556,20 +2556,20 @@ static TashDictEntry *dict_find_locked(TashProcess *p, const char *key, int64_t 
     return NULL;
 }
 
-void *tash_process_put_raw(void *key, void *value) {
+void *stone_process_put_raw(void *key, void *value) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return option_string(NULL);
     const char *kdata = str_data_safe(key);
     int64_t klen = str_len_safe(key);
     pthread_mutex_lock(&g_conc_lock);
-    TashDictEntry *e = dict_find_locked(self, kdata, klen);
+    StoneDictEntry *e = dict_find_locked(self, kdata, klen);
     void *old = NULL;
     if (e != NULL) {
         old = e->value;
         e->value = copy_string_value(value);
     } else {
-        TashDictEntry *n = (TashDictEntry *)GC_MALLOC(sizeof(TashDictEntry));
+        StoneDictEntry *n = (StoneDictEntry *)GC_MALLOC(sizeof(StoneDictEntry));
         if (n != NULL) {
             n->key = (char *)GC_MALLOC((size_t)klen + 1);
             if (n->key != NULL) {
@@ -2586,30 +2586,30 @@ void *tash_process_put_raw(void *key, void *value) {
     return option_string(old);
 }
 
-void *tash_process_get_raw(void *key) {
+void *stone_process_get_raw(void *key) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return option_string(NULL);
     const char *kdata = str_data_safe(key);
     int64_t klen = str_len_safe(key);
     pthread_mutex_lock(&g_conc_lock);
-    TashDictEntry *e = dict_find_locked(self, kdata, klen);
+    StoneDictEntry *e = dict_find_locked(self, kdata, klen);
     void *v = e != NULL ? e->value : NULL;
     pthread_mutex_unlock(&g_conc_lock);
     return option_string(v);
 }
 
-void *tash_process_erase_raw(void *key) {
+void *stone_process_erase_raw(void *key) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return option_string(NULL);
     const char *kdata = str_data_safe(key);
     int64_t klen = str_len_safe(key);
     pthread_mutex_lock(&g_conc_lock);
-    TashDictEntry **pp = self != NULL ? &self->dict : NULL;
-    TashDictEntry *found = NULL;
+    StoneDictEntry **pp = self != NULL ? &self->dict : NULL;
+    StoneDictEntry *found = NULL;
     while (pp != NULL && *pp != NULL) {
-        TashDictEntry *e = *pp;
+        StoneDictEntry *e = *pp;
         if (e->key_len == klen && (klen == 0 || memcmp(e->key, kdata, (size_t)klen) == 0)) {
             *pp = e->next;
             e->next = NULL;
@@ -2623,24 +2623,24 @@ void *tash_process_erase_raw(void *key) {
     return option_string(old);
 }
 
-void tash_process_erase_all_raw(void) {
+void stone_process_erase_all_raw(void) {
     ensure_conc_init();
-    TashProcess *self = tls_process;
+    StoneProcess *self = tls_process;
     if (self == NULL) return;
     pthread_mutex_lock(&g_conc_lock);
     self->dict = NULL;
     pthread_mutex_unlock(&g_conc_lock);
 }
 
-int64_t tash_process_send_after_raw(int64_t ms, int64_t pid, void *message) {
+int64_t stone_process_send_after_raw(int64_t ms, int64_t pid, void *message) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *target = find_process_locked(pid);
+    StoneProcess *target = find_process_locked(pid);
     if (target == NULL || !target->active || target->state == PST_DEAD) {
         pthread_mutex_unlock(&g_conc_lock);
         return 0;
     }
-    TashTimer *t = (TashTimer *)GC_MALLOC(sizeof(TashTimer));
+    StoneTimer *t = (StoneTimer *)GC_MALLOC(sizeof(StoneTimer));
     if (t == NULL) {
         pthread_mutex_unlock(&g_conc_lock);
         return 0;
@@ -2657,13 +2657,13 @@ int64_t tash_process_send_after_raw(int64_t ms, int64_t pid, void *message) {
     return id;
 }
 
-int8_t tash_process_cancel_timer_raw(int64_t id) {
+int8_t stone_process_cancel_timer_raw(int64_t id) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
     int removed = 0;
-    TashTimer **pp = &g_timers;
+    StoneTimer **pp = &g_timers;
     while (*pp != NULL) {
-        TashTimer *t = *pp;
+        StoneTimer *t = *pp;
         if (t->id == id) {
             *pp = t->next;
             t->next = NULL;
@@ -2676,7 +2676,7 @@ int8_t tash_process_cancel_timer_raw(int64_t id) {
     return removed ? 1 : 0;
 }
 
-int64_t tash_process_count_raw(void) {
+int64_t stone_process_count_raw(void) {
     ensure_conc_init();
     pthread_mutex_lock(&g_conc_lock);
     int64_t count = g_process_count;
@@ -2684,18 +2684,18 @@ int64_t tash_process_count_raw(void) {
     return count;
 }
 
-void *tash_arena_alloc_raw(size_t size) {
-    TashProcess *p = tls_process;
-    TashArena *a = p != NULL ? p->arena : NULL;
+void *stone_arena_alloc_raw(size_t size) {
+    StoneProcess *p = tls_process;
+    StoneArena *a = p != NULL ? p->arena : NULL;
     if (a == NULL) return NULL;
     if (size == 0) size = 1;
     size = (size + 15u) & ~(size_t)15u;
-    TashArenaChunk *c = a->cur;
+    StoneArenaChunk *c = a->cur;
     if (c == NULL || c->cap - c->used < size) {
-        size_t cap = TASH_ARENA_CHUNK_MIN;
+        size_t cap = STONE_ARENA_CHUNK_MIN;
         if (size > cap) cap = size;
-        TashArenaChunk *nc = NULL;
-        if (cap == TASH_ARENA_CHUNK_MIN) {
+        StoneArenaChunk *nc = NULL;
+        if (cap == STONE_ARENA_CHUNK_MIN) {
             pthread_mutex_lock(&g_arena_pool_lock);
             if (g_arena_pool != NULL) {
                 nc = g_arena_pool;
@@ -2705,7 +2705,7 @@ void *tash_arena_alloc_raw(size_t size) {
             pthread_mutex_unlock(&g_arena_pool_lock);
         }
         if (nc == NULL) {
-            nc = (TashArenaChunk *)malloc(sizeof(TashArenaChunk) + cap);
+            nc = (StoneArenaChunk *)malloc(sizeof(StoneArenaChunk) + cap);
             if (nc == NULL) return NULL;
         }
         nc->next = NULL;
@@ -2713,7 +2713,7 @@ void *tash_arena_alloc_raw(size_t size) {
         nc->used = 0;
         if (a->count == a->cap) {
             size_t ncap = a->cap ? a->cap * 2 : 8;
-            TashArenaChunk **list = (TashArenaChunk **)malloc(ncap * sizeof(*list));
+            StoneArenaChunk **list = (StoneArenaChunk **)malloc(ncap * sizeof(*list));
             if (list == NULL) return NULL;
             if (a->count > 0 && a->list != NULL) {
                 memcpy(list, a->list, a->count * sizeof(*list));
@@ -2728,15 +2728,15 @@ void *tash_arena_alloc_raw(size_t size) {
     }
     void *out = c->data + c->used;
     c->used += size;
-    tash_arena_fast_cur = c;
+    stone_arena_fast_cur = c;
     return out;
 }
 
-int tash_arena_try_grow(void *ptr, size_t old_size, size_t new_size) {
-    TashProcess *p = tls_process;
-    TashArena *a = p != NULL ? p->arena : NULL;
+int stone_arena_try_grow(void *ptr, size_t old_size, size_t new_size) {
+    StoneProcess *p = tls_process;
+    StoneArena *a = p != NULL ? p->arena : NULL;
     if (a == NULL || a->cur == NULL || ptr == NULL) return 0;
-    TashArenaChunk *c = a->cur;
+    StoneArenaChunk *c = a->cur;
     size_t old_actual = (old_size + 15u) & ~(size_t)15u;
     size_t new_actual = (new_size + 15u) & ~(size_t)15u;
     unsigned char *end = c->data + c->used;
@@ -2746,33 +2746,33 @@ int tash_arena_try_grow(void *ptr, size_t old_size, size_t new_size) {
     return 1;
 }
 
-int tash_arena_active(void) {
-    TashProcess *p = tls_process;
+int stone_arena_active(void) {
+    StoneProcess *p = tls_process;
     return p != NULL && p->arena != NULL;
 }
 
-int tash_arena_owns(const void *ptr) {
+int stone_arena_owns(const void *ptr) {
     if (ptr == NULL) return 0;
-    TashProcess *p = tls_process;
-    TashArena *a = p != NULL ? p->arena : NULL;
+    StoneProcess *p = tls_process;
+    StoneArena *a = p != NULL ? p->arena : NULL;
     if (a == NULL) return 0;
     const unsigned char *q = (const unsigned char *)ptr;
-    TashArenaChunk *cur = a->cur;
+    StoneArenaChunk *cur = a->cur;
     if (cur != NULL && q >= cur->data && q < cur->data + cur->used) return 1;
     for (size_t i = 0; i < a->count; i++) {
-        TashArenaChunk *c = a->list[i];
+        StoneArenaChunk *c = a->list[i];
         if (c == cur) continue;
         if (q >= c->data && q < c->data + c->used) return 1;
     }
     return 0;
 }
 
-static void tash_arena_free_all(TashArena *a) {
+static void stone_arena_free_all(StoneArena *a) {
     if (a == NULL) return;
     for (size_t i = 0; i < a->count; i++) {
-        TashArenaChunk *c = a->list[i];
+        StoneArenaChunk *c = a->list[i];
         if (c == NULL) continue;
-        if (c->cap == TASH_ARENA_CHUNK_MIN) {
+        if (c->cap == STONE_ARENA_CHUNK_MIN) {
             int pooled = 0;
             pthread_mutex_lock(&g_arena_pool_lock);
             if (g_arena_pool_count < 16) {
@@ -2791,22 +2791,22 @@ static void tash_arena_free_all(TashArena *a) {
     free(a);
 }
 
-void tash_arena_free_detached(void *arena) {
-    tash_arena_free_all((TashArena *)arena);
+void stone_arena_free_detached(void *arena) {
+    stone_arena_free_all((StoneArena *)arena);
 }
 
-void *tash_process_detach_arena(void) {
-    TashProcess *p = tls_process;
+void *stone_process_detach_arena(void) {
+    StoneProcess *p = tls_process;
     if (p == NULL) return NULL;
-    TashArena *a = p->arena;
+    StoneArena *a = p->arena;
     p->arena = NULL;
     arena_fast_sync(p);
     return a;
 }
 
-void tash_process_hold_gc(void *ptr) {
+void stone_process_hold_gc(void *ptr) {
     if (ptr == NULL) return;
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL || p->arena == NULL) return;
     if (p->gc_hold_count == p->gc_hold_cap) {
         int ncap = p->gc_hold_cap ? p->gc_hold_cap * 2 : 16;
@@ -2821,11 +2821,11 @@ void tash_process_hold_gc(void *ptr) {
     p->gc_hold[p->gc_hold_count++] = ptr;
 }
 
-void tash_process_own(void *ptr, void (*free_fn)(void *)) {
+void stone_process_own(void *ptr, void (*free_fn)(void *)) {
     if (ptr == NULL || free_fn == NULL) return;
-    TashOwned *node = (TashOwned *)ptr;
+    StoneOwned *node = (StoneOwned *)ptr;
     node->free_fn = free_fn;
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p != NULL) {
         node->next = p->owned_blocks;
         p->owned_blocks = node;
@@ -2835,8 +2835,8 @@ void tash_process_own(void *ptr, void (*free_fn)(void *)) {
     }
 }
 
-void tash_process_fail_current(void *reason) {
-    TashProcess *p = tls_process;
+void stone_process_fail_current(void *reason) {
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main || tls_scheduler == NULL) {
         exit(1);
     }
@@ -2847,12 +2847,12 @@ void tash_process_fail_current(void *reason) {
     _exit(1);
 }
 
-void tash_process_tick(void) {
-    tash_process_tick_slow();
+void stone_process_tick(void) {
+    stone_process_tick_slow();
 }
 
-void tash_process_tick_slow(void) {
-    TashProcess *p = tls_process;
+void stone_process_tick_slow(void) {
+    StoneProcess *p = tls_process;
     if (p == NULL || p->is_main) return;
     if (p->pending_fail) check_pending_fail(p);
     if (p->stack_guard != 0) {
@@ -2879,7 +2879,7 @@ void tash_process_tick_slow(void) {
 
 static int64_t spawn_cleanup_impl(void *proc, void (*cleanup)(void *, int), void *cleanup_arg, int use_arena) {
     ensure_conc_init();
-    TashProcess *p = create_process(proc, NULL);
+    StoneProcess *p = create_process(proc, NULL);
     if (p == NULL) {
         if (cleanup != NULL) cleanup(cleanup_arg, 1);
         return 0;
@@ -2887,7 +2887,7 @@ static int64_t spawn_cleanup_impl(void *proc, void (*cleanup)(void *, int), void
     p->cleanup_fn = cleanup;
     p->cleanup_arg = cleanup_arg;
     if (use_arena) {
-        p->arena = (TashArena *)calloc(1, sizeof(TashArena));
+        p->arena = (StoneArena *)calloc(1, sizeof(StoneArena));
         if (p->arena == NULL) {
             destroy_unregistered_process(p);
             return 0;
@@ -2907,20 +2907,20 @@ static int64_t spawn_cleanup_impl(void *proc, void (*cleanup)(void *, int), void
     return p->pid;
 }
 
-int64_t tash_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
+int64_t stone_process_spawn_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
     return spawn_cleanup_impl(proc, cleanup, cleanup_arg, 0);
 }
 
-int64_t tash_process_spawn_arena_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
+int64_t stone_process_spawn_arena_cleanup_raw(void *proc, void (*cleanup)(void *, int), void *cleanup_arg) {
     return spawn_cleanup_impl(proc, cleanup, cleanup_arg, 1);
 }
 
 /* Run `proc` on a fresh lightweight process and wait for it to finish.
  * Used by the HTTP/stream runtime so application handlers and connection
- * callbacks cannot terminate the server with a Tash-level panic. */
-int8_t tash_process_run_isolated(void *proc) {
+ * callbacks cannot terminate the server with a stone-level panic. */
+int8_t stone_process_run_isolated(void *proc) {
     ensure_conc_runtime();
-    TashProcess *p = create_process(proc, NULL);
+    StoneProcess *p = create_process(proc, NULL);
     if (p == NULL) return 0;
     pthread_mutex_lock(&g_conc_lock);
     if (g_max_processes > 0 && g_process_count >= g_max_processes) {
@@ -2939,7 +2939,7 @@ int8_t tash_process_run_isolated(void *proc) {
     }
     int failed = p->failed;
     p->keep_for_waiter = 0;
-    TashProcess **pp = &g_processes;
+    StoneProcess **pp = &g_processes;
     while (*pp != NULL) {
         if (*pp == p) {
             *pp = p->next_all;
@@ -2953,32 +2953,32 @@ int8_t tash_process_run_isolated(void *proc) {
     return failed ? 0 : 1;
 }
 
-void *tash_process_whereis_raw(void *name) {
+void *stone_process_whereis_raw(void *name) {
     ensure_conc_init();
     const char *cname = str_data_safe(name);
     pthread_mutex_lock(&g_conc_lock);
-    TashProcess *p = find_name_locked(cname);
+    StoneProcess *p = find_name_locked(cname);
     int64_t pid = p != NULL ? p->pid : 0;
     pthread_mutex_unlock(&g_conc_lock);
-    if (pid != 0) return tash_result_new(0, pid);
-    return tash_result_new(1, 0);
+    if (pid != 0) return stone_result_new(0, pid);
+    return stone_result_new(1, 0);
 }
 
 static void *receive_match_impl(void *predicate, int64_t timeout_ms, int kind, int term_predicate) {
     ensure_conc_init();
     check_pending_fail(tls_process);
-    TashProcess *p = tls_process;
+    StoneProcess *p = tls_process;
     if (p == NULL) p = &g_main_process;
-    void *fn = tash_proc_fn(predicate);
-    void *env = tash_proc_env(predicate);
+    void *fn = stone_proc_fn(predicate);
+    void *env = stone_proc_env(predicate);
     int has_timeout = timeout_ms >= 0;
     int64_t deadline = has_timeout ? now_ms() + (timeout_ms > 0 ? timeout_ms : 0) : 0;
     for (;;) {
-        TashMessage *skipped_head = NULL;
-        TashMessage *skipped_tail = NULL;
+        StoneMessage *skipped_head = NULL;
+        StoneMessage *skipped_tail = NULL;
         for (;;) {
             pthread_mutex_lock(&g_conc_lock);
-            TashMessage *node = mailbox_pop_node_locked(p);
+            StoneMessage *node = mailbox_pop_node_locked(p);
             pthread_mutex_unlock(&g_conc_lock);
             if (node == NULL) break;
             int8_t ok = 0;
@@ -3008,7 +3008,7 @@ static void *receive_match_impl(void *predicate, int64_t timeout_ms, int kind, i
             check_pending_fail(p);
         }
         pthread_mutex_lock(&g_conc_lock);
-        TashMessage *new_head = p->mail_head;
+        StoneMessage *new_head = p->mail_head;
         mailbox_prepend_list_locked(p, skipped_head, skipped_tail);
         if (new_head != NULL) {
             pthread_mutex_unlock(&g_conc_lock);
@@ -3059,25 +3059,25 @@ static void *receive_match_impl(void *predicate, int64_t timeout_ms, int kind, i
     }
 }
 
-void *tash_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
+void *stone_process_receive_if_timeout_raw(void *predicate, int64_t timeout_ms) {
     void *found = receive_match_impl(predicate, timeout_ms, MSG_KIND_STRING, 0);
-    if (found != NULL) return tash_result_new(0, (int64_t)(intptr_t)found);
-    return tash_result_new(1, 0);
+    if (found != NULL) return stone_result_new(0, (int64_t)(intptr_t)found);
+    return stone_result_new(1, 0);
 }
 
-void *tash_process_receive_if_raw(void *predicate) {
+void *stone_process_receive_if_raw(void *predicate) {
     return receive_match_impl(predicate, -1, MSG_KIND_STRING, 0);
 }
 
-int64_t tash_process_receive_term_if_raw(void *predicate) {
+int64_t stone_process_receive_term_if_raw(void *predicate) {
     void *found = receive_match_impl(predicate, -1, MSG_KIND_TERM, 1);
     return (int64_t)(intptr_t)found;
 }
 
-void *tash_process_receive_term_if_timeout_raw(void *predicate, int64_t timeout_ms) {
+void *stone_process_receive_term_if_timeout_raw(void *predicate, int64_t timeout_ms) {
     void *found = receive_match_impl(predicate, timeout_ms, MSG_KIND_TERM, 1);
-    if (found != NULL) return tash_result_new(0, (int64_t)(intptr_t)found);
-    return tash_result_new(1, 0);
+    if (found != NULL) return stone_result_new(0, (int64_t)(intptr_t)found);
+    return stone_result_new(1, 0);
 }
 
 
@@ -3145,9 +3145,9 @@ static const char *ets_kind_name(int kind) {
 
 static int64_t ets_uint_key(int64_t term) {
     if (term == 0) return 0;
-    if (!tash_term_is_tuple(term)) return 0;
-    if (tash_term_tuple_len(term) < 1) return 0;
-    return tash_term_tuple_get(term, 0);
+    if (!stone_term_is_tuple(term)) return 0;
+    if (stone_term_tuple_len(term) < 1) return 0;
+    return stone_term_tuple_get(term, 0);
 }
 
 static void ets_clear_entries_locked(EtsTable *t) {
@@ -3160,7 +3160,7 @@ static void ets_append_locked(EtsTable *t, int64_t value) {
     EtsEntry *e = (EtsEntry *)GC_MALLOC(sizeof(EtsEntry));
     if (e == NULL) return;
     e->value = value;
-    e->key = tash_term_tuple_get(value, 0);
+    e->key = stone_term_tuple_get(value, 0);
     e->next = NULL;
     if (t->tail != NULL) t->tail->next = e;
     else t->head = e;
@@ -3168,7 +3168,7 @@ static void ets_append_locked(EtsTable *t, int64_t value) {
     t->count++;
 }
 
-int64_t tash_ets_create(void *name, void *kind) {
+int64_t stone_ets_create(void *name, void *kind) {
     const char *n = str_data_safe(name);
     int64_t nlen = str_len_safe(name);
     const char *k = str_data_safe(kind);
@@ -3206,7 +3206,7 @@ int64_t tash_ets_create(void *name, void *kind) {
     return id;
 }
 
-int64_t tash_ets_find(void *name) {
+int64_t stone_ets_find(void *name) {
     const char *n = str_data_safe(name);
     int64_t nlen = str_len_safe(name);
     pthread_mutex_lock(&g_ets_lock);
@@ -3216,7 +3216,7 @@ int64_t tash_ets_find(void *name) {
     return id;
 }
 
-int8_t tash_ets_delete(int64_t id) {
+int8_t stone_ets_delete(int64_t id) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable **pp = &g_ets_tables;
     while (*pp != NULL) {
@@ -3235,27 +3235,27 @@ int8_t tash_ets_delete(int64_t id) {
     return 0;
 }
 
-void *tash_ets_name(int64_t id) {
+void *stone_ets_name(int64_t id) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
-    void *out = tash_str_new(t != NULL ? t->name : "", t != NULL ? (int64_t)strlen(t->name) : 0);
+    void *out = stone_str_new(t != NULL ? t->name : "", t != NULL ? (int64_t)strlen(t->name) : 0);
     pthread_mutex_unlock(&g_ets_lock);
     return out;
 }
 
-void *tash_ets_kind(int64_t id) {
+void *stone_ets_kind(int64_t id) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
     const char *k = t != NULL ? ets_kind_name(t->kind) : "deleted";
-    void *out = tash_str_new(k, (int64_t)strlen(k));
+    void *out = stone_str_new(k, (int64_t)strlen(k));
     pthread_mutex_unlock(&g_ets_lock);
     return out;
 }
 
-int8_t tash_ets_insert(int64_t id, int64_t term) {
+int8_t stone_ets_insert(int64_t id, int64_t term) {
     int64_t key = ets_uint_key(term);
     if (key == 0) return 0;
-    int64_t cloned = (int64_t)(intptr_t)tash_term_clone((void *)(intptr_t)term);
+    int64_t cloned = (int64_t)(intptr_t)stone_term_clone((void *)(intptr_t)term);
     if (cloned == 0) return 0;
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
@@ -3268,7 +3268,7 @@ int8_t tash_ets_insert(int64_t id, int64_t term) {
         EtsEntry *prev = NULL;
         while (*pp != NULL) {
             EtsEntry *e = *pp;
-            if (tash_term_equal(key, e->key)) {
+            if (stone_term_equal(key, e->key)) {
                 *pp = e->next;
                 t->count--;
                 if (t->tail == e) t->tail = prev;
@@ -3281,7 +3281,7 @@ int8_t tash_ets_insert(int64_t id, int64_t term) {
     } else if (t->kind == ETS_KIND_BAG) {
         EtsEntry *e = t->head;
         while (e != NULL) {
-            if (tash_term_equal(key, e->key) && tash_term_equal(cloned, e->value)) {
+            if (stone_term_equal(key, e->key) && stone_term_equal(cloned, e->value)) {
                 pthread_mutex_unlock(&g_ets_lock);
                 return 1;
             }
@@ -3295,14 +3295,14 @@ int8_t tash_ets_insert(int64_t id, int64_t term) {
     return 1;
 }
 
-int64_t tash_ets_lookup_count(int64_t id, int64_t key) {
+int64_t stone_ets_lookup_count(int64_t id, int64_t key) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
     int64_t n = 0;
     if (t != NULL && key != 0) {
         EtsEntry *e = t->head;
         while (e != NULL) {
-            if (tash_term_equal(key, e->key)) n++;
+            if (stone_term_equal(key, e->key)) n++;
             e = e->next;
         }
     }
@@ -3310,7 +3310,7 @@ int64_t tash_ets_lookup_count(int64_t id, int64_t key) {
     return n;
 }
 
-int64_t tash_ets_lookup_at(int64_t id, int64_t key, int64_t index) {
+int64_t stone_ets_lookup_at(int64_t id, int64_t key, int64_t index) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
     int64_t out = 0;
@@ -3318,9 +3318,9 @@ int64_t tash_ets_lookup_at(int64_t id, int64_t key, int64_t index) {
         EtsEntry *e = t->head;
         int64_t i = 0;
         while (e != NULL) {
-            if (tash_term_equal(key, e->key)) {
+            if (stone_term_equal(key, e->key)) {
                 if (i == index) {
-                    out = (int64_t)(intptr_t)tash_term_clone((void *)(intptr_t)e->value);
+                    out = (int64_t)(intptr_t)stone_term_clone((void *)(intptr_t)e->value);
                     break;
                 }
                 i++;
@@ -3332,15 +3332,15 @@ int64_t tash_ets_lookup_at(int64_t id, int64_t key, int64_t index) {
     return out;
 }
 
-int64_t tash_ets_get(int64_t id, int64_t key) {
-    return tash_ets_lookup_at(id, key, 0);
+int64_t stone_ets_get(int64_t id, int64_t key) {
+    return stone_ets_lookup_at(id, key, 0);
 }
 
-int8_t tash_ets_member(int64_t id, int64_t key) {
-    return tash_ets_lookup_count(id, key) > 0 ? 1 : 0;
+int8_t stone_ets_member(int64_t id, int64_t key) {
+    return stone_ets_lookup_count(id, key) > 0 ? 1 : 0;
 }
 
-int64_t tash_ets_count(int64_t id) {
+int64_t stone_ets_count(int64_t id) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
     int64_t n = t != NULL ? t->count : 0;
@@ -3348,7 +3348,7 @@ int64_t tash_ets_count(int64_t id) {
     return n;
 }
 
-int64_t tash_ets_delete_key(int64_t id, int64_t key) {
+int64_t stone_ets_delete_key(int64_t id, int64_t key) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
     int64_t removed = 0;
@@ -3357,7 +3357,7 @@ int64_t tash_ets_delete_key(int64_t id, int64_t key) {
         EtsEntry *prev = NULL;
         while (*pp != NULL) {
             EtsEntry *e = *pp;
-            if (tash_term_equal(key, e->key)) {
+            if (stone_term_equal(key, e->key)) {
                 *pp = e->next;
                 removed++;
                 t->count--;
@@ -3372,7 +3372,7 @@ int64_t tash_ets_delete_key(int64_t id, int64_t key) {
     return removed;
 }
 
-int8_t tash_ets_delete_term(int64_t id, int64_t term) {
+int8_t stone_ets_delete_term(int64_t id, int64_t term) {
     if (term == 0) return 0;
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
@@ -3382,7 +3382,7 @@ int8_t tash_ets_delete_term(int64_t id, int64_t term) {
         EtsEntry *prev = NULL;
         while (*pp != NULL) {
             EtsEntry *e = *pp;
-            if (tash_term_equal(term, e->value)) {
+            if (stone_term_equal(term, e->value)) {
                 *pp = e->next;
                 removed++;
                 t->count--;
@@ -3397,7 +3397,7 @@ int8_t tash_ets_delete_term(int64_t id, int64_t term) {
     return removed > 0 ? 1 : 0;
 }
 
-int64_t tash_ets_delete_all(int64_t id) {
+int64_t stone_ets_delete_all(int64_t id) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
     int64_t removed = 0;
@@ -3409,11 +3409,11 @@ int64_t tash_ets_delete_all(int64_t id) {
     return removed;
 }
 
-int64_t tash_ets_all_count(int64_t id) {
-    return tash_ets_count(id);
+int64_t stone_ets_all_count(int64_t id) {
+    return stone_ets_count(id);
 }
 
-int64_t tash_ets_all_at(int64_t id, int64_t index) {
+int64_t stone_ets_all_at(int64_t id, int64_t index) {
     pthread_mutex_lock(&g_ets_lock);
     EtsTable *t = ets_find_locked(id);
     int64_t out = 0;
@@ -3424,7 +3424,7 @@ int64_t tash_ets_all_at(int64_t id, int64_t index) {
             e = e->next;
             i++;
         }
-        if (e != NULL) out = (int64_t)(intptr_t)tash_term_clone((void *)(intptr_t)e->value);
+        if (e != NULL) out = (int64_t)(intptr_t)stone_term_clone((void *)(intptr_t)e->value);
     }
     pthread_mutex_unlock(&g_ets_lock);
     return out;

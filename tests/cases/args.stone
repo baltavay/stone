@@ -1,0 +1,52 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+def add(a : Int, b : Int = 5, c : Int = 10) : Int
+  a + b + c
+end
+puts add(1)
+puts add(1, 2)
+puts add(1, c: 20)
+puts add(c: 3, a: 4)
+
+def k(a : Int, *, b : Int = 2, c : Int) : Int
+  a + b + c
+end
+puts k(1, c: 5)
+puts k(1, b: 4, c: 5)
+
+def scale(a : Int, b : Int = a * 2) : Int
+  a + b
+end
+puts scale(3)
+puts scale(3, b: 4)
+
+module Box
+  x : Int
+  y : Int = 9
+
+  def initialize(@x : Int, @y : Int = 3)
+  end
+
+  def sum : Int
+    @x + @y + default_val
+  end
+
+  def default_val(extra : Int = 1) : Int
+    extra
+  end
+end
+b = Box.new(10)
+puts b.sum
+b2 = Box.new(x: 5, y: 7)
+puts b2.sum
+puts b.default_val
+puts b.default_val(extra: 4)
+
+module M
+  v : Int = 5
+
+  def show(extra : Int = @v) : Int
+    extra
+  end
+end
+m = M.new
+puts m.show

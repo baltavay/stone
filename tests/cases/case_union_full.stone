@@ -1,0 +1,73 @@
+# stonefmt: disable Style/OneModulePerFile (multi-module fixture)
+module A
+  x : Int
+
+  def initialize(@x : Int)
+  end
+end
+
+module B
+  y : Int
+
+  def initialize(@y : Int)
+  end
+end
+
+module C
+  z : Int
+
+  def initialize(@z : Int)
+  end
+end
+
+alias U = A | B | C
+
+def make(n : Int) : U
+  case n
+  when 1
+    A.new(10)
+  when 2
+    B.new(20)
+  else
+    C.new(30)
+  end
+end
+
+def describe(u : U) : String
+  case u
+  when A
+    "a=#{u.x}"
+  when B, C
+    "bc"
+  else
+    "none"
+  end
+end
+puts describe(make(1))
+puts describe(make(2))
+puts describe(make(3))
+
+v : U = A.new(5)
+r = case v
+when A
+  "A"
+when B
+  "B"
+when C
+  "C"
+end
+puts r
+
+# case expression with nested if expression branch
+n : Int32 = 2
+val = case n
+when 2
+  if n > 1
+    "yes"
+  else
+    "no"
+  end
+else
+  "other"
+end
+puts val

@@ -1,0 +1,182 @@
+# stonefmt: disable Style/OneModulePerFile
+require "std/web"
+require "std/env"
+root = Std::Env.get("STONE_SPEC_WEB_TMP")
+
+module AddHeader
+  include Std::Web::Middleware
+  def call(ctx : Std::Web::Context, nxt : Proc(Void))
+    ctx.header("X-MW", "outer")
+    nxt.call()
+    ctx.header("X-After", "done")
+  end
+end
+
+module ApiAuth
+  include Std::Web::Middleware
+  def call(ctx : Std::Web::Context, nxt : Proc(Void))
+    if ctx.query_param("token") != "ok"
+      ctx.halt(401, "unauthorized")
+      return
+    end
+    nxt.call()
+  end
+end
+
+module MvcView
+  include Std::Web::View
+  ctx : Std::Web::Context
+  def initialize(@ctx : Std::Web::Context)
+  end
+  def render : String
+    "<p>" + h(@ctx.query_param("name")) + "</p>"
+  end
+end
+
+module MvcController
+  include Std::Web::Controller
+  ctx : Std::Web::Context
+  def initialize(@ctx : Std::Web::Context)
+  end
+  def show
+    render_html(MvcView.new(@ctx).render)
+  end
+end
+
+module MvcModel
+  include Std::Web::Model
+  db : Int
+  table : String
+  def initialize(@db : Int)
+    @table = "widgets"
+  end
+end
+
+app = Std::Web::Application.new
+app.use(AddHeader.new())
+app.static(root + "/public")
+
+app.get("/mvc") do |ctx|
+  MvcController.new(ctx).show
+end
+
+app.get("/mvc/model") do |ctx|
+  res = Std::Sqlite.open(root + "/mvc.db")
+  if res.ok?
+    model = MvcModel.new(res.value)
+    ctx.text("widgets=" + model.scalar("select count(*) from widgets"))
+  else
+    ctx.text("db-error")
+  end
+end
+
+app.before_routing do |ctx|
+  if ctx.query_param("halt") == "1"
+    ctx.halt(403, "stopped")
+  end
+  if ctx.query_param("override") == "patch"
+    ctx.set_effective_method("PATCH")
+  end
+end
+
+app.get("/") do |ctx|
+  ctx.html("home")
+end
+
+app.get("/users/:id") do |ctx|
+  ctx.text("user " + ctx.path_param("id") + " q=" + ctx.query_param("q") + " cookie=" + ctx.cookie("a"))
+end
+
+app.patch("/users/:id") do |ctx|
+  ctx.text("patched " + ctx.path_param("id"))
+end
+
+app.get("/users/new") do |ctx|
+  ctx.text("new user")
+end
+
+app.get("/files/*path") do |ctx|
+  ctx.text("file=" + ctx.path_param("path"))
+end
+
+app.post("/form") do |ctx|
+  ctx.text("name=" + ctx.form_param("name"))
+end
+
+app.post("/form/multi") do |ctx|
+  f = Std::Http::Multipart.file(ctx.body, ctx.content_type, "file")
+  tags = Std::Http::Multipart.values(ctx.body, ctx.content_type, "tag")
+  ctx.text("name=" + ctx.form_param("name") + "|tags=#{tags.length}:#{tags[0]}|file=" + f.filename + "|data=" + f.data)
+end
+
+app.delete("/method-form") do |ctx|
+  ctx.text("override " + ctx.effective_method + " " + ctx.method)
+end
+
+app.put("/method-multi") do |ctx|
+  ctx.text("override " + ctx.effective_method + " " + ctx.method)
+end
+
+app.get("/pathnorm/:id") do |ctx|
+  ctx.text("path=" + ctx.path)
+end
+
+app.any("/any") do |ctx|
+  ctx.text("any " + ctx.effective_method + " " + ctx.method)
+end
+
+app.get("/redir") do |ctx|
+  ctx.set_cookie("sid", "abc")
+  ctx.redirect("/")
+end
+
+app.get("/json") do |ctx|
+  v = Std::Json.object_new()
+  Std::Json.object_set(v, "ok", Std::Json.from_bool(true))
+  ctx.json_value(v)
+end
+
+app.get("/headers") do |ctx|
+  h = ctx.request_headers
+  ctx.set_header("X-Replaced", "one")
+  ctx.set_header("x-replaced", "two")
+  ctx.add_header("X-Multi-Out", "a")
+  ctx.add_header("X-Multi-Out", "b")
+  ctx.header("X-Append", "c")
+  ctx.remove_header("X-Gone")
+  has = "no"
+  has = "yes" if ctx.has_request_header?("x-test")
+  n = h.all("x-multi").length
+  ctx.text("x=" + ctx.request_header("X-TEST") + "|m=" + h.get("x-multi") + "|n=#{n}|has=" + has)
+end
+
+app.get("/cookies") do |ctx|
+  ctx.set_cookie("pref", "dark mode", "/", 3600, true, true, "Strict", "example.test")
+  opts = Std::Http::CookieOptions.new("/app", "", -1, false, true, "Lax")
+  ctx.set_cookie_options("opt", "a b", opts)
+  ctx.clear_cookie("old")
+  jar = ctx.cookie_jar
+  has = "no"
+  has = "yes" if ctx.has_cookie?("lang")
+  ctx.text("lang=" + ctx.cookie("lang") + "|jar=" + jar.get("lang") + "|has=" + has)
+end
+
+app.get("/boom") do |ctx|
+  raise "bad"
+end
+
+api = app.scope("/api")
+api.use(ApiAuth.new())
+api.before do |ctx|
+  ctx.header("X-API", "1")
+end
+api.get("/items/:id") do |ctx|
+  ctx.json_string("{\"id\":\"" + ctx.path_param("id") + "\"}")
+end
+
+app.not_found do |ctx|
+  ctx.response.status = 404
+  ctx.html("custom-404")
+end
+
+app.run(18044)

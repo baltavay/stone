@@ -1,2 +1,0 @@
-# Public entry point for `Std::Time` (defined in ./system/time.tash).
-require "./system/time.tash"
