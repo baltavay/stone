@@ -1779,6 +1779,38 @@ void tash_cache_clear(void) {
     pthread_mutex_unlock(&g_cache_lock);
 }
 
+static int tash_cache_key_has_prefix(void *key, const char *prefix, size_t plen) {
+    if (key == NULL || key == TASH_CACHE_TOMB || plen == 0) return 0;
+    TashString *k = (TashString *)key;
+    if (k->len < (int64_t)plen || k->data == NULL) return 0;
+    return memcmp(k->data, prefix, plen) == 0;
+}
+
+void tash_cache_clear_prefix(void *prefix) {
+    if (prefix == NULL) return;
+    TashString *p = (TashString *)prefix;
+    if (p->len <= 0 || p->data == NULL) return;
+    size_t plen = (size_t)p->len;
+    pthread_mutex_lock(&g_cache_lock);
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        TashCacheEntry *e = &g_cache[i];
+        if (tash_cache_key_has_prefix(e->key, p->data, plen)) {
+            e->key = TASH_CACHE_TOMB;
+            e->value = NULL;
+            e->expires = 0;
+        }
+    }
+    for (int i = 0; i < TASH_CACHE_MAX; i++) {
+        TashHandleCacheEntry *e = &g_handle_cache[i];
+        if (tash_cache_key_has_prefix(e->key, p->data, plen)) {
+            e->key = TASH_CACHE_TOMB;
+            e->value = NULL;
+            e->expires = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_cache_lock);
+}
+
 int64_t tash_handle_cache_get(void *key) {
     if (key == NULL) return 0;
     int64_t now = (int64_t)time(NULL);

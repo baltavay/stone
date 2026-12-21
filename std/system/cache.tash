@@ -1,4 +1,4 @@
 # In-process page cache intrinsic.
-# API: get(key) -> String, set(key, value), clear.
+# API: get(key) -> String, set(key, value), clear, clear_prefix(prefix).
 module Std::Cache
 end

@@ -109,6 +109,23 @@ describe "std" do
     end
   end
 
+  it "clears only cache entries with the requested prefix" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/cache_prefix.tash"
+      text = "require \"std/cache\"\n"
+      text = text + "Std::Cache.set(\"keep|one\", \"alpha\")\n"
+      text = text + "Std::Cache.set(\"drop|one\", \"beta\")\n"
+      text = text + "Std::Cache.set(\"drop|two\", \"gamma\")\n"
+      text = text + "Std::Cache.clear_prefix(\"drop|\")\n"
+      text = text + "puts Std::Cache.get(\"keep|one\")\n"
+      text = text + "puts Std::Cache.get(\"drop|one\")\n"
+      text = text + "puts Std::Cache.get(\"drop|two\")\n"
+      SpecHelper.write(src, text)
+      expected = "alpha"
+      SpecHelper.check_program(tmp, "cache_prefix", src, expected, false)
+    end
+  end
+
   it "reports a missing std module" do
     SpecHelper.with_tmp do |tmp|
       src = tmp + "/missing.tash"

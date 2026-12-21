@@ -421,6 +421,7 @@ int64_t tash_app_db(void);
 void *tash_cache_get(void *key);
 void tash_cache_set(void *key, void *value);
 void tash_cache_clear(void);
+void tash_cache_clear_prefix(void *prefix);
 int64_t tash_handle_cache_get(void *key);
 void tash_handle_cache_set(void *key, int64_t value);
 void *tash_app_root(void);
