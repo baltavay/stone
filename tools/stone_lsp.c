@@ -415,7 +415,7 @@ static bool dir_requires_target(const char *dir, const char *target, int depth) 
                 }
             } else if (S_ISREG(st.st_mode)) {
                 size_t fl = strlen(full);
-                if (fl >= 5 && strcmp(full + fl - 5, ".stone") == 0) {
+                if (fl >= 6 && strcmp(full + fl - 6, ".stone") == 0) {
                     char *rf = path_real_dup(full);
                     found = path_requires_target(rf, target, depth + 1);
                     free(rf);
@@ -1160,6 +1160,18 @@ static const char *hover_doc(const char *word) {
         { "Proc", "Proc(Args..., Ret): first-class callable closure" },
         { "module_def", "module Name: define a namespace, mixin, or value type" },
         { "abstract", "abstract def: trait method contract in a module" },
+        { "before_action", "before_action :method, only: %i[show edit]: run a controller guard before matching actions" },
+        { "after_action", "after_action :method, only: %i[create update]: run a controller hook after matching actions" },
+        { "around_action", "around_action :method, only: %i[show]: wrap matching controller actions" },
+        { "skip_before_action", "skip_before_action :method, only: %i[...]: skip a controller before filter" },
+        { "skip_after_action", "skip_after_action :method, only: %i[...]: skip a controller after filter" },
+        { "allow_unauthenticated_access", "allow_unauthenticated_access only: %i[new create]: skip require_authentication for actions" },
+        { "task", "task \"name\", \"description\" do ... end: declare a rake-style task" },
+        { "validates", "validates :field, presence: true: declare model validation rules" },
+        { "scope", "scope :name, ...: declare a chainable model query scope" },
+        { "belongs_to", "belongs_to :name, class_name:, foreign_key: ...: declare a model association" },
+        { "has_many", "has_many :name, class_name:, foreign_key: ...: declare a model association" },
+        { "has_one", "has_one :name, class_name:, foreign_key: ...: declare a model association" },
         { "include", "include Mixin: compose a module's instance methods" },
         { "extend", "extend Mixin: compose a module's type methods" },
         { "where", "forall T where T includes M: generic constraint clause" },
@@ -2255,7 +2267,15 @@ static void handle_completion(const char *msg, const char *id_raw) {
         "Result", "Option", "Ok", "Err", "Some", "None", "panic", "puts",
         "Int", "Int32", "Int64", "Float", "Float64", "Bool", "String", "Void",
         "Array", "Slice", "Hash", "Proc",
+        "before_action", "after_action", "around_action", "prepend_before_action",
+        "append_before_action", "skip_before_action", "skip_after_action",
+        "allow_unauthenticated_access", "validates", "scope", "belongs_to",
+        "has_many", "has_one", "task",
         NULL
+    };
+    static const char *ops[] = {
+        "||=", "&&=", "**=", "**", "<=>", "===", "<<=", ">>=", "<<", ">>",
+        "&=", "|=", "^=", "&", "|", "^", "~", NULL
     };
     Buf b;
     memset(&b, 0, sizeof(b));
@@ -2265,6 +2285,11 @@ static void handle_completion(const char *msg, const char *id_raw) {
         buf_puts(&b, "{\"label\":");
         buf_json_string(&b, items[i]);
         buf_puts(&b, ",\"kind\":14}");
+    }
+    for (int i = 0; ops[i]; i++) {
+        buf_puts(&b, ",{\"label\":");
+        buf_json_string(&b, ops[i]);
+        buf_puts(&b, ",\"kind\":24}");
     }
     buf_puts(&b, "]");
     send_response_raw(id_raw, b.data);

@@ -65,9 +65,17 @@ typedef enum TokenKind {
     TK_PLUS,
     TK_MINUS,
     TK_STAR,
+    TK_STARSTAR,
     TK_SLASH,
     TK_PERCENT,
+    TK_AMP,
+    TK_CARET,
+    TK_LSHIFT,
+    TK_RSHIFT,
+    TK_TILDE,
     TK_EQEQ,
+    TK_EQEQEQ,
+    TK_SPACESHIP,
     TK_NE,
     TK_LT,
     TK_LE,
@@ -75,12 +83,20 @@ typedef enum TokenKind {
     TK_GE,
     TK_ANDAND,
     TK_OROR,
+    TK_OROR_ASSIGN,
+    TK_ANDAND_ASSIGN,
     TK_BANG,
     TK_PLUSEQ,
     TK_MINUSEQ,
     TK_STAREQ,
+    TK_STARSTAREQ,
     TK_SLASHEQ,
-    TK_PERCENTEQ
+    TK_PERCENTEQ,
+    TK_AMPEQ,
+    TK_PIPEEQ,
+    TK_CARETEQ,
+    TK_LSHIFTEQ,
+    TK_RSHIFTEQ
 } TokenKind;
 
 typedef struct RawStringPart {
@@ -164,6 +180,7 @@ typedef enum ExprKind {
     EX_ARRAY_LIT,
     EX_HASH_LIT,
     EX_INDEX,
+    EX_ASSIGN,
     EX_NAMED_ARG
 } ExprKind;
 
@@ -204,6 +221,7 @@ struct Expr {
         struct { Expr **items; int count; } array_lit;
         struct { Expr **keys; Expr **values; int count; } hash_lit;
         struct { Expr *obj; Expr *index; Expr *slice_end; bool is_slice; bool inclusive; } index_expr;
+        struct { Expr *target; char *op; Expr *value; } assign_expr;
         struct { char *name; Expr *value; } named_arg;
     } u;
 };
@@ -273,6 +291,7 @@ typedef struct DefDecl {
     Constraint *constraints;
     int constraint_count;
     int line;
+    bool synthetic;
 } DefDecl;
 
 typedef struct FieldDecl {
@@ -281,6 +300,51 @@ typedef struct FieldDecl {
     struct Expr *default_expr;
     int line;
 } FieldDecl;
+
+typedef struct TaskDecl {
+    char *name;
+    char *description;
+    DefDecl *method;
+    int line;
+} TaskDecl;
+
+typedef struct OrmAssociation {
+    char *kind;        /* belongs_to, has_many, has_one */
+    char *name;        /* association method name */
+    char *class_name;  /* optional class_name override */
+    char *foreign_key; /* optional foreign_key override */
+    char *primary_key; /* optional primary_key override */
+    char *through;     /* optional through association */
+    char *source;      /* optional through source association */
+    char *source_type; /* optional through source type */
+    char *dependent;   /* optional destroy/delete/delete_all/nullify/restrict_* */
+    char *as;          /* optional polymorphic as name */
+    char *foreign_type;/* optional polymorphic foreign_type column */
+    char *inverse_of;  /* accepted metadata */
+    char *counter_cache; /* true or custom column */
+    char *touch;       /* true or custom column */
+    char *scope;       /* optional SQL condition */
+    bool polymorphic;
+    bool optional;
+    bool validate;
+    bool autosave;
+    int line;
+} OrmAssociation;
+
+typedef struct OrmColumnAlias {
+    char *field_name;
+    char *column_name;
+    int line;
+} OrmColumnAlias;
+
+typedef struct OrmScope {
+    char *name;
+    char *conditions;
+    char *order;
+    int limit;
+    int offset;
+    int line;
+} OrmScope;
 
 typedef struct ModuleDecl {
     char *name;
@@ -300,10 +364,33 @@ typedef struct ModuleDecl {
     int type_method_count;
     int type_method_cap;
     char **type_params;
+    char **type_param_defaults;
+    char **type_param_constraints;
     int type_param_count;
     char **type_args;
     int type_arg_count;
+    StmtList body_stmts;
     int line;
+
+    /* Optional ActiveRecord-style model metadata (table / primary_key macros). */
+    char *orm_table;
+    char *orm_primary_key;
+    char *migration_version;
+    struct OrmAssociation *orm_associations;
+    int orm_association_count;
+    int orm_association_cap;
+    OrmColumnAlias *orm_column_aliases;
+    int orm_column_alias_count;
+    int orm_column_alias_cap;
+    char **orm_virtual_fields;
+    int orm_virtual_field_count;
+    int orm_virtual_field_cap;
+    OrmScope *orm_scopes;
+    int orm_scope_count;
+    int orm_scope_cap;
+    TaskDecl *tasks;
+    int task_count;
+    int task_cap;
 
     /* filled by semantic resolution */
     int resolve_state;
@@ -313,6 +400,7 @@ typedef struct ModuleDecl {
     int resolved_type_method_count;
     int struct_size;
     int type_id;
+    bool included_as_mixin;
 } ModuleDecl;
 
 typedef struct MethodEntry {

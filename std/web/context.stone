@@ -78,6 +78,8 @@ module Std::Web::Context
     @response = @http.response
     @method = Std::Web::Params.normalize_method(@request.method)
     @effective_method = @method
+    # Decode the path exactly once here; route matching splits these decoded
+    # segments without running URL decoding a second time.
     @path = Std::Web::Params.normalize_path(Std::Url.decode(@request.path))
     @query = @request.query
     @body = @request.body

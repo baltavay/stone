@@ -118,8 +118,10 @@ static bool is_space_before_paren_keyword(const char *s) {
 
 static bool is_binary_op(const char *s) {
     static const char *const ops[] = {
-        "==", "!=", "<=", ">=", "&&", "||", "+", "-", "*", "/", "%", "<", ">",
-        "=", "+=", "-=", "*=", "/=", "%=", "|", "=>", NULL
+        "==", "!=", "===", "<=>", "<=", ">=", "<<", ">>", "&&", "||",
+        "+", "-", "*", "**", "/", "%", "&", "|", "^", "<", ">",
+        "=", "+=", "-=", "*=", "**=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=",
+        "&&=", "||=", "=>", NULL
     };
     for (int i = 0; ops[i]; i++) {
         if (strcmp(s, ops[i]) == 0) return true;
@@ -137,11 +139,42 @@ static bool ends_operand(const Tok *t) {
 
 static bool token_is_unary(const Tok *cur, const Tok *prev) {
     if (!cur || cur->kind != TK_OP) return false;
-    if (strcmp(cur->text, "!") == 0) return true;
+    if (strcmp(cur->text, "!") == 0 || strcmp(cur->text, "~") == 0) return true;
     if (strcmp(cur->text, "-") == 0 || strcmp(cur->text, "+") == 0) {
         return !ends_operand(prev);
     }
     return false;
+}
+
+static void scan_percent_array(const char *s, size_t *pi, int *pline, int *pcol, bool *bad) {
+    size_t i = *pi;
+    int line = *pline;
+    int col = *pcol;
+    i += 3; /* %i[ or %w[ */
+    col += 3;
+    bool closed = false;
+    while (s[i]) {
+        char c = s[i];
+        if (c == ']') {
+            i++;
+            col++;
+            closed = true;
+            break;
+        }
+        if (c == '\n') {
+            line++;
+            col = 0;
+            i++;
+            *bad = true;
+            continue;
+        }
+        i++;
+        col++;
+    }
+    if (!closed) *bad = true;
+    *pi = i;
+    *pline = line;
+    *pcol = col;
 }
 
 static void scan_string(const char *s, size_t *pi, int *pline, int *pcol, bool *bad) {
@@ -222,6 +255,7 @@ static TokList tokenize(const char *src) {
     size_t slen = strlen(src);
     size_t i = 0;
     int line = 0, col = 0;
+    bool block_pipe_open = false;
     while (src[i]) {
         unsigned char c = (unsigned char)src[i];
         if (c == ' ' || c == '\t' || c == '\r') {
@@ -234,6 +268,7 @@ static TokList tokenize(const char *src) {
             tok_push(&tl, t);
             line++;
             col = 0;
+            block_pipe_open = false;
             i++;
             continue;
         }
@@ -250,6 +285,15 @@ static TokList tokenize(const char *src) {
             size_t start = i;
             int start_line = line, start_col = col;
             scan_string(src, &i, &line, &col, &tl.bad);
+            char *txt = strndup(src + start, i - start);
+            Tok t = { TK_STRING, txt, start_line, start_col, col };
+            tok_push(&tl, t);
+            continue;
+        }
+        if (c == '%' && (src[i + 1] == 'i' || src[i + 1] == 'w') && src[i + 2] == '[') {
+            size_t start = i;
+            int start_line = line, start_col = col;
+            scan_percent_array(src, &i, &line, &col, &tl.bad);
             char *txt = strndup(src + start, i - start);
             Tok t = { TK_STRING, txt, start_line, start_col, col };
             tok_push(&tl, t);
@@ -297,6 +341,20 @@ static TokList tokenize(const char *src) {
             Tok t = { TK_PUNCT, xstrdup("..."), line, col, col + 3 };
             tok_push(&tl, t); i += 3; col += 3; continue;
         }
+        if (i + 2 < slen) {
+            const char *three = src + i;
+            static const char *const three_ops[] = {
+                "**=", "<=>", "===", "<<=", ">>=", "||=", "&&=", NULL
+            };
+            bool matched = false;
+            for (int k = 0; three_ops[k]; k++) {
+                if (strncmp(three, three_ops[k], 3) == 0) {
+                    Tok t = { TK_OP, xstrdup(three_ops[k]), line, col, col + 3 };
+                    tok_push(&tl, t); i += 3; col += 3; matched = true; break;
+                }
+            }
+            if (matched) continue;
+        }
         if (i + 1 < slen) {
             const char *two = src + i;
             if (strncmp(two, "..", 2) == 0 || strncmp(two, "::", 2) == 0) {
@@ -304,7 +362,8 @@ static TokList tokenize(const char *src) {
                 tok_push(&tl, t); i += 2; col += 2; continue;
             }
             static const char *const two_ops[] = {
-                "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=",
+                "==", "!=", "<=", ">=", "<<", ">>", "&&", "||",
+                "+=", "-=", "*=", "**", "/=", "%=", "&=", "|=", "^=",
                 "=>", NULL
             };
             bool matched = false;
@@ -316,7 +375,24 @@ static TokList tokenize(const char *src) {
             }
             if (matched) continue;
         }
-        const char *ops = "+-*/%<>=!";
+        if (c == '|') {
+            bool is_block_pipe = false;
+            if (block_pipe_open) {
+                block_pipe_open = false;
+                is_block_pipe = true;
+            } else if (tl.count > 0 && tl.items[tl.count - 1].kind == TK_WORD &&
+                       strcmp(tl.items[tl.count - 1].text, "do") == 0 &&
+                       tl.items[tl.count - 1].line == line) {
+                block_pipe_open = true;
+                is_block_pipe = true;
+            }
+            Tok t = { is_block_pipe ? TK_PUNCT : TK_OP, xstrdup("|"), line, col, col + 1 };
+            tok_push(&tl, t);
+            i++;
+            col++;
+            continue;
+        }
+        const char *ops = "+-*/%<>=!&^~";
         char buf[2] = { (char)c, '\0' };
         if (strchr(ops, (int)c)) {
             Tok t = { TK_OP, xstrdup(buf), line, col, col + 1 };
@@ -404,24 +480,11 @@ static bool need_space(const Tok *prev, const Tok *cur, bool prev_unary, bool cu
     return false;
 }
 
-static bool tokens_start_def(Tok **toks, int n) {
-    int i = 0;
-    while (i < n && toks[i]->kind == TK_WORD &&
-           (strcmp(toks[i]->text, "private") == 0 ||
-            strcmp(toks[i]->text, "public") == 0 ||
-            strcmp(toks[i]->text, "protected") == 0 ||
-            strcmp(toks[i]->text, "abstract") == 0)) {
-        i++;
-    }
-    return i < n && toks[i]->kind == TK_WORD && strcmp(toks[i]->text, "def") == 0;
-}
-
 static void render_tokens(SB *out, Tok **toks, int n, int indent) {
     for (int i = 0; i < indent * 2; i++) sb_putc(out, ' ');
     const Tok *prev = NULL;
     bool prev_unary = false;
     bool pipe_open = false;
-    bool def_line = tokens_start_def(toks, n);
     int paren_depth = 0;
     for (int i = 0; i < n; i++) {
         Tok *t = toks[i];
@@ -458,7 +521,7 @@ static void render_tokens(SB *out, Tok **toks, int n, int indent) {
             }
         }
         if (t->kind == TK_PUNCT && strcmp(t->text, ":") == 0 &&
-            !def_line && paren_depth > 0 && prev && prev->kind == TK_WORD) {
+            prev && prev->kind == TK_WORD && prev->end_col == t->col) {
             sp = false;
         }
         if (sp) sb_putc(out, ' ');
@@ -848,7 +911,7 @@ static bool is_space_after_keyword(const char *s) {
 
 static bool is_condition_op(const char *s) {
     static const char *const ops[] = {
-        "==", "!=", "<=", ">=", "<", ">", "&&", "||", "!", NULL
+        "==", "!=", "===", "<=>", "<=", ">=", "<", ">", "&&", "||", "!", NULL
     };
     for (int i = 0; ops[i]; i++) {
         if (strcmp(s, ops[i]) == 0) return true;
@@ -858,7 +921,8 @@ static bool is_condition_op(const char *s) {
 
 static bool is_assignment_op(const char *s) {
     static const char *const ops[] = {
-        "=", "+=", "-=", "*=", "/=", "%=", NULL
+        "=", "+=", "-=", "*=", "**=", "/=", "%=", "&=", "|=", "^=",
+        "<<=", ">>=", "&&=", "||=", NULL
     };
     for (int i = 0; ops[i]; i++) {
         if (strcmp(s, ops[i]) == 0) return true;
@@ -917,7 +981,8 @@ static bool condition_starts_negated(const TokList *tl, int kw_index) {
 
 static bool is_identical_operand_op(const char *s) {
     static const char *const ops[] = {
-        "==", "!=", "<=", ">=", "<", ">", "&&", "||", "+", "-", "*", "/", "%", NULL
+        "==", "!=", "===", "<=>", "<=", ">=", "<<", ">>", "<", ">", "&&", "||",
+        "+", "-", "*", "**", "/", "%", "&", "|", "^", NULL
     };
     for (int i = 0; ops[i]; i++) {
         if (strcmp(s, ops[i]) == 0) return true;
@@ -1353,8 +1418,7 @@ StoneLintDiag *stone_lint_source(const char *source, int *out_count) {
                           "space missing after comma");
             }
         }
-        if (t->kind == TK_OP && is_binary_op(t->text) && !unary && !keyword_star &&
-            strcmp(t->text, "|") != 0) {
+        if (t->kind == TK_OP && is_binary_op(t->text) && !unary && !keyword_star) {
             if (prev && prev->line == t->line && prev->end_col < t->col &&
                 prev->kind != TK_COMMENT) {
                 /* Whitespace existed on the same line. */
@@ -1722,13 +1786,13 @@ StoneLintDiag *stone_lint_source(const char *source, int *out_count) {
                 }
             }
             if (cur_def && k + 1 < end && tl.items[k + 1].kind == TK_OP &&
-                strcmp(tl.items[k + 1].text, "=") == 0) {
+                is_assignment_op(tl.items[k + 1].text)) {
                 metric_add_local(cur_def, w);
             }
             bool prev_expr = false;
             for (int q = k - 1; q >= start; q--) {
                 if (tl.items[q].kind == TK_COMMENT) break;
-                prev_expr = (tl.items[q].kind == TK_OP && strcmp(tl.items[q].text, "=") == 0) ||
+                prev_expr = (tl.items[q].kind == TK_OP && is_assignment_op(tl.items[q].text)) ||
                             (tl.items[q].kind == TK_PUNCT && strcmp(tl.items[q].text, "(") == 0);
                 break;
             }

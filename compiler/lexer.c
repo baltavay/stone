@@ -48,9 +48,17 @@ const char *token_kind_name(TokenKind k) {
         case TK_PLUS: return "+";
         case TK_MINUS: return "-";
         case TK_STAR: return "*";
+        case TK_STARSTAR: return "**";
         case TK_SLASH: return "/";
         case TK_PERCENT: return "%";
+        case TK_AMP: return "&";
+        case TK_CARET: return "^";
+        case TK_LSHIFT: return "<<";
+        case TK_RSHIFT: return ">>";
+        case TK_TILDE: return "~";
         case TK_EQEQ: return "==";
+        case TK_EQEQEQ: return "===";
+        case TK_SPACESHIP: return "<=>";
         case TK_NE: return "!=";
         case TK_LT: return "<";
         case TK_LE: return "<=";
@@ -58,12 +66,20 @@ const char *token_kind_name(TokenKind k) {
         case TK_GE: return ">=";
         case TK_ANDAND: return "&&";
         case TK_OROR: return "||";
+        case TK_OROR_ASSIGN: return "||=";
+        case TK_ANDAND_ASSIGN: return "&&=";
         case TK_BANG: return "!";
         case TK_PLUSEQ: return "+=";
         case TK_MINUSEQ: return "-=";
         case TK_STAREQ: return "*=";
+        case TK_STARSTAREQ: return "**=";
         case TK_SLASHEQ: return "/=";
         case TK_PERCENTEQ: return "%=";
+        case TK_AMPEQ: return "&=";
+        case TK_PIPEEQ: return "|=";
+        case TK_CARETEQ: return "^=";
+        case TK_LSHIFTEQ: return "<<=";
+        case TK_RSHIFTEQ: return ">>=";
     }
     return "?";
 }
@@ -316,7 +332,9 @@ TokenList *lex_source(const char *src, int base_line) {
             if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_MINUSEQ, "-="); i += 2; }
             else { EMIT(TK_MINUS, "-"); i++; }
         } else if (c == '*') {
-            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_STAREQ, "*="); i += 2; }
+            if (i + 2 < n && src[i + 1] == '*' && src[i + 2] == '=') { EMIT(TK_STARSTAREQ, "**="); i += 3; }
+            else if (i + 1 < n && src[i + 1] == '*') { EMIT(TK_STARSTAR, "**"); i += 2; }
+            else if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_STAREQ, "*="); i += 2; }
             else { EMIT(TK_STAR, "*"); i++; }
         } else if (c == '/') {
             if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_SLASHEQ, "/="); i += 2; }
@@ -325,24 +343,39 @@ TokenList *lex_source(const char *src, int base_line) {
             if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_PERCENTEQ, "%="); i += 2; }
             else { EMIT(TK_PERCENT, "%"); i++; }
         } else if (c == '=') {
-            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_EQEQ, "=="); i += 2; }
+            if (i + 2 < n && src[i + 1] == '=' && src[i + 2] == '=') { EMIT(TK_EQEQEQ, "==="); i += 3; }
+            else if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_EQEQ, "=="); i += 2; }
             else if (i + 1 < n && src[i + 1] == '>') { EMIT(TK_FATARROW, "=>"); i += 2; }
             else { EMIT(TK_EQUALS, "="); i++; }
         } else if (c == '!') {
             if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_NE, "!="); i += 2; }
             else { EMIT(TK_BANG, "!"); i++; }
         } else if (c == '<') {
-            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_LE, "<="); i += 2; }
+            if (i + 2 < n && src[i + 1] == '=' && src[i + 2] == '>') { EMIT(TK_SPACESHIP, "<=>"); i += 3; }
+            else if (i + 2 < n && src[i + 1] == '<' && src[i + 2] == '=') { EMIT(TK_LSHIFTEQ, "<<="); i += 3; }
+            else if (i + 1 < n && src[i + 1] == '<') { EMIT(TK_LSHIFT, "<<"); i += 2; }
+            else if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_LE, "<="); i += 2; }
             else { EMIT(TK_LT, "<"); i++; }
         } else if (c == '>') {
-            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_GE, ">="); i += 2; }
+            if (i + 2 < n && src[i + 1] == '>' && src[i + 2] == '=') { EMIT(TK_RSHIFTEQ, ">>="); i += 3; }
+            else if (i + 1 < n && src[i + 1] == '>') { EMIT(TK_RSHIFT, ">>"); i += 2; }
+            else if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_GE, ">="); i += 2; }
             else { EMIT(TK_GT, ">"); i++; }
         } else if (c == '&') {
-            if (i + 1 < n && src[i + 1] == '&') { EMIT(TK_ANDAND, "&&"); i += 2; }
-            else fatal_line(line, "unexpected '&' (use '&&' for logical and)");
+            if (i + 2 < n && src[i + 1] == '&' && src[i + 2] == '=') { EMIT(TK_ANDAND_ASSIGN, "&&="); i += 3; }
+            else if (i + 1 < n && src[i + 1] == '&') { EMIT(TK_ANDAND, "&&"); i += 2; }
+            else if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_AMPEQ, "&="); i += 2; }
+            else { EMIT(TK_AMP, "&"); i++; }
         } else if (c == '|') {
-            if (i + 1 < n && src[i + 1] == '|') { EMIT(TK_OROR, "||"); i += 2; }
+            if (i + 2 < n && src[i + 1] == '|' && src[i + 2] == '=') { EMIT(TK_OROR_ASSIGN, "||="); i += 3; }
+            else if (i + 1 < n && src[i + 1] == '|') { EMIT(TK_OROR, "||"); i += 2; }
+            else if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_PIPEEQ, "|="); i += 2; }
             else { EMIT(TK_PIPE, "|"); i++; }
+        } else if (c == '^') {
+            if (i + 1 < n && src[i + 1] == '=') { EMIT(TK_CARETEQ, "^="); i += 2; }
+            else { EMIT(TK_CARET, "^"); i++; }
+        } else if (c == '~') {
+            EMIT(TK_TILDE, "~"); i++;
         } else {
             fatal_line(line, "unexpected character '%c'", (char)c);
         }

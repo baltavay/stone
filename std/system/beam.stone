@@ -1,0 +1,12 @@
+# Marker module that enables preemptive process ticks and stack guards.
+# Requiring `std/beam` makes the compiler emit `stone_process_tick` checks;
+# programs that do not load this module keep the zero-overhead default.
+require "./process.stone"
+
+module Std::Beam
+
+  # Returns true when the program opted into BEAM-style process preemption.
+  def self.preemptive? : Bool
+    true
+  end
+end

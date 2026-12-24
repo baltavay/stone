@@ -1,0 +1,2 @@
+# Opt-in BEAM-style preemptive scheduling for lightweight processes.
+require "./system/beam.stone"

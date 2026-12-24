@@ -38,6 +38,37 @@ describe "tooling" do
     end
   end
 
+  it "emits process ticks only when std/beam is required" do
+    SpecHelper.with_tmp do |tmp|
+      body = "def looped(n : Int) : Int\n  i = 0\n  while i < n\n    i = i + 1\n  end\n  i\nend\n\nputs looped(3)\n"
+      plain_src = tmp + "/plain.stone"
+      beam_src = tmp + "/beam.stone"
+      SpecHelper.write(plain_src, body)
+      SpecHelper.write(beam_src, "require \"std/beam\"\n\n" + body)
+      plain = tmp + "/plain.c"
+      pre = tmp + "/pre.c"
+      r1 = SpecHelper.run(SpecHelper.stonec + " --emit-c " + SpecHelper.quote(plain_src) + " -o " + SpecHelper.quote(plain))
+      r2 = SpecHelper.run(SpecHelper.stonec + " --emit-c " + SpecHelper.quote(beam_src) + " -o " + SpecHelper.quote(pre))
+      expect(r1.ok?).to be_true
+      expect(r2.ok?).to be_true
+      expect(SpecHelper.count_occurrences(SpecHelper.read(plain), "stone_process_tick")).to eq(0)
+      expect(SpecHelper.count_occurrences(SpecHelper.read(pre), "stone_process_tick") > 0).to be_true
+    end
+  end
+
+  it "runs lightweight processes without process ticks by default" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/proc_default.stone"
+      SpecHelper.write(src, "require \"std/process\"\n\nmain = Std::Process.current\nStd::Process.spawn do\n  Std::Process.send(main, \"ok\")\nend\nreply = Std::Process.receive_timeout(2000)\nputs reply.value\n")
+      bin = tmp + "/proc_default"
+      build = SpecHelper.stonec_build(src, bin, false)
+      expect(build.ok?).to be_true
+      r = SpecHelper.run(SpecHelper.quote(bin))
+      expect(r.ok?).to be_true
+      expect(r.output).to eq("ok")
+    end
+  end
+
   it "prints completion timing unless JSON diagnostics are requested" do
     SpecHelper.with_tmp do |tmp|
       good = tmp + "/good.stone"
@@ -105,6 +136,56 @@ describe "tooling" do
       expect(out.contains("no top-level statements")).to be_false
       expect(out).to contain("\"uri\":\"file://" + lib + "\"")
       expect(out).to contain("\"uri\":\"file://" + mod + "\"")
+    end
+  end
+
+  it "formats and lints percent array literals and callback DSL calls" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/percent_arrays.stone"
+      spec = SpecHelper.read(SpecHelper.fixture("spec/fixtures/tooling/percent_arrays.stone"))
+      SpecHelper.write(path, spec)
+      r = SpecHelper.run(SpecHelper.quote(SpecHelper.fmt_bin) + " " + SpecHelper.quote(path))
+      expect(r.ok?).to be_true
+      expect(r.output).to eq(spec.strip())
+      lint = SpecHelper.run(SpecHelper.quote(SpecHelper.fmt_bin) + " --lint " + SpecHelper.quote(path))
+      expect(lint.output).to eq("")
+    end
+  end
+
+  it "formats, lints, and hovers rake task declarations" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/rake_tasks.stone"
+      spec = SpecHelper.read(SpecHelper.fixture("spec/fixtures/tooling/rake_tasks.stone"))
+      SpecHelper.write(path, spec)
+      r = SpecHelper.run(SpecHelper.quote(SpecHelper.fmt_bin) + " --check " + SpecHelper.quote(path))
+      expect(r.ok?).to be_true
+      lint = SpecHelper.run(SpecHelper.quote(SpecHelper.fmt_bin) + " --lint " + SpecHelper.quote(path))
+      expect(lint.output).to eq("")
+      uri = "file://" + path
+      msgs = Array(String).new
+      msgs.push(SpecHelper.lsp_did_open(uri, spec))
+      msgs.push(SpecHelper.lsp_request(2, "textDocument/hover", SpecHelper.lsp_position(uri, 2, 3)))
+      msgs.push(SpecHelper.lsp_request(3, "textDocument/completion", SpecHelper.lsp_position(uri, 2, 0)))
+      out = SpecHelper.lsp_exchange(tmp, msgs)
+      expect(out).to contain("rake-style task")
+      expect(out).to contain("\"label\":\"task\"")
+    end
+  end
+
+  it "highlights percent arrays and controller DSL calls through LSP" do
+    SpecHelper.with_tmp do |tmp|
+      path = tmp + "/lsp_dsl.stone"
+      text = SpecHelper.read(SpecHelper.fixture("spec/fixtures/tooling/percent_arrays.stone"))
+      SpecHelper.write(path, text)
+      uri = "file://" + path
+      msgs = Array(String).new
+      msgs.push(SpecHelper.lsp_did_open(uri, text))
+      msgs.push(SpecHelper.lsp_request(2, "textDocument/hover", SpecHelper.lsp_position(uri, 1, 4)))
+      msgs.push(SpecHelper.lsp_request(3, "textDocument/completion", SpecHelper.lsp_position(uri, 1, 0)))
+      out = SpecHelper.lsp_exchange(tmp, msgs)
+      expect(out).to contain("before_action")
+      expect(out).to contain("run a controller guard")
+      expect(out).to contain("\"label\":\"before_action\"")
     end
   end
 

@@ -284,6 +284,9 @@ typedef struct FuncSpec {
     int param_count;
     bool is_main;
     bool has_env;
+    bool is_http_handler;
+    bool has_http_env;
+    tyg_sym http_env_sym;
     BlockSpec *block;
     int state; /* 1 queued, 2 emitting, 3 done */
 } FuncSpec;
@@ -314,6 +317,8 @@ typedef struct Compiler {
     int runtime_count;
     int runtime_cap;
     int anon_counter;
+    bool preemptive_processes;
+    bool has_script_entry;
     StrLitEntry *strlits;
     size_t strlit_count;
     size_t strlit_cap;
@@ -473,6 +478,9 @@ static int split_type_args(const char *inside, char ***out_args) {
 static ModuleDecl *instantiate_generic_module(Compiler *c, ModuleDecl *tmpl,
                                               char **type_args, int type_arg_count, int line);
 static void resolve_module(Compiler *c, ModuleDecl *m);
+static MethodEntry *resolved_find(MethodEntry *entries, int count, const char *name);
+static void cg_module_add_method(DefDecl ***arr, int *count, int *cap, DefDecl *d);
+static void cg_module_add_field(ModuleDecl *m, FieldDecl f);
 static void cg_module_add_field(ModuleDecl *m, FieldDecl f);
 
 static bool module_is_trait(const ModuleDecl *m) {
@@ -486,6 +494,20 @@ static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst
     bool found = false;
     Type st = subst_lookup(subst, name, &found);
     if (found) return st;
+    if (name[0] == ':' && name[1] == ':') {
+        const char *abs = name + 2;
+        if (strcmp(abs, "Int") == 0 || strcmp(abs, "Int64") == 0) return ty_int64();
+        if (strcmp(abs, "Int32") == 0) return ty_int32();
+        if (strcmp(abs, "Float") == 0 || strcmp(abs, "Float64") == 0) return ty_float64();
+        if (strcmp(abs, "Bool") == 0) return ty_bool();
+        if (strcmp(abs, "String") == 0) return ty_string();
+        if (strcmp(abs, "Symbol") == 0) return ty_symbol();
+        AliasDecl *aa = program_find_alias(c->prog, abs);
+        if (aa != NULL) return resolve_alias(c, aa, depth, line);
+        ModuleDecl *am = program_find_module(c->prog, abs);
+        if (am != NULL) return module_is_trait(am) ? ty_trait(am->name) : ty_module(am->name);
+        fatal_line(line, "unknown type '::%s'", abs);
+    }
     size_t nlen = strlen(name);
     if (nlen > 7 && strncmp(name, "Result(", 7) == 0 && name[nlen - 1] == ')') {
         char *inner = xstrndup(name + 7, nlen - 8);
@@ -541,6 +563,9 @@ static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst
         Type *types = xcalloc((size_t)count, sizeof(Type));
         for (int i = 0; i < count; i++) {
             types[i] = resolve_type_depth(c, args[i], subst, line, depth + 1);
+            if (i < count - 1 && types[i].kind == TY_VOID) {
+                fatal_line(line, "Proc parameter cannot have type Void");
+            }
         }
         Type p = ty_proc(types, count);
         free(types);
@@ -573,7 +598,11 @@ static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst
                 char **canonical = xcalloc((size_t)count, sizeof(char *));
                 for (int i = 0; i < count; i++) {
                     Type at = resolve_type_depth(c, raw[i], subst, line, depth + 1);
-                    canonical[i] = xstrdup(type_str(at));
+                    if (at.kind == TY_MODULE || at.kind == TY_TRAIT) {
+                        canonical[i] = (at.name[0] == ':') ? xstrdup(at.name) : xasprintf("::%s", at.name);
+                    } else {
+                        canonical[i] = xstrdup(type_str(at));
+                    }
                 }
                 ModuleDecl *inst = instantiate_generic_module(c, tmpl, canonical, count, line);
                 return module_is_trait(inst) ? ty_trait(inst->name) : ty_module(inst->name);
@@ -587,6 +616,99 @@ static Type resolve_type_depth(Compiler *c, const char *name, const Subst *subst
 
 static Type resolve_type(Compiler *c, const char *name, const Subst *subst, int line) {
     return resolve_type_depth(c, name, subst, line, 0);
+}
+
+static char *companion_view_module_name(const char *scope) {
+    if (scope == NULL || scope[0] == '\0') return NULL;
+    const char *base = scope;
+    for (const char *p = scope; *p != '\0'; p++) {
+        if (p[0] == ':' && p[1] == ':') {
+            base = p + 2;
+            p++;
+        }
+    }
+    size_t blen = strlen(base);
+    const char *suffix = "Controller";
+    size_t slen = strlen(suffix);
+    if (blen <= slen || strcmp(base + blen - slen, suffix) != 0) return NULL;
+    StrBuf sb;
+    sb_init(&sb);
+    size_t prefix_len = (size_t)(base - scope);
+    for (size_t i = 0; i < prefix_len; i++) sb_putc(&sb, scope[i]);
+    for (size_t i = 0; i < blen - slen; i++) sb_putc(&sb, base[i]);
+    sb_puts(&sb, "View");
+    return sb_take(&sb);
+}
+
+static char *action_view_module_name(const char *scope, const char *action) {
+    if (scope == NULL || scope[0] == '\0' || action == NULL || action[0] == '\0') return NULL;
+    const char *base = scope;
+    for (const char *p = scope; *p != '\0'; p++) {
+        if (p[0] == ':' && p[1] == ':') {
+            base = p + 2;
+            p++;
+        }
+    }
+    size_t blen = strlen(base);
+    const char *suffix = "Controller";
+    size_t slen = strlen(suffix);
+    if (blen <= slen || strcmp(base + blen - slen, suffix) != 0) return NULL;
+    StrBuf sb;
+    sb_init(&sb);
+    size_t prefix_len = (size_t)(base - scope);
+    for (size_t i = 0; i < prefix_len; i++) sb_putc(&sb, scope[i]);
+    for (size_t i = 0; i < blen - slen; i++) sb_putc(&sb, base[i]);
+    bool cap = true;
+    for (const char *p = action; *p != '\0'; p++) {
+        if (*p == '_' || *p == '-' || *p == ' ') {
+            cap = true;
+            continue;
+        }
+        char ch = *p;
+        if (cap && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+        sb_putc(&sb, ch);
+        cap = false;
+    }
+    sb_puts(&sb, "View");
+    return sb_take(&sb);
+}
+
+static ModuleDecl *instantiate_omitted_generic(Compiler *c, ModuleDecl *tmpl,
+                                               const char *scope, int line) {
+    int count = tmpl->type_param_count;
+    char **canonical = xcalloc((size_t)count, sizeof(char *));
+    char *companion_name = companion_view_module_name(scope);
+    ModuleDecl *companion = companion_name != NULL ? program_find_module(c->prog, companion_name) : NULL;
+    if (companion != NULL && companion->type_param_count == 0) {
+        resolve_module(c, companion);
+        const char *constraint = (tmpl->type_param_constraints != NULL) ? tmpl->type_param_constraints[0] : NULL;
+        if (constraint != NULL && !module_includes(c, companion, constraint, 0)) companion = NULL;
+    } else {
+        companion = NULL;
+    }
+    const char *saved_scope = c->scope;
+    c->scope = tmpl->name;
+    for (int i = 0; i < count; i++) {
+        if (i == 0 && companion != NULL && companion->type_param_count == 0) {
+            canonical[i] = xstrdup(companion->name);
+            continue;
+        }
+        char *def = (tmpl->type_param_defaults != NULL) ? tmpl->type_param_defaults[i] : NULL;
+        if (def == NULL) {
+            c->scope = saved_scope;
+            free(companion_name);
+            free(canonical);
+            fatal_line(line, "module '%s' expects %d type argument(s), got 0",
+                       tmpl->name, count);
+        }
+        Type dt = resolve_type_depth(c, def, NULL, line, 0);
+        canonical[i] = xstrdup(type_str(dt));
+    }
+    c->scope = saved_scope;
+    free(companion_name);
+    ModuleDecl *inst = instantiate_generic_module(c, tmpl, canonical, count, line);
+    free(canonical);
+    return inst;
 }
 
 static ModuleDecl *find_module_spec(Compiler *c, const char *scope, const char *name, int line) {
@@ -611,14 +733,22 @@ static ModuleDecl *find_module_spec(Compiler *c, const char *scope, const char *
                 c->scope = scope;
                 for (int i = 0; i < count; i++) {
                     Type at = resolve_type_depth(c, raw[i], NULL, line, 0);
-                    canonical[i] = xstrdup(type_str(at));
+                    if (at.kind == TY_MODULE || at.kind == TY_TRAIT) {
+                        canonical[i] = (at.name[0] == ':') ? xstrdup(at.name) : xasprintf("::%s", at.name);
+                    } else {
+                        canonical[i] = xstrdup(type_str(at));
+                    }
                 }
                 c->scope = saved_scope;
                 return instantiate_generic_module(c, tmpl, canonical, count, line);
             }
         }
     }
-    return find_module_scoped(c->prog, scope, name);
+    ModuleDecl *omitted = find_module_scoped(c->prog, scope, name);
+    if (omitted != NULL && omitted->type_param_count > 0) {
+        return instantiate_omitted_generic(c, omitted, scope, line);
+    }
+    return omitted;
 }
 
 static bool module_includes(Compiler *c, ModuleDecl *m, const char *mixin, int depth) {
@@ -740,6 +870,10 @@ static void ivar_walk_expr(ModuleDecl *m, Expr *e, bool allow_fields) {
             ivar_walk_expr(m, e->u.binary.left, allow_fields);
             ivar_walk_expr(m, e->u.binary.right, allow_fields);
             break;
+        case EX_ASSIGN:
+            ivar_walk_expr(m, e->u.assign_expr.target, allow_fields);
+            ivar_walk_expr(m, e->u.assign_expr.value, allow_fields);
+            break;
         case EX_CALL:
             for (int i = 0; i < e->u.call.argc; i++) ivar_walk_expr(m, e->u.call.args[i], allow_fields);
             break;
@@ -835,12 +969,17 @@ static void resolved_add(ModuleDecl *m, MethodEntry **entries, int *count, int *
     (*entries)[(*count)++] = e;
 }
 
-static Type resolve_owner_type(Compiler *c, ModuleDecl *owner, const char *type_name, int line) {
+static Type resolve_decl_type(Compiler *c, ModuleDecl *owner, const char *type_name,
+                              const Subst *subst, int line) {
     const char *saved_scope = c->scope;
     c->scope = owner != NULL ? owner->name : NULL;
-    Type t = type_name != NULL ? resolve_type(c, type_name, NULL, line) : ty_void();
+    Type t = type_name != NULL ? resolve_type(c, type_name, subst, line) : ty_void();
     c->scope = saved_scope;
     return t;
+}
+
+static Type resolve_owner_type(Compiler *c, ModuleDecl *owner, const char *type_name, int line) {
+    return resolve_decl_type(c, owner, type_name, NULL, line);
 }
 
 static bool defs_match_signature(Compiler *c, ModuleDecl *expected_owner, DefDecl *expected,
@@ -898,6 +1037,1253 @@ static void validate_module_traits(Compiler *c, ModuleDecl *m) {
     }
 }
 
+static void collect_module_body_stmts(Compiler *c, ModuleDecl *m, ModuleDecl **visited, int *vcount, StmtList *out) {
+    for (int i = 0; i < *vcount; i++) {
+        if (visited[i] == m) return;
+    }
+    visited[*vcount] = m;
+    (*vcount)++;
+    for (int i = 0; i < m->include_count; i++) {
+        ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
+        if (inc != NULL && inc != m) collect_module_body_stmts(c, inc, visited, vcount, out);
+    }
+    for (int i = 0; i < m->body_stmts.count; i++) {
+        stmt_list_push(out, m->body_stmts.items[i]);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* ActiveRecord-style model generation (Mountain::Record)             */
+/* ------------------------------------------------------------------ */
+
+static void orm_sb_putf(StrBuf *sb, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    va_list ap2;
+    va_copy(ap2, ap);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n < 0) n = 0;
+    char *buf = xcalloc((size_t)n + 1, 1);
+    vsnprintf(buf, (size_t)n + 1, fmt, ap2);
+    va_end(ap2);
+    sb_putn(sb, buf, (size_t)n);
+    free(buf);
+}
+
+static void orm_sb_quote(StrBuf *sb, const char *s) {
+    sb_putc(sb, '"');
+    for (const char *p = s ? s : ""; *p; p++) {
+        if (*p == '\\' || *p == '"') sb_putc(sb, '\\');
+        sb_putc(sb, *p);
+    }
+    sb_putc(sb, '"');
+}
+
+static int orm_type_kind(const char *type_name) {
+    if (type_name == NULL) return -1;
+    const char *p = type_name;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strcmp(p, "String") == 0) return 0;
+    if (strcmp(p, "Int") == 0 || strcmp(p, "Int64") == 0 || strcmp(p, "Int32") == 0) return 1;
+    if (strcmp(p, "Bool") == 0) return 2;
+    if (strcmp(p, "Float") == 0 || strcmp(p, "Float64") == 0) return 3;
+    return -1;
+}
+
+static bool orm_internal_field(const char *name) {
+    static const char *const internal[] = {
+        "validation_rules", "validation_errors", "validations_configured",
+        "mountain_module_dsl_ran",
+        "model_cb_list", "model_around_list", "model_skip_list",
+        "model_cb_ready", "model_cb_halted", "model_cb_success", "model_cb_int_result",
+        NULL
+    };
+    for (int i = 0; internal[i] != NULL; i++) {
+        if (strcmp(name, internal[i]) == 0) return true;
+    }
+    return false;
+}
+
+static char *orm_default_table_name(const char *module_name) {
+    const char *base = module_name;
+    for (const char *p = module_name; *p; p++) {
+        if (p[0] == ':' && p[1] == ':') {
+            base = p + 2;
+            p++;
+        }
+    }
+    StrBuf snake;
+    sb_init(&snake);
+    for (const char *p = base; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (isupper(ch) && snake.len > 0) {
+            unsigned char prev = (unsigned char)p[-1];
+            unsigned char next = (unsigned char)p[1];
+            if (islower(prev) || isdigit(prev) || (isupper(prev) && islower(next))) {
+                sb_putc(&snake, '_');
+            }
+        }
+        sb_putc(&snake, (char)tolower(ch));
+    }
+    char *s = sb_take(&snake);
+    if (s == NULL) s = xstrdup("records");
+    size_t len = strlen(s);
+    bool es = false;
+    if (len >= 2 && ((s[len - 2] == 'c' && s[len - 1] == 'h') ||
+                     (s[len - 2] == 's' && s[len - 1] == 'h'))) {
+        es = true;
+    } else if (len > 0 && (s[len - 1] == 's' || s[len - 1] == 'x' || s[len - 1] == 'z')) {
+        es = true;
+    }
+    if (len >= 2 && s[len - 1] == 'y') {
+        char prev = s[len - 2];
+        if (prev != 'a' && prev != 'e' && prev != 'i' && prev != 'o' && prev != 'u') {
+            char *out = xasprintf("%.*sies", (int)(len - 1), s);
+            free(s);
+            return out;
+        }
+    }
+    char *out = es ? xasprintf("%ses", s) : xasprintf("%ss", s);
+    free(s);
+    return out;
+}
+
+typedef struct OrmFieldInfo {
+    const char *name;
+    const char *column_name;
+    const char *type_name;
+    int kind;
+    bool is_column;
+    bool writable;
+} OrmFieldInfo;
+
+static int orm_field_index(OrmFieldInfo *fields, int count, const char *name) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(fields[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+static const char *orm_model_column_name(ModuleDecl *m, const char *field) {
+    for (int i = 0; i < m->orm_column_alias_count; i++) {
+        if (strcmp(m->orm_column_aliases[i].field_name, field) == 0) {
+            return m->orm_column_aliases[i].column_name;
+        }
+    }
+    return field;
+}
+
+static bool orm_model_field_virtual(ModuleDecl *m, const char *field) {
+    for (int i = 0; i < m->orm_virtual_field_count; i++) {
+        if (strcmp(m->orm_virtual_fields[i], field) == 0) return true;
+    }
+    return false;
+}
+
+static char *orm_association_target(Compiler *c, ModuleDecl *m, OrmAssociation *a);
+static char *orm_association_foreign_key(ModuleDecl *m, OrmAssociation *a);
+
+static OrmFieldInfo *orm_find_field_or_column(OrmFieldInfo *fields, int count, const char *name) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(fields[i].name, name) == 0 ||
+            strcmp(fields[i].column_name, name) == 0) return &fields[i];
+    }
+    return NULL;
+}
+
+static OrmAssociation *orm_find_association(ModuleDecl *m, const char *name) {
+    for (int i = 0; i < m->orm_association_count; i++) {
+        if (strcmp(m->orm_associations[i].name, name) == 0) {
+            return &m->orm_associations[i];
+        }
+    }
+    return NULL;
+}
+
+static char *orm_module_table_name(ModuleDecl *m) {
+    if (m->orm_table != NULL && m->orm_table[0] != '\0') {
+        return xstrdup(m->orm_table);
+    }
+    return orm_default_table_name(m->name);
+}
+
+static char *orm_ident_sql(const char *name) {
+    StrBuf sb;
+    sb_init(&sb);
+    sb_putc(&sb, '"');
+    for (const char *p = name ? name : ""; *p; p++) {
+        if (*p == '"') sb_putc(&sb, '"');
+        sb_putc(&sb, *p);
+    }
+    sb_putc(&sb, '"');
+    char *out = sb_take(&sb);
+    return out ? out : xstrdup("\"\"");
+}
+
+static void orm_emit_quote_ident_call(StrBuf *sb, const char *col) {
+    sb_puts(sb, "Mountain::ORM.quote_ident(");
+    orm_sb_quote(sb, col);
+    sb_putc(sb, ')');
+}
+
+static void orm_emit_field_sql_expr(StrBuf *sb, OrmFieldInfo *f) {
+    if (f == NULL) {
+        sb_puts(sb, "Mountain::ORM.sql_int(0)");
+        return;
+    }
+    switch (f->kind) {
+        case 0:
+            sb_puts(sb, "Mountain::ORM.sql_value(@");
+            sb_puts(sb, f->name);
+            sb_putc(sb, ')');
+            break;
+        case 1:
+            sb_puts(sb, "Mountain::ORM.sql_int(@");
+            sb_puts(sb, f->name);
+            sb_putc(sb, ')');
+            break;
+        case 2:
+            sb_puts(sb, "Mountain::ORM.bool_to_str(@");
+            sb_puts(sb, f->name);
+            sb_putc(sb, ')');
+            break;
+        case 3:
+            sb_puts(sb, "Mountain::ORM.float_to_str(@");
+            sb_puts(sb, f->name);
+            sb_putc(sb, ')');
+            break;
+        default:
+            sb_puts(sb, "Mountain::ORM.sql_value(@");
+            sb_puts(sb, f->name);
+            sb_putc(sb, ')');
+            break;
+    }
+}
+
+static char *orm_assoc_fk_field(ModuleDecl *m, OrmAssociation *a) {
+    if (a->foreign_key != NULL && a->foreign_key[0] != '\0') return xstrdup(a->foreign_key);
+    if (a->as != NULL && a->as[0] != '\0') return xasprintf("%s_id", a->as);
+    return orm_association_foreign_key(m, a);
+}
+
+static bool orm_module_includes_record_raw(Compiler *c, ModuleDecl *m, int depth) {
+    if (depth > 32) return false;
+    for (int i = 0; i < m->include_count; i++) {
+        if (strcmp(m->includes[i], "Mountain::Record") == 0) return true;
+        ModuleDecl *inc = program_find_module(c->prog, m->includes[i]);
+        if (inc != NULL && inc != m && orm_module_includes_record_raw(c, inc, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static ModuleDecl *orm_find_target_module(Compiler *c, ModuleDecl *owner, OrmAssociation *a) {
+    char *target_name = orm_association_target(c, owner, a);
+    ModuleDecl *tm = program_find_module(c->prog, target_name);
+    free(target_name);
+    return tm;
+}
+
+#
+static void orm_emit_cell_expr_vars(StrBuf *sb, int kind, const char *res, const char *row, int col) {
+    switch (kind) {
+        case 0: orm_sb_putf(sb, "Mountain::DB.get(%s, %s, %d)", res, row, col); break;
+        case 1: orm_sb_putf(sb, "Mountain::DB.geti(%s, %s, %d)", res, row, col); break;
+        case 2: orm_sb_putf(sb, "Mountain::DB.geti(%s, %s, %d) > 0", res, row, col); break;
+        default: orm_sb_putf(sb, "Mountain::ORM.cell_float(%s, %s, %d)", res, row, col); break;
+    }
+}
+
+static void orm_emit_cell_expr(StrBuf *sb, int kind, int col) {
+    orm_emit_cell_expr_vars(sb, kind, "res", "row", col);
+}
+
+static void orm_emit_value_expr(StrBuf *sb, int kind, const char *field) {
+    switch (kind) {
+        case 0: orm_sb_putf(sb, "@%s", field); break;
+        case 1: orm_sb_putf(sb, "Mountain::ORM.int_to_str(@%s)", field); break;
+        case 2: orm_sb_putf(sb, "Mountain::ORM.bool_to_str(@%s)", field); break;
+        default: orm_sb_putf(sb, "Mountain::ORM.float_to_str(@%s)", field); break;
+    }
+}
+
+static void orm_emit_assign_expr(StrBuf *sb, int kind, const char *field) {
+    switch (kind) {
+        case 0: orm_sb_putf(sb, "attrs[\"%s\"]", field); break;
+        case 1: orm_sb_putf(sb, "attrs[\"%s\"].to_i", field); break;
+        case 2: orm_sb_putf(sb, "Mountain::ORM.str_to_bool(attrs[\"%s\"])", field); break;
+        default: orm_sb_putf(sb, "Mountain::ORM.str_to_float(attrs[\"%s\"])", field); break;
+    }
+}
+
+static const char *orm_last_segment(const char *name) {
+    const char *base = name;
+    for (const char *p = name; *p; p++) {
+        if (p[0] == ':' && p[1] == ':') {
+            base = p + 2;
+            p++;
+        }
+    }
+    return base;
+}
+
+static char *orm_snake_case(const char *name) {
+    const char *base = orm_last_segment(name);
+    StrBuf sb;
+    sb_init(&sb);
+    for (const char *p = base; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (isupper(ch) && sb.len > 0) {
+            unsigned char prev = (unsigned char)p[-1];
+            unsigned char next = (unsigned char)p[1];
+            if (islower(prev) || isdigit(prev) || (isupper(prev) && islower(next))) {
+                sb_putc(&sb, '_');
+            }
+        }
+        sb_putc(&sb, (char)tolower(ch));
+    }
+    char *out = sb_take(&sb);
+    return out ? out : xstrdup("");
+}
+
+static char *orm_singularize(const char *name) {
+    size_t len = strlen(name);
+    if (len > 3 && strcmp(name + len - 3, "ies") == 0) {
+        return xasprintf("%.*sy", (int)(len - 3), name);
+    }
+    if (len > 1 && name[len - 1] == 's' && name[len - 2] != 's') {
+        return xstrndup(name, len - 1);
+    }
+    return xstrdup(name);
+}
+
+static char *orm_camelize(const char *name) {
+    StrBuf sb;
+    sb_init(&sb);
+    bool cap = true;
+    for (const char *p = name; *p; p++) {
+        char ch = *p;
+        if (ch == '_' || ch == '-' || ch == ' ') {
+            cap = true;
+            continue;
+        }
+        if (cap && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+        sb_putc(&sb, ch);
+        cap = false;
+    }
+    char *out = sb_take(&sb);
+    return out ? out : xstrdup("");
+}
+
+static char *orm_association_target(Compiler *c, ModuleDecl *m, OrmAssociation *a) {
+    if (a->class_name != NULL && a->class_name[0] != '\0') return xstrdup(a->class_name);
+    char *sing = orm_singularize(a->name);
+    char *camel = orm_camelize(sing);
+    free(sing);
+    const char *last_ns = NULL;
+    for (const char *p = m->name; *p; p++) {
+        if (p[0] == ':' && p[1] == ':') {
+            last_ns = p + 2;
+            p++;
+        }
+    }
+    if (last_ns != NULL && last_ns > m->name) {
+        size_t prefix_len = (size_t)(last_ns - m->name);
+        char *candidate = xasprintf("%.*s%s", (int)prefix_len, m->name, camel);
+        if (program_find_module(c->prog, candidate) != NULL) {
+            free(camel);
+            return candidate;
+        }
+        free(candidate);
+    }
+    return camel;
+}
+
+static char *orm_association_foreign_key(ModuleDecl *m, OrmAssociation *a) {
+    if (a->foreign_key != NULL && a->foreign_key[0] != '\0') return xstrdup(a->foreign_key);
+    if (strcmp(a->kind, "belongs_to") == 0) return xasprintf("%s_id", a->name);
+    char *owner = orm_snake_case(m->name);
+    char *owner_sing = orm_singularize(owner);
+    char *fk = xasprintf("%s_id", owner_sing);
+    free(owner);
+    free(owner_sing);
+    return fk;
+}
+
+
+static const char *orm_module_pk_column(ModuleDecl *m, const char *requested) {
+    const char *want = (requested != NULL && requested[0] != '\0')
+                       ? requested
+                       : ((m->orm_primary_key != NULL && m->orm_primary_key[0] != '\0')
+                          ? m->orm_primary_key : "id");
+    for (int i = 0; i < m->field_count; i++) {
+        FieldDecl *f = &m->fields[i];
+        if (orm_internal_field(f->name)) continue;
+        if (strcmp(f->name, want) == 0 ||
+            strcmp(orm_model_column_name(m, f->name), want) == 0) {
+            return orm_model_column_name(m, f->name);
+        }
+    }
+    return want;
+}
+
+static char *orm_sql_string_literal(const char *text) {
+    StrBuf sb;
+    sb_init(&sb);
+    sb_putc(&sb, '\'');
+    for (const char *p = text ? text : ""; *p; p++) {
+        if (*p == '\'') sb_putc(&sb, '\'');
+        sb_putc(&sb, *p);
+    }
+    sb_putc(&sb, '\'');
+    char *out = sb_take(&sb);
+    return out ? out : xstrdup("''");
+}
+
+static void orm_emit_assoc_condition(StrBuf *expr, ModuleDecl *m,
+    OrmFieldInfo *fields, int field_count, OrmFieldInfo *owner_pk,
+    OrmAssociation *a, const char *fk_col) {
+    const char *type_col = "";
+    char *type_col_alloc = NULL;
+    const char *effective_fk = fk_col;
+    char *effective_fk_alloc = NULL;
+    if (a->kind[0] != '\0' && strcmp(a->kind, "belongs_to") == 0 && a->polymorphic) {
+        type_col_alloc = (a->foreign_type && a->foreign_type[0])
+            ? xstrdup(a->foreign_type) : xasprintf("%s_type", a->name);
+        type_col = type_col_alloc;
+    } else if (a->as != NULL && a->as[0] != '\0') {
+        effective_fk_alloc = (a->foreign_key && a->foreign_key[0])
+            ? xstrdup(a->foreign_key) : xasprintf("%s_id", a->as);
+        effective_fk = effective_fk_alloc;
+        type_col_alloc = (a->foreign_type && a->foreign_type[0])
+            ? xstrdup(a->foreign_type) : xasprintf("%s_type", a->as);
+        type_col = type_col_alloc;
+    }
+    OrmFieldInfo *key_field = owner_pk;
+    if (a->primary_key != NULL && a->primary_key[0] != '\0') {
+        OrmFieldInfo *found = orm_find_field_or_column(fields, field_count, a->primary_key);
+        if (found == NULL) {
+            fatal_line(a->line, "association '%s' primary_key '%s' is not a model field",
+                       a->name, a->primary_key);
+        }
+        key_field = found;
+    }
+    orm_emit_quote_ident_call(expr, effective_fk);
+    sb_puts(expr, " + \" = \" + ");
+    orm_emit_field_sql_expr(expr, key_field);
+    if (type_col[0] != '\0') {
+        sb_puts(expr, " + \" and \" + ");
+        orm_emit_quote_ident_call(expr, type_col);
+        sb_puts(expr, " + \" = \" + Mountain::ORM.sql_value(");
+        orm_sb_quote(expr, m->name);
+        sb_putc(expr, ')');
+    }
+    if (a->scope != NULL && a->scope[0] != '\0') {
+        char *scope_sql = xasprintf(" and (%s)", a->scope);
+        sb_puts(expr, " + ");
+        orm_sb_quote(expr, scope_sql);
+        free(scope_sql);
+    }
+    free(type_col_alloc);
+    free(effective_fk_alloc);
+}
+
+static bool orm_emit_through_condition(StrBuf *expr, Compiler *c, ModuleDecl *m,
+    OrmFieldInfo *fields, int field_count, OrmFieldInfo *owner_pk,
+    OrmAssociation *a, ModuleDecl *target_mod) {
+    if (target_mod == NULL) {
+        fatal_line(a->line, "through association '%s' target module not found", a->name);
+        return false;
+    }
+    OrmAssociation *ta = orm_find_association(m, a->through);
+    if (ta == NULL) {
+        fatal_line(a->line, "through association '%s' references unknown '%s' on '%s'",
+                   a->name, a->through, m->name);
+        return false;
+    }
+    ModuleDecl *tm = orm_find_target_module(c, m, ta);
+    if (tm == NULL) {
+        fatal_line(a->line, "through association '%s' target module for '%s' not found",
+                   a->name, a->through);
+        return false;
+    }
+    char *source_name = (a->source != NULL && a->source[0] != '\0')
+        ? xstrdup(a->source) : orm_singularize(a->name);
+    OrmAssociation *sa = orm_find_association(tm, source_name);
+    if (sa == NULL) {
+        fatal_line(a->line, "through association '%s' source '%s' not found on '%s'",
+                   a->name, source_name, tm->name);
+        free(source_name);
+        return false;
+    }
+    free(source_name);
+
+    char *through_table = orm_module_table_name(tm);
+    const char *through_pk_col = orm_module_pk_column(tm, ta->kind[0] && strcmp(ta->kind, "belongs_to") == 0 ? ta->primary_key : NULL);
+
+    char *link_prefix = NULL;
+    char *link_suffix = NULL;
+    StrBuf owner_expr;
+    sb_init(&owner_expr);
+    if (strcmp(ta->kind, "belongs_to") == 0) {
+        char *owner_fk = orm_assoc_fk_field(m, ta);
+        OrmFieldInfo *of = orm_find_field_or_column(fields, field_count, owner_fk);
+        if (of == NULL) {
+            fatal_line(ta->line, "through association '%s' foreign_key '%s' is not a model field",
+                       ta->name, owner_fk);
+            of = owner_pk;
+        }
+        StrBuf lp;
+        sb_init(&lp);
+        char *qpk = orm_ident_sql(through_pk_col);
+        sb_puts(&lp, qpk);
+        sb_puts(&lp, " = ");
+        free(qpk);
+        link_prefix = sb_take(&lp);
+        orm_emit_field_sql_expr(&owner_expr, of);
+        free(owner_fk);
+    } else {
+        char *through_fk = orm_assoc_fk_field(m, ta);
+        OrmFieldInfo *of = owner_pk;
+        if (ta->primary_key != NULL && ta->primary_key[0] != '\0') {
+            OrmFieldInfo *found = orm_find_field_or_column(fields, field_count, ta->primary_key);
+            if (found != NULL) of = found;
+        }
+        StrBuf lp;
+        sb_init(&lp);
+        char *qfk = orm_ident_sql(through_fk);
+        sb_puts(&lp, qfk);
+        sb_puts(&lp, " = ");
+        free(qfk);
+        link_prefix = sb_take(&lp);
+        orm_emit_field_sql_expr(&owner_expr, of);
+        free(through_fk);
+    }
+    StrBuf ls;
+    sb_init(&ls);
+    if (ta->scope != NULL && ta->scope[0] != '\0') {
+        sb_puts(&ls, " and (");
+        sb_puts(&ls, ta->scope);
+        sb_putc(&ls, ')');
+    }
+    if (ta->as != NULL && ta->as[0] != '\0') {
+        char *type_col = (ta->foreign_type && ta->foreign_type[0])
+            ? xstrdup(ta->foreign_type) : xasprintf("%s_type", ta->as);
+        char *qlit = orm_sql_string_literal(m->name);
+        char *qcol = orm_ident_sql(type_col);
+        sb_puts(&ls, " and ");
+        sb_puts(&ls, qcol);
+        sb_puts(&ls, " = ");
+        sb_puts(&ls, qlit);
+        free(type_col); free(qlit); free(qcol);
+    }
+    link_suffix = sb_take(&ls);
+
+    /* outer target condition */
+    char *select_col = NULL;
+    char *outer_col = NULL;
+    if (strcmp(sa->kind, "belongs_to") == 0) {
+        char *src_fk = orm_assoc_fk_field(tm, sa);
+        select_col = xstrdup(src_fk);
+        free(src_fk);
+        outer_col = xstrdup(orm_module_pk_column(target_mod, sa->primary_key));
+    } else {
+        select_col = xstrdup(through_pk_col);
+        char *src_fk = orm_assoc_fk_field(tm, sa);
+        outer_col = src_fk;
+    }
+    StrBuf prefix;
+    sb_init(&prefix);
+    char *qouter = orm_ident_sql(outer_col);
+    char *qsel = orm_ident_sql(select_col);
+    char *qtable = orm_ident_sql(through_table);
+    sb_puts(&prefix, qouter);
+    sb_puts(&prefix, " in (select ");
+    sb_puts(&prefix, qsel);
+    sb_puts(&prefix, " from ");
+    sb_puts(&prefix, qtable);
+    sb_puts(&prefix, " where ");
+    sb_puts(&prefix, link_prefix);
+    char *prefix_str = sb_take(&prefix);
+    StrBuf suffix;
+    sb_init(&suffix);
+    if (link_suffix != NULL && link_suffix[0] != '\0') {
+        sb_puts(&suffix, link_suffix);
+    }
+    if (sa->as != NULL && sa->as[0] != '\0') {
+        char *type_col = (sa->foreign_type && sa->foreign_type[0])
+            ? xstrdup(sa->foreign_type) : xasprintf("%s_type", sa->as);
+        const char *type_value = (a->source_type && a->source_type[0]) ? a->source_type : tm->name;
+        char *qcol = orm_ident_sql(type_col);
+        char *qlit = orm_sql_string_literal(type_value);
+        sb_puts(&suffix, " and ");
+        sb_puts(&suffix, qcol);
+        sb_puts(&suffix, " = ");
+        sb_puts(&suffix, qlit);
+        free(type_col); free(qcol); free(qlit);
+    }
+    sb_putc(&suffix, ')');
+    char *suffix_str = sb_take(&suffix);
+
+    orm_sb_quote(expr, prefix_str ? prefix_str : "");
+    sb_puts(expr, " + ");
+    char *oe = sb_take(&owner_expr);
+    sb_puts(expr, oe ? oe : "Mountain::ORM.sql_int(0)");
+    free(oe);
+    sb_puts(expr, " + ");
+    orm_sb_quote(expr, suffix_str ? suffix_str : "");
+    free(prefix_str);
+    free(suffix_str);
+    free(link_prefix);
+    free(link_suffix);
+    free(select_col);
+    free(outer_col);
+    free(through_table);
+    return true;
+}
+
+static void orm_emit_polymorphic_belongs_to(StrBuf *sb, Compiler *c, ModuleDecl *m,
+    OrmAssociation *a, OrmFieldInfo *fields, int field_count) {
+    char *fk = orm_assoc_fk_field(m, a);
+    char *type_col = (a->foreign_type && a->foreign_type[0])
+        ? xstrdup(a->foreign_type) : xasprintf("%s_type", a->name);
+    OrmFieldInfo *fkf = orm_find_field_or_column(fields, field_count, fk);
+    if (fkf == NULL) {
+        fatal_line(a->line, "polymorphic belongs_to '%s' foreign_key '%s' is not a model field",
+                   a->name, fk);
+    }
+    OrmFieldInfo *tf = orm_find_field_or_column(fields, field_count, type_col);
+    if (tf == NULL) {
+        fatal_line(a->line, "polymorphic belongs_to '%s' foreign_type '%s' is not a model field",
+                   a->name, type_col);
+    }
+    orm_sb_putf(sb, "  def %s : Mountain::PolymorphicRecord\n", a->name);
+    sb_puts(sb, "    attrs : Hash(String, String) = {}\n");
+    bool first = true;
+    for (int pi = 0; pi < c->prog->module_count; pi++) {
+        ModuleDecl *pm = c->prog->modules[pi];
+        if (pm->type_param_count > 0) continue;
+        if (pm->field_count == 0) continue;
+        if (!orm_module_includes_record_raw(c, pm, 0)) continue;
+        if (strcmp(pm->name, m->name) == 0) continue;
+        orm_sb_putf(sb, "    %s @%s == ", first ? "if" : "elsif", tf->name);
+        orm_sb_quote(sb, pm->name);
+        orm_sb_putf(sb, "\n      attrs = %s.find(@%s).attributes()\n", pm->name, fkf->name);
+        first = false;
+    }
+    sb_puts(sb, "    end\n");
+    orm_sb_putf(sb, "    Mountain::PolymorphicRecord.new(@%s, @%s, attrs)\n  end\n", tf->name, fkf->name);
+    free(fk);
+    free(type_col);
+}
+
+static bool orm_assoc_has_dependent(OrmAssociation *a) {
+    return a->dependent != NULL && a->dependent[0] != '\0';
+}
+
+static bool orm_assoc_has_counter(OrmAssociation *a) {
+    return a->counter_cache != NULL && a->counter_cache[0] != '\0';
+}
+
+static bool orm_assoc_has_touch(OrmAssociation *a) {
+    return a->touch != NULL && a->touch[0] != '\0';
+}
+
+static void orm_add_relation_scope_method(Compiler *c, ModuleDecl *m, OrmScope *sc) {
+    const char *saved_scope = c->scope;
+    c->scope = m->name;
+    char *rel_type_name = xasprintf("Mountain::Relation(%s)", m->name);
+    Type rt = resolve_type(c, rel_type_name, NULL, sc->line);
+    free(rel_type_name);
+    c->scope = saved_scope;
+    if (rt.kind != TY_MODULE) return;
+    ModuleDecl *rel = program_find_module(c->prog, rt.name);
+    if (rel == NULL) return;
+    for (int i = 0; i < rel->method_count; i++) {
+        if (strcmp(rel->methods[i]->name, sc->name) == 0) return;
+    }
+    StrBuf src;
+    sb_init(&src);
+    sb_puts(&src, "module __OrmScopeRelation\n  def ");
+    sb_puts(&src, sc->name);
+    sb_puts(&src, " : Mountain::Relation(");
+    sb_puts(&src, m->name);
+    sb_puts(&src, ")\n    self.where(");
+    orm_sb_quote(&src, sc->conditions ? sc->conditions : "");
+    sb_puts(&src, ", ");
+    orm_sb_quote(&src, sc->order ? sc->order : "");
+    orm_sb_putf(&src, ", %d, %d)\n  end\nend\n", sc->limit, sc->offset);
+    char *src_s = sb_take(&src);
+    ParsedUnit *unit = parse_source(src_s, "<orm-scope>");
+    free(src_s);
+    if (unit == NULL || unit->module_count < 1) return;
+    ModuleDecl *tm = unit->modules[0];
+    if (tm->method_count < 1) return;
+    DefDecl *d = tm->methods[0];
+    if (rel->method_count == rel->method_cap) {
+        rel->method_cap = rel->method_cap ? rel->method_cap * 2 : 8;
+        rel->methods = xrealloc(rel->methods, sizeof(DefDecl *) * (size_t)rel->method_cap);
+    }
+    rel->methods[rel->method_count++] = d;
+    rel->resolved_methods = xrealloc(rel->resolved_methods,
+        sizeof(MethodEntry) * (size_t)(rel->resolved_method_count + 1));
+    rel->resolved_methods[rel->resolved_method_count++] = (MethodEntry){ d->name, d, rel };
+}
+
+static bool orm_has_method(ModuleDecl *m, const char *name, bool type_method) {
+    if (type_method) {
+        for (int i = 0; i < m->type_method_count; i++) {
+            if (strcmp(m->type_methods[i]->name, name) == 0) return true;
+        }
+    } else {
+        for (int i = 0; i < m->method_count; i++) {
+            if (strcmp(m->methods[i]->name, name) == 0) return true;
+        }
+    }
+    return false;
+}
+
+static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
+    if (m->type_param_count > 0) return;
+    if (strcmp(m->name, "Mountain::Record") == 0) return;
+    if (own_field_count == 0) return;
+    if (!module_includes(c, m, "Mountain::Record", 0)) return;
+
+    bool has_secure_password = module_includes(c, m, "Mountain::HasSecurePassword", 0);
+    OrmFieldInfo *fields = NULL;
+    int field_count = 0;
+    int field_cap = 0;
+
+    /* Writable fields: own fields plus non-internal mixin fields (e.g.
+     * generated password/password_digest from has_secure_password). */
+    for (int i = 0; i < m->field_count; i++) {
+        FieldDecl *f = &m->fields[i];
+        if (orm_internal_field(f->name)) continue;
+        int kind = orm_type_kind(f->type_name);
+        if (kind < 0) {
+            if (i < own_field_count) {
+                fatal_line(f->line, "Mountain::Record model '%s' field '%s' has unsupported ORM type '%s'",
+                           m->name, f->name, f->type_name ? f->type_name : "");
+            }
+            continue;
+        }
+        if (orm_field_index(fields, field_count, f->name) >= 0) continue;
+        if (field_count == field_cap) {
+            field_cap = field_cap ? field_cap * 2 : 8;
+            fields = xrealloc(fields, sizeof(OrmFieldInfo) * (size_t)field_cap);
+        }
+        bool is_column = !orm_model_field_virtual(m, f->name) &&
+            (i < own_field_count || (has_secure_password && strcmp(f->name, "password_digest") == 0));
+        fields[field_count++] = (OrmFieldInfo){
+            f->name, orm_model_column_name(m, f->name), f->type_name, kind,
+            is_column, true
+        };
+    }
+    if (has_secure_password && orm_field_index(fields, field_count, "password_digest") < 0) {
+        int pi = -1;
+        for (int i = 0; i < m->field_count; i++) {
+            if (strcmp(m->fields[i].name, "password_digest") == 0) { pi = i; break; }
+        }
+        if (pi >= 0) {
+            int kind = orm_type_kind(m->fields[pi].type_name);
+            if (kind < 0) {
+                fatal_line(m->fields[pi].line, "Mountain::Record model '%s' password_digest must be a String",
+                           m->name);
+            }
+            if (field_count == field_cap) {
+                field_cap = field_cap ? field_cap * 2 : 8;
+                fields = xrealloc(fields, sizeof(OrmFieldInfo) * (size_t)field_cap);
+            }
+            fields[field_count++] = (OrmFieldInfo){
+                m->fields[pi].name, orm_model_column_name(m, m->fields[pi].name), m->fields[pi].type_name, kind, true, true
+            };
+        }
+    }
+
+    int column_count = 0;
+    for (int i = 0; i < field_count; i++) {
+        if (fields[i].is_column) column_count++;
+    }
+    const char *pk_requested = (m->orm_primary_key != NULL && m->orm_primary_key[0] != '\0')
+                     ? m->orm_primary_key : "id";
+    int pk_index = -1;
+    for (int i = 0; i < field_count; i++) {
+        if (fields[i].is_column &&
+            (strcmp(fields[i].name, pk_requested) == 0 ||
+             strcmp(fields[i].column_name, pk_requested) == 0)) {
+            pk_index = i;
+            break;
+        }
+    }
+    if (column_count == 0 || pk_index < 0) {
+        fatal_line(m->line, "Mountain::Record model '%s' must declare an integer primary key field '%s'",
+                   m->name, pk_requested);
+    }
+    if (fields[pk_index].kind != 1) {
+        fatal_line(m->line, "Mountain::Record model '%s' primary key '%s' must be an Int",
+                   m->name, pk_requested);
+    }
+    const char *pk = fields[pk_index].column_name;
+    const char *pk_field = fields[pk_index].name;
+
+    char *default_table = NULL;
+    const char *table = m->orm_table;
+    if (table == NULL || table[0] == '\0') {
+        default_table = orm_default_table_name(m->name);
+        table = default_table;
+    }
+
+    StrBuf sb;
+    sb_init(&sb);
+    orm_sb_putf(&sb, "module %s\n", m->name);
+
+    orm_sb_putf(&sb, "  def self.table_name : String\n    ");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, "\n  end\n");
+    orm_sb_putf(&sb, "  def self.primary_key : String\n    ");
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, "\n  end\n");
+
+    orm_sb_putf(&sb, "  def self.__orm_column_list : String\n    ");
+    StrBuf col_list;
+    sb_init(&col_list);
+    bool first_col = true;
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column) continue;
+        if (!first_col) sb_putc(&col_list, ',');
+        sb_puts(&col_list, fields[i].column_name);
+        first_col = false;
+    }
+    char *col_list_str = sb_take(&col_list);
+    orm_sb_quote(&sb, col_list_str ? col_list_str : "");
+    free(col_list_str);
+    orm_sb_putf(&sb, "\n  end\n");
+
+    /* __orm_from_row */
+    orm_sb_putf(&sb, "  def self.__orm_from_row(res : Int, row : Int) : %s\n", m->name);
+    orm_sb_putf(&sb, "    m = %s.new()\n", m->name);
+    int col_index = 0;
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column) continue;
+        orm_sb_putf(&sb, "    m.%s = ", fields[i].name);
+        orm_emit_cell_expr(&sb, fields[i].kind, col_index);
+        sb_putc(&sb, '\n');
+        col_index++;
+    }
+    orm_sb_putf(&sb, "    m\n  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_pk_value : Int\n    @%s\n  end\n", pk_field);
+    orm_sb_putf(&sb, "  def __orm_set_pk(value : Int)\n    @%s = value\n  end\n", pk_field);
+
+    orm_sb_putf(&sb, "  def __orm_column_names : Array(String)\n    [");
+    first_col = true;
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column) continue;
+        if (!first_col) sb_puts(&sb, ", ");
+        orm_sb_quote(&sb, fields[i].column_name);
+        first_col = false;
+    }
+    orm_sb_putf(&sb, "]\n  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_column_attributes : Hash(String, String)\n    out : Hash(String, String) = {}\n");
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column) continue;
+        orm_sb_putf(&sb, "    out[\"%s\"] = ", fields[i].column_name);
+        orm_emit_value_expr(&sb, fields[i].kind, fields[i].name);
+        sb_putc(&sb, '\n');
+    }
+    orm_sb_putf(&sb, "    out\n  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_assign_attributes(attrs : Hash(String, String))\n");
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].writable) continue;
+        orm_sb_putf(&sb, "    if attrs.has?(\"%s\")\n      @%s = ", fields[i].name, fields[i].name);
+        orm_emit_assign_expr(&sb, fields[i].kind, fields[i].name);
+        orm_sb_putf(&sb, "\n    end\n");
+    }
+    orm_sb_putf(&sb, "  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_validation_value(name : String) : String\n");
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].writable) continue;
+        orm_sb_putf(&sb, "    if name == \"%s\"\n      return ", fields[i].name);
+        orm_emit_value_expr(&sb, fields[i].kind, fields[i].name);
+        orm_sb_putf(&sb, "\n    end\n");
+    }
+    orm_sb_putf(&sb, "    \"\"\n  end\n");
+    orm_sb_putf(&sb, "  def read_validation_attribute(name : String) : String\n    __orm_validation_value(name)\n  end\n");
+
+    bool has_created = false;
+    bool has_updated = false;
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column) continue;
+        if (strcmp(fields[i].name, "created_at") == 0) has_created = true;
+        if (strcmp(fields[i].name, "updated_at") == 0) has_updated = true;
+    }
+    orm_sb_putf(&sb, "  def __orm_prepare_timestamps(creating : Bool)\n");
+    if (has_created || has_updated) {
+        orm_sb_putf(&sb, "    now = Mountain::ORM.now_string()\n");
+        if (has_created) {
+            orm_sb_putf(&sb, "    if creating && @created_at == \"\"\n      @created_at = now\n    end\n");
+        }
+        if (has_updated) {
+            orm_sb_putf(&sb, "    @updated_at = now\n");
+        }
+    }
+    orm_sb_putf(&sb, "  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_insert_attributes : Int\n    new_id = Mountain::ORM.insert_record(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", __orm_column_names(), __orm_column_attributes(), ");
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ")\n    if new_id > 0\n      @%s = new_id\n    end\n    new_id\n  end\n", pk_field);
+
+    orm_sb_putf(&sb, "  def __orm_update_attributes : Bool\n    Mountain::ORM.update_record(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", __orm_column_names(), __orm_column_attributes(), ");
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ", @%s)\n  end\n", pk_field);
+
+    orm_sb_putf(&sb, "  def __orm_delete_record : Bool\n    Mountain::ORM.delete_record(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", ");
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ", @%s)\n  end\n", pk_field);
+
+    orm_sb_putf(&sb, "  def __orm_reload_attributes : Bool\n    return false if @%s <= 0\n", pk_field);
+    orm_sb_putf(&sb, "    r = Mountain::ORM.select(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", %s.__orm_column_list(), Mountain::ORM.quote_ident(", m->name);
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(@%s), \"%s asc\", 1, 0)\n", pk_field, pk);
+    orm_sb_putf(&sb, "    if Mountain::DB.rows(r) <= 0\n      return false\n    end\n");
+    col_index = 0;
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column) continue;
+        orm_sb_putf(&sb, "    @%s = ", fields[i].name);
+        orm_emit_cell_expr_vars(&sb, fields[i].kind, "r", "0", col_index);
+        sb_putc(&sb, '\n');
+        col_index++;
+    }
+    orm_sb_putf(&sb, "    true\n  end\n");
+
+    /* Class-level query API */
+    orm_sb_putf(&sb, "  def self.find(id : Int) : %s\n", m->name);
+    orm_sb_putf(&sb, "    return %s.new() if id <= 0\n", m->name);
+    orm_sb_putf(&sb, "    r = Mountain::ORM.select(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", %s.__orm_column_list(), Mountain::ORM.quote_ident(", m->name);
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(id), \"%s asc\", 1, 0)\n", pk);
+    orm_sb_putf(&sb, "    if Mountain::DB.rows(r) <= 0\n      return %s.new()\n    end\n", m->name);
+    orm_sb_putf(&sb, "    %s.__orm_from_row(r, 0)\n  end\n", m->name);
+
+    orm_sb_putf(&sb, "  def self.find_by(attrs : Hash(String, String), order : String = \"%s asc\") : %s\n", pk, m->name);
+    orm_sb_putf(&sb, "    r = Mountain::ORM.select(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", %s.__orm_column_list(), Mountain::ORM.conditions_sql(attrs), order, 1, 0)\n", m->name);
+    orm_sb_putf(&sb, "    if Mountain::DB.rows(r) <= 0\n      return %s.new()\n    end\n", m->name);
+    orm_sb_putf(&sb, "    %s.__orm_from_row(r, 0)\n  end\n", m->name);
+
+    orm_sb_putf(&sb, "  def self.where(conditions : String = \"\", order : String = \"\", limit : Int = 0, offset : Int = 0) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(conditions, order, limit, offset)\n  end\n", m->name);
+
+    orm_sb_putf(&sb, "  def self.where_attributes(attrs : Hash(String, String), order : String = \"\", limit : Int = 0, offset : Int = 0) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    %s.where(Mountain::ORM.conditions_sql(attrs), order, limit, offset)\n  end\n", m->name);
+
+    orm_sb_putf(&sb, "  def self.all(order : String = \"\") : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    %s.where(\"\", order, 0, 0)\n  end\n", m->name);
+
+    orm_sb_putf(&sb, "  def self.first(order : String = \"\") : %s\n", m->name);
+    orm_sb_putf(&sb, "    return %s.where(\"\", order, 1, 0).first()\n  end\n", m->name, m->name);
+
+    orm_sb_putf(&sb, "  def self.last(order : String = \"\") : %s\n", m->name);
+    orm_sb_putf(&sb, "    return %s.where(\"\", order, 0, 0).last()\n  end\n", m->name, m->name);
+    orm_sb_putf(&sb, "  def self.count(conditions : String = \"\") : Int\n    Mountain::ORM.count_records(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", conditions)\n  end\n");
+
+    orm_sb_putf(&sb, "  def self.exists?(id : Int) : Bool\n    return false if id <= 0\n    Mountain::ORM.count_records(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", Mountain::ORM.quote_ident(");
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(id)) > 0\n  end\n");
+
+    orm_sb_putf(&sb, "  def self.exists_where?(conditions : String) : Bool\n    Mountain::ORM.count_records(");
+    orm_sb_quote(&sb, table);
+    orm_sb_putf(&sb, ", conditions) > 0\n  end\n");
+
+    for (int si = 0; si < m->orm_scope_count; si++) {
+        OrmScope *sc = &m->orm_scopes[si];
+        if (!orm_has_method(m, sc->name, true)) {
+            orm_sb_putf(&sb, "  def self.%s : Mountain::Relation(%s)\n    %s.where(", sc->name, m->name, m->name);
+            orm_sb_quote(&sb, sc->conditions ? sc->conditions : "");
+            sb_puts(&sb, ", ");
+            orm_sb_quote(&sb, sc->order ? sc->order : "");
+            orm_sb_putf(&sb, ", %d, %d)\n  end\n", sc->limit, sc->offset);
+        }
+        orm_add_relation_scope_method(c, m, sc);
+    }
+
+    orm_sb_putf(&sb, "  def self.build(attrs : Hash(String, String) = {}) : %s\n    m = %s.new()\n    m.assign_attributes(attrs)\n    m\n  end\n", m->name, m->name);
+
+    orm_sb_putf(&sb, "  def self.create(attrs : Hash(String, String) = {}) : %s\n    m = %s.build(attrs)\n    m.save()\n    m\n  end\n", m->name, m->name);
+
+    orm_sb_putf(&sb, "  def self.update(id : Int, attrs : Hash(String, String)) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.update(attrs)\n  end\n", m->name);
+
+    orm_sb_putf(&sb, "  def self.destroy(id : Int) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.destroy()\n  end\n", m->name);
+
+    OrmFieldInfo *owner_pk = &fields[pk_index];
+    bool need_before_destroy = false;
+    bool need_after_create = false;
+    bool need_after_update = false;
+    bool need_after_destroy = false;
+    for (int ai = 0; ai < m->orm_association_count; ai++) {
+        OrmAssociation *assoc = &m->orm_associations[ai];
+        ModuleDecl *target_mod = orm_find_target_module(c, m, assoc);
+        char *target = orm_association_target(c, m, assoc);
+        char *fk = orm_assoc_fk_field(m, assoc);
+        bool is_through = assoc->through != NULL && assoc->through[0] != '\0';
+        if (strcmp(assoc->kind, "belongs_to") == 0) {
+            if (assoc->polymorphic) {
+                orm_emit_polymorphic_belongs_to(&sb, c, m, assoc, fields, field_count);
+            } else if (assoc->primary_key != NULL && assoc->primary_key[0] != '\0') {
+                OrmFieldInfo *fkf = orm_find_field_or_column(fields, field_count, fk);
+                orm_sb_putf(&sb, "  def %s : %s\n    %s.where(Mountain::ORM.quote_ident(", assoc->name, target, target);
+                orm_sb_quote(&sb, assoc->primary_key);
+                sb_puts(&sb, ") + \" = \" + ");
+                orm_emit_field_sql_expr(&sb, fkf);
+                sb_puts(&sb, ").first()\n  end\n");
+            } else {
+                orm_sb_putf(&sb, "  def %s : %s\n    %s.find(@%s)\n  end\n",
+                            assoc->name, target, target, fk);
+            }
+            if (orm_assoc_has_dependent(assoc)) need_before_destroy = true;
+            if (orm_assoc_has_counter(assoc)) {
+                need_after_create = true;
+                need_after_destroy = true;
+            }
+            if (orm_assoc_has_touch(assoc)) {
+                need_after_create = true;
+                need_after_update = true;
+                need_after_destroy = true;
+            }
+        } else if (strcmp(assoc->kind, "has_many") == 0 || strcmp(assoc->kind, "has_one") == 0) {
+            StrBuf cond;
+            sb_init(&cond);
+            if (is_through) {
+                orm_emit_through_condition(&cond, c, m, fields, field_count, owner_pk, assoc, target_mod);
+            } else {
+                orm_emit_assoc_condition(&cond, m, fields, field_count, owner_pk, assoc, fk);
+            }
+            char *cond_src = sb_take(&cond);
+            if (strcmp(assoc->kind, "has_many") == 0) {
+                orm_sb_putf(&sb, "  def %s : Mountain::Relation(%s)\n    %s.where(", assoc->name, target, target);
+                sb_puts(&sb, cond_src ? cond_src : "\"\"");
+                sb_puts(&sb, ", \"\", 0, 0)\n  end\n");
+            } else {
+                orm_sb_putf(&sb, "  def %s : %s\n    %s.where(", assoc->name, target, target);
+                sb_puts(&sb, cond_src ? cond_src : "\"\"");
+                sb_puts(&sb, ", \"\", 1, 0).first()\n  end\n");
+            }
+            free(cond_src);
+            if (orm_assoc_has_dependent(assoc)) need_before_destroy = true;
+        }
+        free(target);
+        free(fk);
+    }
+
+    if (need_before_destroy) {
+        sb_puts(&sb, "  def __orm_before_destroy : Bool\n    ok = true\n");
+        for (int ai = 0; ai < m->orm_association_count; ai++) {
+            OrmAssociation *assoc = &m->orm_associations[ai];
+            if (!orm_assoc_has_dependent(assoc)) continue;
+            const char *dep = assoc->dependent;
+            if (strcmp(assoc->kind, "belongs_to") == 0) {
+                if (assoc->polymorphic) {
+                    fatal_line(assoc->line, "polymorphic belongs_to '%s' does not support dependent: %s",
+                               assoc->name, dep);
+                }
+                bool is_destroy = strcmp(dep, "destroy") == 0;
+                bool is_delete = strcmp(dep, "delete") == 0;
+                if (is_destroy || is_delete) {
+                    orm_sb_putf(&sb, "    r = self.%s()\n    if r.persisted?\n", assoc->name);
+                    orm_sb_putf(&sb, "      if !r.%s()\n        ok = false\n      end\n    end\n",
+                                is_destroy ? "destroy" : "delete");
+                } else {
+                    fatal_line(assoc->line, "belongs_to '%s' supports dependent: destroy, delete (got %s)",
+                               assoc->name, dep);
+                }
+            } else {
+                ModuleDecl *target_mod = orm_find_target_module(c, m, assoc);
+                char *target = orm_association_target(c, m, assoc);
+                char *fk = orm_assoc_fk_field(m, assoc);
+                StrBuf cond;
+                sb_init(&cond);
+                if (assoc->through != NULL && assoc->through[0] != '\0') {
+                    orm_emit_through_condition(&cond, c, m, fields, field_count, owner_pk, assoc, target_mod);
+                } else {
+                    orm_emit_assoc_condition(&cond, m, fields, field_count, owner_pk, assoc, fk);
+                }
+                char *cond_src = sb_take(&cond);
+                bool is_destroy = strcmp(dep, "destroy") == 0;
+                bool is_delete = strcmp(dep, "delete") == 0 || strcmp(dep, "delete_all") == 0;
+                bool is_nullify = strcmp(dep, "nullify") == 0;
+                bool is_restrict = strcmp(dep, "restrict_with_error") == 0 ||
+                                   strcmp(dep, "restrict_with_exception") == 0;
+                if (is_destroy || is_delete) {
+                    orm_sb_putf(&sb, "    rows = %s.where(", target);
+                    sb_puts(&sb, cond_src ? cond_src : "\"\"");
+                    sb_puts(&sb, ", \"\", 0, 0).to_a()\n    i = 0\n    while i < rows.length\n      child = rows[i]\n      if child.persisted?\n");
+                    orm_sb_putf(&sb, "        if !child.%s()\n          ok = false\n        end\n",
+                                is_destroy ? "destroy" : "delete");
+                    sb_puts(&sb, "      end\n      i = i + 1\n    end\n");
+                } else if (is_nullify) {
+                    char *target_table = target_mod != NULL ? orm_module_table_name(target_mod) : xstrdup("resources");
+                    char *null_fk = NULL;
+                    if (assoc->as != NULL && assoc->as[0] != '\0') {
+                        null_fk = (assoc->foreign_key && assoc->foreign_key[0])
+                            ? xstrdup(assoc->foreign_key) : xasprintf("%s_id", assoc->as);
+                    } else {
+                        null_fk = xstrdup(fk);
+                    }
+                    sb_puts(&sb, "    Mountain::ORM.exec(\"update \" + Mountain::ORM.quote_ident(");
+                    orm_sb_quote(&sb, target_table);
+                    sb_puts(&sb, ") + \" set \" + Mountain::ORM.quote_ident(");
+                    orm_sb_quote(&sb, null_fk);
+                    sb_puts(&sb, ") + \" = NULL where \" + ");
+                    sb_puts(&sb, cond_src ? cond_src : "\"\"");
+                    sb_puts(&sb, ")\n");
+                    free(target_table);
+                    free(null_fk);
+                } else if (is_restrict) {
+                    orm_sb_putf(&sb, "    if %s.where(", target);
+                    sb_puts(&sb, cond_src ? cond_src : "\"\"");
+                    sb_puts(&sb, ").count() > 0\n");
+                    if (strcmp(dep, "restrict_with_exception") == 0) {
+                        orm_sb_putf(&sb, "      panic(\"Cannot delete %s because %s are still present\")\n",
+                                    m->name, assoc->name);
+                    } else {
+                        sb_puts(&sb, "      ok = false\n");
+                    }
+                    sb_puts(&sb, "    end\n");
+                } else {
+                    fatal_line(assoc->line, "unknown dependent option '%s' for association '%s'",
+                               dep, assoc->name);
+                }
+                free(cond_src);
+                free(target);
+                free(fk);
+            }
+        }
+        sb_puts(&sb, "    ok\n  end\n");
+    }
+
+    if (need_after_create || need_after_update || need_after_destroy) {
+        for (int phase = 0; phase < 3; phase++) {
+            bool needed = phase == 0 ? need_after_create :
+                          (phase == 1 ? need_after_update : need_after_destroy);
+            if (!needed) continue;
+            const char *hook = phase == 0 ? "__orm_after_create" :
+                               (phase == 1 ? "__orm_after_update" : "__orm_after_destroy");
+            orm_sb_putf(&sb, "  def %s\n", hook);
+            for (int ai = 0; ai < m->orm_association_count; ai++) {
+                OrmAssociation *assoc = &m->orm_associations[ai];
+                if (strcmp(assoc->kind, "belongs_to") != 0) continue;
+                bool do_counter = orm_assoc_has_counter(assoc) &&
+                    (phase == 0 || phase == 2);
+                bool do_touch = orm_assoc_has_touch(assoc);
+                if (!do_counter && !do_touch) continue;
+                ModuleDecl *target_mod = orm_find_target_module(c, m, assoc);
+                if (target_mod == NULL) continue;
+                char *target = orm_association_target(c, m, assoc);
+                char *fk = orm_assoc_fk_field(m, assoc);
+                OrmFieldInfo *fkf = orm_find_field_or_column(fields, field_count, fk);
+                char *target_table = orm_module_table_name(target_mod);
+                const char *target_pk = orm_module_pk_column(target_mod, assoc->primary_key);
+                if (fkf != NULL) {
+                    if (fkf->kind == 1) {
+                        orm_sb_putf(&sb, "    if @%s > 0\n", fkf->name);
+                    } else if (fkf->kind == 0) {
+                        orm_sb_putf(&sb, "    if @%s != \"\"\n", fkf->name);
+                    } else {
+                        orm_sb_putf(&sb, "    if @%s != 0.0\n", fkf->name);
+                    }
+                }
+                StrBuf sets;
+                sb_init(&sets);
+                if (do_counter) {
+                    const char *counter_col = (assoc->counter_cache != NULL &&
+                        strcmp(assoc->counter_cache, "true") != 0 && assoc->counter_cache[0] != '\0')
+                        ? assoc->counter_cache : NULL;
+                    char *default_counter = orm_default_table_name(m->name);
+                    char *counter_name = counter_col != NULL ? xstrdup(counter_col)
+                        : xasprintf("%s_count", default_counter);
+                    free(default_counter);
+                    sb_puts(&sets, "Mountain::ORM.quote_ident(");
+                    orm_sb_quote(&sets, counter_name);
+                    sb_puts(&sets, ") + \" = coalesce(\" + Mountain::ORM.quote_ident(");
+                    orm_sb_quote(&sets, counter_name);
+                    sb_puts(&sets, ") + \",0) ");
+                    sb_puts(&sets, phase == 0 ? "+ 1\"" : "- 1\"");
+                    free(counter_name);
+                }
+                if (do_touch) {
+                    const char *touch_col = (assoc->touch != NULL &&
+                        strcmp(assoc->touch, "true") != 0 && assoc->touch[0] != '\0')
+                        ? assoc->touch : "updated_at";
+                    if (sets.len > 0) sb_puts(&sets, " + \", \" + ");
+                    sb_puts(&sets, "Mountain::ORM.quote_ident(");
+                    orm_sb_quote(&sets, touch_col);
+                    sb_puts(&sets, ") + \" = \" + Mountain::ORM.sql_value(Mountain::ORM.now_string())");
+                }
+                char *sets_src = sb_take(&sets);
+                sb_puts(&sb, "      Mountain::ORM.exec(\"update \" + Mountain::ORM.quote_ident(");
+                orm_sb_quote(&sb, target_table);
+                sb_puts(&sb, ") + \" set \" + ");
+                sb_puts(&sb, sets_src ? sets_src : "\"\"");
+                sb_puts(&sb, " + \" where \" + Mountain::ORM.quote_ident(");
+                orm_sb_quote(&sb, target_pk);
+                sb_puts(&sb, ") + \" = \" + ");
+                orm_emit_field_sql_expr(&sb, fkf);
+                sb_puts(&sb, ")\n");
+                if (fkf != NULL) sb_puts(&sb, "    end\n");
+                free(sets_src);
+                free(target_table);
+                free(target);
+                free(fk);
+            }
+            sb_puts(&sb, "  end\n");
+        }
+    }
+
+    orm_sb_putf(&sb, "end\n");
+
+    char *src = sb_take(&sb);
+    char *file = xasprintf("<orm:%s>", m->name);
+    ParsedUnit *unit = parse_source(src, file);
+    free(src);
+    free(file);
+    if (unit == NULL || unit->module_count < 1) {
+        fatal_line(m->line, "failed to generate ORM methods for '%s'", m->name);
+    }
+    ModuleDecl *gm = unit->modules[0];
+    for (int i = 0; i < gm->method_count; i++) {
+        DefDecl *d = gm->methods[i];
+        if (orm_has_method(m, d->name, false)) continue;
+        cg_module_add_method(&m->methods, &m->method_count, &m->method_cap, d);
+    }
+    for (int i = 0; i < gm->type_method_count; i++) {
+        DefDecl *d = gm->type_methods[i];
+        if (orm_has_method(m, d->name, true)) continue;
+        cg_module_add_method(&m->type_methods, &m->type_method_count, &m->type_method_cap, d);
+    }
+    free(fields);
+    free(default_table);
+}
+
 static void resolve_module(Compiler *c, ModuleDecl *m) {
     if (m->resolve_state == 3) return;
     if (m->resolve_state == 2) fatal_line(m->line, "module include/extend cycle involving '%s'", m->name);
@@ -923,18 +2309,29 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     }
     const char *saved_scope = c->scope;
     c->scope = m->name;
+    int orm_own_field_count = m->field_count;
 
     for (int i = 0; i < m->include_count; i++) {
         ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
         if (!inc) fatal_line(m->line, "module '%s' includes unknown module '%s'", m->name, m->includes[i]);
+        if (inc != m) inc->included_as_mixin = true;
         resolve_module(c, inc);
+        bool inc_resolved = inc->type_param_count == 0 ||
+                            (inc->type_args != NULL && inc->type_arg_count > 0);
         for (int k = 0; k < inc->field_count; k++) {
             FieldDecl f = inc->fields[k];
+            if (inc_resolved) {
+                Type ft = resolve_owner_type(c, inc, f.type_name, f.line);
+                f.type_name = xstrdup(type_str(ft));
+            }
             bool found = false;
             for (int z = 0; z < m->field_count; z++) {
                 if (strcmp(m->fields[z].name, f.name) == 0) {
                     found = true;
-                    if (strcmp(m->fields[z].type_name, f.type_name) != 0) {
+                    Type mt = resolve_owner_type(c, m, m->fields[z].type_name, m->fields[z].line);
+                    Type it = resolve_owner_type(c, inc, inc->fields[k].type_name,
+                                                 inc->fields[k].line);
+                    if (!type_eq(mt, it)) {
                         fatal_line(m->line, "conflicting mixin field '@%s' from module '%s' in '%s'",
                                    f.name, inc->name, m->name);
                     }
@@ -952,7 +2349,164 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         if (!ext) fatal_line(m->line, "module '%s' extends unknown module '%s'", m->name, m->extends[i]);
         resolve_module(c, ext);
     }
+    /* Rails-style per-action companion view injection: a concrete `XController`
+     * (one including Mountain::ControllerBase) gets each action's view module
+     * `X<Action>View` (including Mountain::RequestView) injected as own methods.
+     * The view's `render` method becomes `render_<action>`. View and controller
+     * share one instance, so controller fields are visible inside the view. */
+    if (m->type_param_count == 0 && module_includes(c, m, "Mountain::ControllerBase", 0)) {
+        const char *std_actions[] = {"index", "show", "new", "create", "edit", "update", "destroy"};
+        int orig_method_count = m->method_count;
+        const char **view_actions = NULL;
+        int view_action_count = 0;
+        int view_action_cap = 0;
+        for (int ai = 0; ai < 7 + orig_method_count; ai++) {
+            const char *action = ai < 7 ? std_actions[ai] : m->methods[ai - 7]->name;
+            if (action == NULL) continue;
+            bool seen = false;
+            for (int k = 0; k < ai; k++) {
+                const char *prev = k < 7 ? std_actions[k] : m->methods[k - 7]->name;
+                if (strcmp(prev, action) == 0) { seen = true; break; }
+            }
+            if (seen) continue;
+            char *vname = action_view_module_name(m->name, action);
+            if (vname == NULL) continue;
+            ModuleDecl *v = program_find_module(c->prog, vname);
+            if (v != NULL && v != m && v->type_param_count == 0 &&
+                module_includes(c, v, "Mountain::RequestView", 0)) {
+                resolve_module(c, v);
+                for (int fi = 0; fi < v->field_count; fi++) {
+                    FieldDecl vf = v->fields[fi];
+                    bool found = false;
+                    for (int z = 0; z < m->field_count; z++) {
+                        if (strcmp(m->fields[z].name, vf.name) == 0) {
+                            found = true;
+                            Type mt = resolve_owner_type(c, m, m->fields[z].type_name, m->fields[z].line);
+                            Type vt = resolve_owner_type(c, v, vf.type_name, vf.line);
+                            if (!type_eq(mt, vt)) {
+                                fatal_line(m->line, "conflicting mixin field '@%s' from module '%s' in '%s'",
+                                           vf.name, v->name, m->name);
+                            }
+                            break;
+                        }
+                    }
+                    if (!found) cg_module_add_field(m, vf);
+                }
+                for (int vi = 0; vi < v->resolved_method_count; vi++) {
+                    MethodEntry *ve = &v->resolved_methods[vi];
+                    if (ve->decl->is_abstract || strcmp(ve->decl->name, "initialize") == 0) continue;
+                    char *mname = NULL;
+                    if (strcmp(ve->decl->name, "render") == 0) {
+                        mname = xasprintf("view_action_%s", action);
+                    } else {
+                        mname = xstrdup(ve->decl->name);
+                    }
+                    bool exists = false;
+                    for (int z = 0; z < m->method_count; z++) {
+                        if (strcmp(m->methods[z]->name, mname) == 0) { exists = true; break; }
+                    }
+                    if (!exists) {
+                        DefDecl *copy = xcalloc(1, sizeof(DefDecl));
+                        *copy = *ve->decl;
+                        copy->name = mname;
+                        copy->synthetic = true;
+                        cg_module_add_method(&m->methods, &m->method_count, &m->method_cap, copy);
+                    } else {
+                        free(mname);
+                    }
+                }
+                if (view_action_count == view_action_cap) {
+                    view_action_cap = view_action_cap ? view_action_cap * 2 : 8;
+                    view_actions = xrealloc(view_actions, sizeof(char *) * (size_t)view_action_cap);
+                }
+                view_actions[view_action_count++] = action;
+            }
+            free(vname);
+        }
+        if (view_action_count > 0) {
+            bool has_template_for = false;
+            for (int z = 0; z < m->method_count; z++) {
+                if (strcmp(m->methods[z]->name, "template_for") == 0) { has_template_for = true; break; }
+            }
+            if (!has_template_for) {
+                DefDecl *tp = xcalloc(1, sizeof(DefDecl));
+                tp->name = xstrdup("template_for");
+                tp->return_type = xstrdup("String");
+                tp->line = m->line;
+                tp->param_count = 1;
+                tp->params = xcalloc(1, sizeof(Param));
+                tp->params[0].name = xstrdup("action");
+                tp->params[0].type_name = xstrdup("String");
+                for (int va = 0; va < view_action_count; va++) {
+                    const char *act = view_actions[va];
+                    Expr *lhs = xcalloc(1, sizeof(Expr));
+                    lhs->kind = EX_IDENT; lhs->line = m->line;
+                    lhs->u.ident.name = xstrdup("action");
+                    Expr *rhs = xcalloc(1, sizeof(Expr));
+                    rhs->kind = EX_STRING; rhs->line = m->line;
+                    rhs->u.str_lit.count = 1;
+                    rhs->u.str_lit.parts = xcalloc(1, sizeof(StrLitPart));
+                    rhs->u.str_lit.parts[0].is_expr = false;
+                    rhs->u.str_lit.parts[0].text = xstrdup(act);
+                    Expr *cond = xcalloc(1, sizeof(Expr));
+                    cond->kind = EX_BINARY; cond->line = m->line;
+                    cond->u.binary.op = xstrdup("==");
+                    cond->u.binary.left = lhs;
+                    cond->u.binary.right = rhs;
+                    Expr *call = xcalloc(1, sizeof(Expr));
+                    call->kind = EX_CALL; call->line = m->line;
+                    call->u.call.name = xasprintf("view_action_%s", act);
+                    call->u.call.args = NULL;
+                    call->u.call.argc = 0;
+                    Stmt *ret = xcalloc(1, sizeof(Stmt));
+                    ret->kind = ST_RETURN; ret->line = m->line;
+                    ret->u.ret.has_value = true;
+                    ret->u.ret.value = call;
+                    IfBranch *br = xcalloc(1, sizeof(IfBranch));
+                    br->cond = cond;
+                    memset(&br->body, 0, sizeof(StmtList));
+                    stmt_list_push(&br->body, ret);
+                    Stmt *ifs = xcalloc(1, sizeof(Stmt));
+                    ifs->kind = ST_IF; ifs->line = m->line;
+                    ifs->u.if_stmt.branches = br;
+                    ifs->u.if_stmt.branch_count = 1;
+                    ifs->u.if_stmt.branch_cap = 1;
+                    ifs->u.if_stmt.has_else = false;
+                    memset(&ifs->u.if_stmt.else_body, 0, sizeof(StmtList));
+                    stmt_list_push(&tp->body, ifs);
+                }
+                Expr *empty = xcalloc(1, sizeof(Expr));
+                empty->kind = EX_STRING; empty->line = m->line;
+                empty->u.str_lit.count = 1;
+                empty->u.str_lit.parts = xcalloc(1, sizeof(StrLitPart));
+                empty->u.str_lit.parts[0].is_expr = false;
+                empty->u.str_lit.parts[0].text = xstrdup("");
+                Stmt *ret_empty = xcalloc(1, sizeof(Stmt));
+                ret_empty->kind = ST_RETURN; ret_empty->line = m->line;
+                ret_empty->u.ret.has_value = true;
+                ret_empty->u.ret.value = empty;
+                stmt_list_push(&tp->body, ret_empty);
+                cg_module_add_method(&m->methods, &m->method_count, &m->method_cap, tp);
+            }
+        }
+        free(view_actions);
+    }
+    inject_orm_model(c, m, orm_own_field_count);
     c->scope = m->name;
+
+    StmtList combined_body = {0};
+    ModuleDecl *visited[64];
+    int vcount = 0;
+    collect_module_body_stmts(c, m, visited, &vcount, &combined_body);
+    if (combined_body.count > 0) {
+        DefDecl *mb = xcalloc(1, sizeof(DefDecl));
+        mb->name = xstrdup("__mountain_module_body");
+        mb->return_type = NULL;
+        mb->body = combined_body;
+        mb->visibility = 0;
+        mb->line = m->line;
+        cg_module_add_method(&m->methods, &m->method_count, &m->method_cap, mb);
+    }
 
     int cap = 0;
     for (int i = 0; i < m->method_count; i++) {
@@ -965,6 +2519,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     }
     for (int i = 0; i < m->include_count; i++) {
         ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
+        if (inc != m) inc->included_as_mixin = true;
         for (int j = 0; j < inc->resolved_method_count; j++) {
             MethodEntry *e = &inc->resolved_methods[j];
             if (e->decl->is_abstract && !is_trait) continue;
@@ -1011,6 +2566,9 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     for (int i = 0; i < m->field_count; i++) {
         Type ft = resolve_type(c, m->fields[i].type_name, NULL, m->fields[i].line);
         if (ft.kind == TY_VOID) fatal_line(m->fields[i].line, "field '%s' cannot have type Void", m->fields[i].name);
+        if (m->fields[i].default_expr != NULL) {
+            ivar_walk_expr(m, m->fields[i].default_expr, true);
+        }
     }
     m->struct_size = m->field_count > 0 ? m->field_count * 8 : 8;
 
@@ -1018,13 +2576,25 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
      * mixins whose @field references belong to the including module, so only
      * validate here when this module actually has storage; including modules
      * validate copied mixin methods against their own fields. */
-    if (m->field_count > 0) {
+    if (m->field_count > 0 && m->type_param_count == 0) {
         for (int i = 0; i < m->resolved_method_count; i++) {
-            ivar_walk_stmt_list(m, &m->resolved_methods[i].decl->body, true);
+            DefDecl *d = m->resolved_methods[i].decl;
+            ivar_walk_stmt_list(m, &d->body, true);
+            for (int pi = 0; pi < d->param_count; pi++) {
+                if (d->params[pi].default_expr != NULL) {
+                    ivar_walk_expr(m, d->params[pi].default_expr, true);
+                }
+            }
         }
     }
     for (int i = 0; i < m->resolved_type_method_count; i++) {
-        ivar_walk_stmt_list(m, &m->resolved_type_methods[i].decl->body, false);
+        DefDecl *d = m->resolved_type_methods[i].decl;
+        ivar_walk_stmt_list(m, &d->body, false);
+        for (int pi = 0; pi < d->param_count; pi++) {
+            if (d->params[pi].default_expr != NULL) {
+                ivar_walk_expr(m, d->params[pi].default_expr, false);
+            }
+        }
     }
     c->scope = saved_scope;
     m->resolve_state = 3;
@@ -1323,6 +2893,8 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "stone_exc_take", TYG_PTR, 0, { 0, 0, 0, 0 } },
     { "stone_exc_reraise", TYG_VOID, 0, { 0, 0, 0, 0 } },
     { "stone_exc_pop", TYG_VOID, 0, { 0, 0, 0, 0 } },
+    { "stone_pow_int", TYG_I64, 2, { TYG_I64, TYG_I64 } },
+    { "stone_pow_f64", TYG_F64, 2, { TYG_F64, TYG_F64 } },
     { "stone_str_len", TYG_I64, 1, { TYG_PTR } },
     { "stone_sm_byte_at", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
     { "stone_str_hash", TYG_I64, 1, { TYG_PTR } },
@@ -1443,6 +3015,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "stone_env_get", TYG_PTR, 1, { TYG_PTR } },
     { "stone_env_set", TYG_VOID, 2, { TYG_PTR, TYG_PTR } },
     { "stone_env_int", TYG_I64, 2, { TYG_PTR, TYG_I64 } },
+    { "stone_env_args", TYG_PTR, 0, { 0 } },
     { "stone_app_configure", TYG_VOID, 2, { TYG_I64, TYG_PTR } },
     { "stone_app_db", TYG_I64, 0, { 0 } },
     { "stone_app_root", TYG_PTR, 0, { 0 } },
@@ -1764,6 +3337,7 @@ static const StdFunctionDef STD_FUNCTIONS[] = {
     { "Std::Env.get", "stone_env_get", "String", 1, { "String" } },
     { "Std::Env.set", "stone_env_set", "Void", 2, { "String", "String" } },
     { "Std::Env.get_int", "stone_env_int", "Int", 2, { "String", "Int" } },
+    { "Std::Env.args", "stone_env_args", "Array(String)", 0, { 0 } },
     { "Std::App.configure", "stone_app_configure", "Void", 2, { "Int", "String" } },
     { "Std::App.db", "stone_app_db", "Int", 0, { 0 } },
     { "Std::App.root", "stone_app_root", "String", 0, { 0 } },
@@ -1863,7 +3437,11 @@ typedef struct LoopFrame {
 
 typedef struct TryFrame {
     tyg_val env;
+    bool has_handler;
+    bool pop_exception;
+    bool clear_exception;
     StmtList *ensure_body;
+    int loop_depth;
     struct TryFrame *prev;
 } TryFrame;
 
@@ -1958,6 +3536,7 @@ static void loop_pop(Ctx *ctx) {
 }
 
 static void ctx_declare_local(Ctx *ctx, const char *name, Type type, tyg_val init) {
+    if (type.kind == TY_VOID) fatal("local '%s' cannot have type Void", name);
     tyg_local l = new_local(ctx);
     store_local(ctx, l, scalar_for_type(type), init);
     Var v;
@@ -1996,6 +3575,12 @@ static tyg_val runtime_call(Ctx *ctx, const char *name, tyg_val *args, int argc)
     return v;
 }
 
+static void emit_process_tick(Ctx *ctx) {
+    if (ctx->c->preemptive_processes) {
+        (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
+    }
+}
+
 static tyg_val bin(Ctx *ctx, int op, tyg_val a, tyg_val b) {
     return tyg_bin(ctx->p, op, a, b);
 }
@@ -2018,9 +3603,12 @@ static bool is_numeric(Type t) { return is_int(t) || is_float(t); }
 
 static CVal compile_expr(Ctx *ctx, Expr *e, Type *expected);
 static CVal compile_expr_raw(Ctx *ctx, Expr *e);
+static CVal compile_assign_impl(Ctx *ctx, Expr *t, const char *op, Expr *value, const char *decl_type, int line);
 static CVal compile_array_lit(Ctx *ctx, Expr *e, Type *expected);
 static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected);
 static CVal compile_index(Ctx *ctx, Expr *e);
+static CVal call_instance_method(Ctx *ctx, ModuleDecl *m, tyg_val self_val, const char *name,
+                                 Expr **args, int argc, int line);
 static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
                                       Expr **args, int argc, int line);
 static CVal compile_proc_call(Ctx *ctx, CVal base, Expr **args, int argc, int line);
@@ -2045,6 +3633,8 @@ static CVal compile_case_value(Ctx *ctx, Expr *subject, CaseWhen *whens, int whe
 static CVal compile_block_value(Ctx *ctx, StmtList *body, Type *expected, int line);
 static CVal compile_block_body(Ctx *ctx, StmtList *body, Type *expected, int line);
 static CVal compile_yield(Ctx *ctx, Expr *e, Type *expected);
+static void emit_try_exit(Ctx *ctx);
+static void persist_closure_captures(Ctx *ctx);
 static CVal compile_block_call(Ctx *ctx, Expr *e);
 static BlockSpec *build_block_spec(Ctx *ctx, Expr *e);
 static FuncSpec *ensure_block_top_spec(Ctx *ctx, DefDecl *f, BlockSpec *block);
@@ -2280,7 +3870,11 @@ static CVal compile_try(Ctx *ctx, Expr *e, Type *expected) {
     tyg_val tag = runtime_call(ctx, "stone_result_tag", tag_args, 1);
     tyg_val okcond = cmp(ctx, TYG_EQ, tag, iconst(ctx, TYG_I32, 0));
     tyg_if_not(ctx->p, okcond);
-    tyg_ret(ctx->p, r.val);
+    emit_try_exit(ctx);
+    if (!tyg_block_terminated(ctx->p)) {
+        persist_closure_captures(ctx);
+        tyg_ret(ctx->p, r.val);
+    }
     tyg_endif(ctx->p);
     tyg_val payload_args[1] = { r.val };
     tyg_val bits = runtime_call(ctx, "stone_result_payload", payload_args, 1);
@@ -2490,7 +4084,14 @@ static CVal compile_index(Ctx *ctx, Expr *e) {
         tyg_val bits = runtime_call(ctx, "stone_hash_get", args, 3);
         return decode_payload(ctx, bits, base.type.args[1]);
     }
-    fatal_line(e->line, "indexing requires Array, Slice, or Hash, got %s", type_str(base.type));
+    if (base.type.kind == TY_MODULE) {
+        ModuleDecl *m = program_find_module(ctx->c->prog, base.type.name);
+        if (m != NULL && find_resolved_method(m, "index_get") != NULL) {
+            return call_instance_method(ctx, m, base.val, "index_get",
+                                        &ie->u.index_expr.index, 1, e->line);
+        }
+    }
+    fatal_line(e->line, "indexing requires Array, Slice, Hash, or a module with index_get, got %s", type_str(base.type));
 }
 
 static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
@@ -2683,46 +4284,61 @@ static int forall_index(DefDecl *f, const char *name) {
     return -1;
 }
 
-static CVal call_generic_function(Ctx *ctx, DefDecl *f, Expr **args, int argc, int line) {
-    if (argc != f->param_count) {
-        fatal_line(line, "function '%s' expects %d argument(s), got %d", f->name, f->param_count, argc);
-    }
-    Subst subst;
-    memset(&subst, 0, sizeof(subst));
-    tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
-    Type *arg_types = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(Type));
-    for (int i = 0; i < argc; i++) {
-        Param *p = &f->params[i];
-        int fi = forall_index(f, p->type_name);
-        if (fi >= 0) {
-            bool found = false;
-            Type bound = subst_lookup(&subst, p->type_name, &found);
-            CVal v;
-            if (found) {
-                v = compile_expr(ctx, args[i], &bound);
-            } else {
-                v = compile_expr_raw(ctx, args[i]);
-                if (v.type.kind == TY_VOID) fatal_line(args[i]->line, "cannot infer type variable '%s' from Void", p->type_name);
-                subst_set(&subst, p->type_name, v.type);
+static void fill_missing_args(Ctx *ctx, FuncSpec *spec, ModuleDecl *m, bool has_self,
+                              tyg_val self_val, tyg_val *vals, bool *provided, int line);
+
+static void map_generic_arg_exprs(DefDecl *d, Expr **args, int argc, int line,
+                                  Expr ***out_exprs, bool **out_provided,
+                                  tyg_val **out_vals) {
+    (void)line;
+    int pc = d->param_count;
+    Expr **exprs = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Expr *));
+    bool *provided = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(bool));
+    tyg_val *vals = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(tyg_val));
+    int next_pos = 0;
+    for (int a = 0; a < argc; a++) {
+        Expr *arg = args[a];
+        if (arg->kind == EX_NAMED_ARG) {
+            int pi = -1;
+            for (int i = 0; i < pc; i++) {
+                if (strcmp(d->params[i].name, arg->u.named_arg.name) == 0) { pi = i; break; }
             }
-            vals[i] = v.val;
-            arg_types[i] = v.type;
+            if (pi < 0) {
+                fatal_line(arg->line, "unknown keyword argument '%s' for '%s'",
+                           arg->u.named_arg.name, d->name);
+            }
+            if (provided[pi]) {
+                fatal_line(arg->line, "duplicate argument '%s' for '%s'",
+                           arg->u.named_arg.name, d->name);
+            }
+            exprs[pi] = arg->u.named_arg.value;
+            provided[pi] = true;
         } else {
-            Type pt = resolve_type(ctx->c, p->type_name, &subst, line);
-            CVal v = compile_expr(ctx, args[i], &pt);
-            vals[i] = v.val;
-            arg_types[i] = v.type;
+            while (next_pos < pc && (d->params[next_pos].keyword || provided[next_pos])) next_pos++;
+            if (next_pos >= pc) {
+                fatal_line(arg->line, "too many arguments for '%s': expected at most %d, got %d",
+                           d->name, pc, argc);
+            }
+            exprs[next_pos] = arg;
+            provided[next_pos] = true;
+            next_pos++;
         }
     }
-    for (int i = 0; i < f->forall_count; i++) {
+    *out_exprs = exprs;
+    *out_provided = provided;
+    *out_vals = vals;
+}
+
+static void validate_generic_constraints(Ctx *ctx, DefDecl *d, Subst *subst, int line) {
+    for (int i = 0; i < d->forall_count; i++) {
         bool found = false;
-        (void)subst_lookup(&subst, f->forall[i], &found);
-        if (!found) fatal_line(line, "cannot infer type variable '%s' in call to '%s'", f->forall[i], f->name);
+        (void)subst_lookup(subst, d->forall[i], &found);
+        if (!found) fatal_line(line, "cannot infer type variable '%s' in call to '%s'", d->forall[i], d->name);
     }
-    for (int i = 0; i < f->constraint_count; i++) {
-        Constraint *con = &f->constraints[i];
+    for (int i = 0; i < d->constraint_count; i++) {
+        Constraint *con = &d->constraints[i];
         bool found = false;
-        Type actual = subst_lookup(&subst, con->tvar, &found);
+        Type actual = subst_lookup(subst, con->tvar, &found);
         if (!found) fatal_line(line, "constraint refers to unbound type variable '%s'", con->tvar);
         ModuleDecl *mixin = program_find_module(ctx->c->prog, con->mixin);
         if (!mixin) fatal_line(line, "constraint refers to unknown module '%s'", con->mixin);
@@ -2734,10 +4350,72 @@ static CVal call_generic_function(Ctx *ctx, DefDecl *f, Expr **args, int argc, i
             fatal_line(line, "constraint violation: %s does not include %s", actual.name, con->mixin);
         }
     }
+}
+
+static Subst bind_generic_provided_args(Ctx *ctx, DefDecl *d, ModuleDecl *scope_mod,
+                                        Expr **args, int argc, int line,
+                                        tyg_val **out_vals, bool **out_provided) {
+    Expr **exprs = NULL;
+    bool *provided = NULL;
+    tyg_val *vals = NULL;
+    map_generic_arg_exprs(d, args, argc, line, &exprs, &provided, &vals);
+    int pc = d->param_count;
+    bool *done = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(bool));
+    Subst subst;
+    memset(&subst, 0, sizeof(subst));
+    for (int i = 0; i < pc; i++) {
+        if (!provided[i]) continue;
+        Param *p = &d->params[i];
+        if (forall_index(d, p->type_name) >= 0) {
+            bool found = false;
+            Type bound = subst_lookup(&subst, p->type_name, &found);
+            CVal v;
+            if (found) {
+                v = compile_expr(ctx, exprs[i], &bound);
+            } else {
+                v = compile_expr_raw(ctx, exprs[i]);
+                if (v.type.kind == TY_VOID) {
+                    fatal_line(exprs[i]->line, "cannot infer type variable '%s' from Void",
+                               p->type_name);
+                }
+                subst_set(&subst, p->type_name, v.type);
+            }
+            vals[i] = v.val;
+            done[i] = true;
+        }
+    }
+    for (int i = 0; i < pc; i++) {
+        if (!provided[i] && d->params[i].default_expr == NULL) {
+            fatal_line(line, "missing %sargument '%s' for '%s'",
+                       d->params[i].keyword ? "keyword " : "", d->params[i].name, d->name);
+        }
+    }
+    for (int i = 0; i < pc; i++) {
+        if (!provided[i] || done[i]) continue;
+        Param *p = &d->params[i];
+        Type pt = resolve_decl_type(ctx->c, scope_mod, p->type_name, &subst, line);
+        CVal v = compile_expr(ctx, exprs[i], &pt);
+        vals[i] = v.val;
+        done[i] = true;
+    }
+    free(exprs);
+    free(done);
+    validate_generic_constraints(ctx, d, &subst, line);
+    *out_vals = vals;
+    *out_provided = provided;
+    return subst;
+}
+
+static CVal call_generic_function(Ctx *ctx, DefDecl *f, Expr **args, int argc, int line) {
+    tyg_val *vals = NULL;
+    bool *provided = NULL;
+    Subst subst = bind_generic_provided_args(ctx, f, NULL, args, argc, line,
+                                             &vals, &provided);
     FuncSpec *spec = ensure_top_function(ctx, f, &subst);
-    CVal r = call_spec(ctx, spec, vals, argc);
+    fill_missing_args(ctx, spec, NULL, false, 0, vals, provided, line);
+    CVal r = call_spec(ctx, spec, vals, f->param_count);
     free(vals);
-    free(arg_types);
+    free(provided);
     return r;
 }
 
@@ -2761,13 +4439,15 @@ static CVal compile_default_arg(Ctx *ctx, FuncSpec *spec, ModuleDecl *m, bool ha
     bool saved_has_self = ctx->has_self;
     tyg_local saved_self = ctx->self_local;
     const char *saved_scope = ctx->c->scope;
+    Subst saved_subst = ctx->subst;
     int saved_vars = ctx->var_count;
+    ctx->module = m;
+    ctx->has_self = has_self;
+    ctx->c->scope = m != NULL ? m->name : NULL;
+    ctx->subst = spec->subst;
     if (has_self) {
-        ctx->module = m;
-        ctx->has_self = true;
         ctx->self_local = new_local(ctx);
         store_local(ctx, ctx->self_local, TYG_PTR, self_val);
-        if (m != NULL) ctx->c->scope = m->name;
     }
     for (int i = 0; i < d->param_count; i++) {
         if (i == index || !provided[i]) continue;
@@ -2787,6 +4467,7 @@ static CVal compile_default_arg(Ctx *ctx, FuncSpec *spec, ModuleDecl *m, bool ha
     ctx->has_self = saved_has_self;
     ctx->self_local = saved_self;
     ctx->c->scope = saved_scope;
+    ctx->subst = saved_subst;
     (void)line;
     return v;
 }
@@ -2846,6 +4527,65 @@ static tyg_val *bind_call_args(Ctx *ctx, FuncSpec *spec, ModuleDecl *m,
     return out;
 }
 
+static tyg_val *bind_call_args_with_proc(Ctx *ctx, FuncSpec *spec, ModuleDecl *m,
+                                         tyg_val self_val, bool has_self,
+                                         Expr **args, int argc, CVal proc_val,
+                                         int line, int *out_total) {
+    DefDecl *d = spec->decl;
+    int pc = spec->param_count;
+    tyg_val *vals = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(tyg_val));
+    bool *provided = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(bool));
+    int proc_index = pc - 1;
+    int next_pos = 0;
+    for (int a = 0; a < argc; a++) {
+        Expr *arg = args[a];
+        if (arg->kind == EX_NAMED_ARG) {
+            int pi = find_param_index(d, arg->u.named_arg.name);
+            if (pi < 0) {
+                fatal_line(arg->line, "unknown keyword argument '%s' for '%s'",
+                           arg->u.named_arg.name, d->name);
+            }
+            if (pi == proc_index || provided[pi]) {
+                fatal_line(arg->line, "duplicate argument '%s' for '%s'",
+                           arg->u.named_arg.name, d->name);
+            }
+            CVal v = compile_expr(ctx, arg->u.named_arg.value, &spec->param_types[pi]);
+            vals[pi] = v.val;
+            provided[pi] = true;
+        } else {
+            while (next_pos < pc && (d->params[next_pos].keyword || provided[next_pos])) next_pos++;
+            if (next_pos >= proc_index) {
+                fatal_line(arg->line, "too many arguments for '%s': expected at most %d, got %d",
+                           d->name, proc_index, argc);
+            }
+            CVal v = compile_expr(ctx, arg, &spec->param_types[next_pos]);
+            vals[next_pos] = v.val;
+            provided[next_pos] = true;
+            next_pos++;
+        }
+    }
+    for (int i = 0; i < proc_index; i++) {
+        if (provided[i]) continue;
+        if (d->params[i].default_expr == NULL) {
+            fatal_line(line, "missing %sargument '%s' for '%s'",
+                       d->params[i].keyword ? "keyword " : "", d->params[i].name, d->name);
+        }
+        CVal v = compile_default_arg(ctx, spec, m, has_self, self_val, i, vals, provided, line);
+        vals[i] = v.val;
+        provided[i] = true;
+    }
+    vals[proc_index] = proc_val.val;
+    provided[proc_index] = true;
+    int total = pc + (has_self ? 1 : 0);
+    tyg_val *out = xcalloc((size_t)(total > 0 ? total : 1), sizeof(tyg_val));
+    if (has_self) out[0] = self_val;
+    for (int i = 0; i < pc; i++) out[i + (has_self ? 1 : 0)] = vals[i];
+    free(provided);
+    free(vals);
+    *out_total = total;
+    return out;
+}
+
 static void check_method_visibility(Ctx *ctx, ModuleDecl *m, DefDecl *d, int line) {
     if (d->visibility == 0) return;
     if (ctx->module != NULL && strcmp(ctx->module->name, m->name) == 0) return;
@@ -2853,82 +4593,50 @@ static void check_method_visibility(Ctx *ctx, ModuleDecl *m, DefDecl *d, int lin
                d->visibility == 1 ? "private" : "protected", m->name, d->name);
 }
 
-static Subst infer_generic_subst(Ctx *ctx, DefDecl *d, Expr **args, int argc,
-                                 int line, tyg_val *vals) {
-    if (argc != d->param_count) {
-        fatal_line(line, "function '%s' expects %d argument(s), got %d", d->name, d->param_count, argc);
-    }
-    Subst subst;
-    memset(&subst, 0, sizeof(subst));
-    for (int i = 0; i < argc; i++) {
-        Param *p = &d->params[i];
-        int fi = forall_index(d, p->type_name);
-        if (fi >= 0) {
-            bool found = false;
-            Type bound = subst_lookup(&subst, p->type_name, &found);
-            CVal v;
-            if (found) {
-                v = compile_expr(ctx, args[i], &bound);
-            } else {
-                v = compile_expr_raw(ctx, args[i]);
-                if (v.type.kind == TY_VOID) {
-                    fatal_line(args[i]->line, "cannot infer type variable '%s' from Void", p->type_name);
-                }
-                subst_set(&subst, p->type_name, v.type);
-            }
-            vals[i] = v.val;
-        } else {
-            Type pt = resolve_type(ctx->c, p->type_name, &subst, line);
-            CVal v = compile_expr(ctx, args[i], &pt);
-            vals[i] = v.val;
+static void fill_missing_args(Ctx *ctx, FuncSpec *spec, ModuleDecl *m, bool has_self,
+                              tyg_val self_val, tyg_val *vals, bool *provided, int line) {
+    DefDecl *d = spec->decl;
+    for (int i = 0; i < spec->param_count; i++) {
+        if (provided[i]) continue;
+        if (d->params[i].default_expr == NULL) {
+            fatal_line(line, "missing %sargument '%s' for '%s'",
+                       d->params[i].keyword ? "keyword " : "", d->params[i].name, d->name);
         }
+        CVal v = compile_default_arg(ctx, spec, m, has_self, self_val, i, vals, provided, line);
+        vals[i] = v.val;
+        provided[i] = true;
     }
-    for (int i = 0; i < d->forall_count; i++) {
-        bool found = false;
-        (void)subst_lookup(&subst, d->forall[i], &found);
-        if (!found) fatal_line(line, "cannot infer type variable '%s' in call to '%s'", d->forall[i], d->name);
-    }
-    for (int i = 0; i < d->constraint_count; i++) {
-        Constraint *con = &d->constraints[i];
-        bool found = false;
-        Type actual = subst_lookup(&subst, con->tvar, &found);
-        if (!found) fatal_line(line, "constraint refers to unbound type variable '%s'", con->tvar);
-        ModuleDecl *mixin = program_find_module(ctx->c->prog, con->mixin);
-        if (!mixin) fatal_line(line, "constraint refers to unknown module '%s'", con->mixin);
-        if (actual.kind != TY_MODULE && actual.kind != TY_TRAIT) {
-            fatal_line(line, "constraint violation: %s does not include %s", type_str(actual), con->mixin);
-        }
-        ModuleDecl *actual_mod = program_find_module(ctx->c->prog, actual.name);
-        if (!actual_mod || !module_includes(ctx->c, actual_mod, con->mixin, 0)) {
-            fatal_line(line, "constraint violation: %s does not include %s", actual.name, con->mixin);
-        }
-    }
-    return subst;
 }
 
 static CVal call_generic_instance_method(Ctx *ctx, ModuleDecl *m, tyg_val self_val,
                                          MethodEntry *me, Expr **args, int argc, int line) {
     DefDecl *d = me->decl;
-    tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
-    Subst subst = infer_generic_subst(ctx, d, args, argc, line, vals);
+    tyg_val *vals = NULL;
+    bool *provided = NULL;
+    Subst subst = bind_generic_provided_args(ctx, d, m, args, argc, line, &vals, &provided);
     FuncSpec *spec = ensure_method_spec_subst(ctx, m, me, &subst);
-    tyg_val *full = xcalloc((size_t)(argc + 1), sizeof(tyg_val));
+    fill_missing_args(ctx, spec, m, true, self_val, vals, provided, line);
+    tyg_val *full = xcalloc((size_t)(d->param_count + 1), sizeof(tyg_val));
     full[0] = self_val;
-    for (int i = 0; i < argc; i++) full[i + 1] = vals[i];
-    CVal r = call_spec(ctx, spec, full, argc + 1);
+    for (int i = 0; i < d->param_count; i++) full[i + 1] = vals[i];
+    CVal r = call_spec(ctx, spec, full, d->param_count + 1);
     free(full);
     free(vals);
+    free(provided);
     return r;
 }
 
 static CVal call_generic_type_method(Ctx *ctx, ModuleDecl *m, MethodEntry *te,
                                      Expr **args, int argc, int line) {
     DefDecl *d = te->decl;
-    tyg_val *vals = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(tyg_val));
-    Subst subst = infer_generic_subst(ctx, d, args, argc, line, vals);
+    tyg_val *vals = NULL;
+    bool *provided = NULL;
+    Subst subst = bind_generic_provided_args(ctx, d, m, args, argc, line, &vals, &provided);
     FuncSpec *spec = ensure_type_method_spec_subst(ctx, m, te, &subst);
-    CVal r = call_spec(ctx, spec, vals, argc);
+    fill_missing_args(ctx, spec, m, false, 0, vals, provided, line);
+    CVal r = call_spec(ctx, spec, vals, d->param_count);
     free(vals);
+    free(provided);
     return r;
 }
 
@@ -3004,12 +4712,12 @@ static CVal compile_new(Ctx *ctx, ModuleDecl *m, Expr **args, int argc, int line
 /* ------------------------------------------------------------------ */
 
 static tyg_val load_field_from_ptr(Ctx *ctx, tyg_val ptr, ModuleDecl *m, int fi) {
-    Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, m->fields[fi].line);
+    Type ft = resolve_decl_type(ctx->c, m, m->fields[fi].type_name, NULL, m->fields[fi].line);
     return tyg_load(ctx->p, scalar_for_type(ft), tyg_at_val(ptr, (int64_t)fi * 8));
 }
 
 static void store_field_to_ptr(Ctx *ctx, tyg_val ptr, ModuleDecl *m, int fi, CVal v) {
-    Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, m->fields[fi].line);
+    Type ft = resolve_decl_type(ctx->c, m, m->fields[fi].type_name, NULL, m->fields[fi].line);
     CVal cv = coerce_value(ctx, v, ft, 0);
     tyg_store(ctx->p, tyg_at_val(ptr, (int64_t)fi * 8), cv.val);
 }
@@ -3023,20 +4731,35 @@ static void emit_field_defaults(Ctx *ctx, ModuleDecl *m, tyg_val ptr) {
     ModuleDecl *saved_module = ctx->module;
     bool saved_has_self = ctx->has_self;
     tyg_local saved_self = ctx->self_local;
+    const char *saved_scope = ctx->c->scope;
+    Subst saved_subst = ctx->subst;
+    Subst mod_subst;
+    memset(&mod_subst, 0, sizeof(mod_subst));
+    if (m->type_param_count > 0 && m->type_arg_count > 0) {
+        for (int ti = 0; ti < m->type_param_count && ti < m->type_arg_count; ti++) {
+            Type at = resolve_decl_type(ctx->c, m, m->type_args[ti], NULL, m->line);
+            subst_set(&mod_subst, m->type_params[ti], at);
+        }
+    }
     ctx->module = m;
     ctx->has_self = true;
+    ctx->c->scope = m->name;
+    ctx->subst = mod_subst;
     ctx->self_local = new_local(ctx);
     store_local(ctx, ctx->self_local, TYG_PTR, ptr);
     for (int i = 0; i < m->field_count; i++) {
         Expr *de = m->fields[i].default_expr;
         if (de == NULL) continue;
-        Type ft = resolve_type(ctx->c, m->fields[i].type_name, NULL, de->line);
+        Type ft = resolve_decl_type(ctx->c, m, m->fields[i].type_name, NULL, de->line);
         CVal v = compile_expr(ctx, de, &ft);
         store_field_to_ptr(ctx, ptr, m, i, v);
     }
     ctx->module = saved_module;
     ctx->has_self = saved_has_self;
     ctx->self_local = saved_self;
+    ctx->c->scope = saved_scope;
+    ctx->subst = saved_subst;
+    free(mod_subst.items);
 }
 
 static tyg_val current_self_ptr(Ctx *ctx, int line) {
@@ -3095,7 +4818,10 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
         }
         return cval(0, ty_void());
     }
-    const char *qsep = strstr(name, "::");
+    const char *qsep = NULL;
+    for (const char *scan = name; (scan = strstr(scan, "::")) != NULL; scan += 2) {
+        qsep = scan;
+    }
     if (qsep != NULL) {
         char *modname = xstrndup(name, (size_t)(qsep - name));
         const char *fn = qsep + 2;
@@ -3108,6 +4834,9 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
         if (qm != NULL) {
             resolve_module(ctx->c, qm);
             if (strcmp(fn, "new") == 0) return compile_new(ctx, qm, args, argc, e->line);
+            if (qm->type_param_count > 0) {
+                fatal_line(e->line, "generic module '%s' requires type arguments", qm->name);
+            }
             return call_type_method(ctx, qm, fn, args, argc, e->line);
         }
     }
@@ -3144,7 +4873,7 @@ static CVal apply_binary_values(Ctx *ctx, const char *op, CVal l, CVal r, int li
         tyg_val args[2] = { l.val, r.val };
         return cval(runtime_call(ctx, "stone_str_concat", args, 2), ty_string());
     }
-    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
+    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "===") == 0) {
         if (l.type.kind == TY_STRING && r.type.kind == TY_STRING) {
             tyg_val args[2] = { l.val, r.val };
             tyg_val eq = runtime_call(ctx, "stone_str_eq", args, 2);
@@ -3162,12 +4891,24 @@ static CVal apply_binary_values(Ctx *ctx, const char *op, CVal l, CVal r, int li
         fatal_line(line, "type mismatch in '%s': %s and %s", op, type_str(l.type), type_str(r.type));
     }
     Type t = l.type;
-    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0) {
-        int cond = (strcmp(op, "==") == 0) ? TYG_EQ : TYG_NE;
-        if (t.kind == TY_FLOAT64) cond = (strcmp(op, "==") == 0) ? TYG_FEQ : TYG_FNE;
+    if (strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "===") == 0) {
+        int cond = (strcmp(op, "!=") == 0) ? TYG_NE : TYG_EQ;
+        if (t.kind == TY_FLOAT64) cond = (strcmp(op, "!=") == 0) ? TYG_FNE : TYG_FEQ;
         return cval(cmp(ctx, cond, l.val, r.val), ty_bool());
     }
+    if (strcmp(op, "<=>") == 0) {
+        if (!is_numeric(t)) fatal_line(line, "'<=>' is not defined for %s", type_str(t));
+        int gt = t.kind == TY_FLOAT64 ? TYG_FGT : TYG_SGT;
+        int lt = t.kind == TY_FLOAT64 ? TYG_FLT : TYG_SLT;
+        tyg_val is_gt = cmp(ctx, gt, l.val, r.val);
+        tyg_val is_lt = cmp(ctx, lt, l.val, r.val);
+        tyg_val one = iconst(ctx, TYG_I64, 1);
+        tyg_val zero = iconst(ctx, TYG_I64, 0);
+        tyg_val neg = iconst(ctx, TYG_I64, -1);
+        return cval(tyg_select(ctx->p, is_gt, one, tyg_select(ctx->p, is_lt, neg, zero)), ty_int64());
+    }
     if (strcmp(op, "<") == 0 || strcmp(op, "<=") == 0 || strcmp(op, ">") == 0 || strcmp(op, ">=") == 0) {
+        if (!is_numeric(t)) fatal_line(line, "operator '%s' is not defined for %s", op, type_str(t));
         int cond = 0;
         if (t.kind == TY_FLOAT64) {
             cond = strcmp(op, "<") == 0 ? TYG_FLT : strcmp(op, "<=") == 0 ? TYG_FLE :
@@ -3177,6 +4918,22 @@ static CVal apply_binary_values(Ctx *ctx, const char *op, CVal l, CVal r, int li
                    strcmp(op, ">") == 0 ? TYG_SGT : TYG_SGE;
         }
         return cval(cmp(ctx, cond, l.val, r.val), ty_bool());
+    }
+    if (strcmp(op, "**") == 0) {
+        if (t.kind == TY_FLOAT64) {
+            tyg_val args[2] = { l.val, r.val };
+            return cval(runtime_call(ctx, "stone_pow_f64", args, 2), t);
+        }
+        if (t.kind != TY_INT64) fatal_line(line, "'**' is not supported for %s", type_str(t));
+        tyg_val args[2] = { l.val, r.val };
+        return cval(runtime_call(ctx, "stone_pow_int", args, 2), t);
+    }
+    if (strcmp(op, "&") == 0 || strcmp(op, "|") == 0 || strcmp(op, "^") == 0 ||
+        strcmp(op, "<<") == 0 || strcmp(op, ">>") == 0) {
+        if (!is_int(t)) fatal_line(line, "operator '%s' is not defined for %s", op, type_str(t));
+        int bop = strcmp(op, "&") == 0 ? TYG_AND : strcmp(op, "|") == 0 ? TYG_OR :
+                  strcmp(op, "^") == 0 ? TYG_XOR : strcmp(op, "<<") == 0 ? TYG_SHL : TYG_ASHR;
+        return cval(bin(ctx, bop, l.val, r.val), t);
     }
     if (!is_numeric(t)) fatal_line(line, "operator '%s' is not defined for %s", op, type_str(t));
     if (t.kind == TY_FLOAT64) {
@@ -3650,7 +5407,11 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
                 char *tn = expr_type_name(obj->u.call.args[i]);
                 Type t = resolve_type(ctx->c, tn, &ctx->subst, obj->line);
                 free(tn);
-                canon[i] = xstrdup(type_str(t));
+                if (t.kind == TY_MODULE || t.kind == TY_TRAIT) {
+                    canon[i] = (t.name[0] == ':') ? xstrdup(t.name) : xasprintf("::%s", t.name);
+                } else {
+                    canon[i] = xstrdup(type_str(t));
+                }
             }
             ModuleDecl *inst = instantiate_generic_module(ctx->c, tmpl, canon, n, obj->line);
             resolve_module(ctx->c, inst);
@@ -3659,6 +5420,16 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
         }
     }
     if (obj->kind == EX_IDENT && ctx_find_var(ctx, obj->u.ident.name) == NULL) {
+        bool subst_found = false;
+        Type subst_type = subst_lookup(&ctx->subst, obj->u.ident.name, &subst_found);
+        if (subst_found && subst_type.kind == TY_MODULE) {
+            ModuleDecl *sm = program_find_module(ctx->c->prog, subst_type.name);
+            if (sm != NULL) {
+                resolve_module(ctx->c, sm);
+                if (strcmp(name, "new") == 0) return compile_new(ctx, sm, args, argc, e->line);
+                return call_type_method(ctx, sm, name, args, argc, e->line);
+            }
+        }
         char *full = xasprintf("%s.%s", obj->u.ident.name, name);
         const StdFunctionDef *sd = find_std_function(full);
         free(full);
@@ -3716,7 +5487,7 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     int fi = field_index(m, name);
     if (fi >= 0 && argc == 0 && !e->u.member.parens) {
         return cval(load_field_from_ptr(ctx, base.val, m, fi),
-                    resolve_type(ctx->c, m->fields[fi].type_name, NULL, e->line));
+                    resolve_decl_type(ctx->c, m, m->fields[fi].type_name, NULL, e->line));
     }
         if (fi >= 0) fatal_line(e->line, "field '%s.%s' is not callable", m->name, name);
     return call_instance_method(ctx, m, base.val, name, args, argc, e->line);
@@ -3852,6 +5623,10 @@ static void collect_names_expr(NameList *nl, Expr *e) {
         case EX_BINARY:
             collect_names_expr(nl, e->u.binary.left);
             collect_names_expr(nl, e->u.binary.right);
+            break;
+        case EX_ASSIGN:
+            collect_names_expr(nl, e->u.assign_expr.target);
+            collect_names_expr(nl, e->u.assign_expr.value);
             break;
         case EX_CALL:
             for (int i = 0; i < e->u.call.argc; i++) collect_names_expr(nl, e->u.call.args[i]);
@@ -4004,6 +5779,7 @@ static CVal compile_yield(Ctx *ctx, Expr *e, Type *expected) {
     Type *types = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(Type));
     for (int i = 0; i < argc; i++) {
         CVal v = compile_expr(ctx, e->u.yield_expr.args[i], NULL);
+        if (v.type.kind == TY_VOID) fatal_line(e->line, "cannot yield a Void value");
         vals[i] = v.val;
         types[i] = v.type;
     }
@@ -4157,6 +5933,8 @@ static bool expr_has_yield(Expr *e) {
         case EX_SYMBOL: return false;
         case EX_UNARY: return expr_has_yield(e->u.unary.expr);
         case EX_BINARY: return expr_has_yield(e->u.binary.left) || expr_has_yield(e->u.binary.right);
+        case EX_ASSIGN:
+            return expr_has_yield(e->u.assign_expr.target) || expr_has_yield(e->u.assign_expr.value);
         case EX_CALL:
             for (int i = 0; i < e->u.call.argc; i++) if (expr_has_yield(e->u.call.args[i])) return true;
             return false;
@@ -4241,6 +6019,7 @@ static CVal compile_http_block_expr(Ctx *ctx, Expr *e) {
         fatal_line(e->line, "HTTP handler block expects one parameter: |context|");
     }
     resolve_module(ctx->c, m);
+    BlockSpec *block = build_block_spec(ctx, e);
     char *key = xasprintf("stone_http_context_handler_%d", ctx->c->anon_counter++);
     DefDecl *h = xcalloc(1, sizeof(DefDecl));
     h->name = key;
@@ -4253,6 +6032,23 @@ static CVal compile_http_block_expr(Ctx *ctx, Expr *e) {
     h->body = e->u.block_call.body;
     Type ptype = resolve_type(ctx->c, "Std::Http::Context", NULL, e->line);
     FuncSpec *spec = new_spec(ctx->c, key, h, NULL, FK_FUNCTION, NULL, ty_void(), &ptype, 1, false, false);
+    spec->is_http_handler = true;
+    spec->block = block;
+    if (block->capture_count > 0 || block->caller_has_self) {
+        char *env_name = xasprintf("stone_http_env_%d", ctx->c->anon_counter++);
+        tyg_sym env_sym = tyg_symbol_local(ctx->c->m, env_name, 0);
+        free(env_name);
+        if (env_sym == TYG_NO_SYM) tinygen_die(ctx->c, "http env symbol");
+        if (tyg_data_begin(ctx->c->m, env_sym, TYG_SECTION_DATA, 8) != 0) {
+            tinygen_die(ctx->c, "http env data");
+        }
+        tyg_data_zero(ctx->c->m, 8);
+        if (tyg_data_end(ctx->c->m) != 0) tinygen_die(ctx->c, "http env data");
+        spec->has_http_env = true;
+        spec->http_env_sym = env_sym;
+        tyg_val env = prepare_block_env(ctx, block);
+        tyg_store(ctx->p, tyg_at_sym(env_sym, 0), env);
+    }
     if (tyg_symbol_prototype(ctx->c->m, spec->sym, spec->sig) != 0) {
         tinygen_die(ctx->c, "context handler prototype");
     }
@@ -4310,7 +6106,6 @@ static CVal compile_proc_lit(Ctx *ctx, Expr *e, Type *expected) {
 
 static bool proc_block_for_decl(Ctx *ctx, Expr *e, DefDecl *d, Type *out_type, CVal *out) {
     if (d == NULL || d->forall_count > 0 || d->param_count == 0) return false;
-    if (e->u.block_call.argc != d->param_count - 1) return false;
     Type last = resolve_type(ctx->c, d->params[d->param_count - 1].type_name, NULL, e->line);
     if (last.kind != TY_PROC) return false;
     *out_type = last;
@@ -4336,15 +6131,10 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
             Type ptype;
             if (proc_block_for_decl(ctx, e, f, &ptype, &pv)) {
                 FuncSpec *spec = ensure_top_function(ctx, f, NULL);
-                int n = spec->param_count;
-                if (argc != n - 1) fatal_line(e->line, "function '%s' expects %d argument(s), got %d", name, n, argc + 1);
-                tyg_val *vals = xcalloc((size_t)n, sizeof(tyg_val));
-                for (int i = 0; i < argc; i++) {
-                    CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
-                    vals[i] = v.val;
-                }
-                vals[argc] = pv.val;
-                CVal r = call_spec(ctx, spec, vals, n);
+                int total = 0;
+                tyg_val *vals = bind_call_args_with_proc(ctx, spec, NULL, 0, false,
+                                                         args, argc, pv, e->line, &total);
+                CVal r = call_spec(ctx, spec, vals, total);
                 free(vals);
                 return r;
             }
@@ -4359,14 +6149,10 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
                 Type ptype;
                 if (proc_block_for_decl(ctx, e, me->decl, &ptype, &pv)) {
                     FuncSpec *spec = ensure_method_spec(ctx, ctx->module, me);
-                    int total = spec->param_count + 1;
-                    tyg_val *vals = xcalloc((size_t)(total > 0 ? total : 1), sizeof(tyg_val));
-                    vals[0] = current_self_ptr(ctx, e->line);
-                    for (int i = 0; i < argc; i++) {
-                        CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
-                        vals[i + 1] = v.val;
-                    }
-                    vals[argc + 1] = pv.val;
+                    int total = 0;
+                    tyg_val *vals = bind_call_args_with_proc(ctx, spec, ctx->module,
+                                                             current_self_ptr(ctx, e->line), true,
+                                                             args, argc, pv, e->line, &total);
                     CVal r = call_spec(ctx, spec, vals, total);
                     free(vals);
                     return r;
@@ -4430,14 +6216,10 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
             Type ptype;
             if (proc_block_for_decl(ctx, e, te->decl, &ptype, &pv)) {
                 FuncSpec *spec = ensure_type_method_spec(ctx, m, te);
-                int n = spec->param_count;
-                tyg_val *vals = xcalloc((size_t)(n > 0 ? n : 1), sizeof(tyg_val));
-                for (int i = 0; i < argc; i++) {
-                    CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
-                    vals[i] = v.val;
-                }
-                vals[argc] = pv.val;
-                CVal r = call_spec(ctx, spec, vals, n);
+                int total = 0;
+                tyg_val *vals = bind_call_args_with_proc(ctx, spec, m, 0, false,
+                                                         args, argc, pv, e->line, &total);
+                CVal r = call_spec(ctx, spec, vals, total);
                 free(vals);
                 return r;
             }
@@ -4458,14 +6240,9 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
     Type ptype;
     if (proc_block_for_decl(ctx, e, me->decl, &ptype, &pv)) {
         FuncSpec *spec = ensure_method_spec(ctx, m, me);
-        int total = spec->param_count + 1;
-        tyg_val *vals = xcalloc((size_t)(total > 0 ? total : 1), sizeof(tyg_val));
-        vals[0] = base.val;
-        for (int i = 0; i < argc; i++) {
-            CVal v = compile_expr(ctx, args[i], &spec->param_types[i]);
-            vals[i + 1] = v.val;
-        }
-        vals[argc + 1] = pv.val;
+        int total = 0;
+        tyg_val *vals = bind_call_args_with_proc(ctx, spec, m, base.val, true,
+                                                 args, argc, pv, e->line, &total);
         CVal r = call_spec(ctx, spec, vals, total);
         free(vals);
         return r;
@@ -4501,7 +6278,8 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
             if (idx < 0) fatal_line(e->line, "module '%s' has no field '@%s'", ctx->module->name, e->u.field.name);
             tyg_val selfp = current_self_ptr(ctx, e->line);
             return cval(load_field_from_ptr(ctx, selfp, ctx->module, idx),
-                        resolve_type(ctx->c, ctx->module->fields[idx].type_name, NULL, e->line));
+                        resolve_decl_type(ctx->c, ctx->module, ctx->module->fields[idx].type_name,
+                                          NULL, e->line));
         }
         case EX_UNARY: {
             const char *op = e->u.unary.op;
@@ -4510,6 +6288,17 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
                 if (!is_numeric(v.type)) fatal_line(e->line, "unary '-' requires a number");
                 int uop = v.type.kind == TY_FLOAT64 ? TYG_FNEG : TYG_NEG;
                 return cval(tyg_un(ctx->p, uop, v.val), v.type);
+            }
+            if (strcmp(op, "+") == 0) {
+                CVal v = compile_expr_raw(ctx, e->u.unary.expr);
+                if (!is_numeric(v.type)) fatal_line(e->line, "unary '+' requires a number");
+                return v;
+            }
+            if (strcmp(op, "~") == 0) {
+                CVal v = compile_expr_raw(ctx, e->u.unary.expr);
+                if (!is_int(v.type)) fatal_line(e->line, "unary '~' requires an integer");
+                tyg_val neg1 = iconst(ctx, v.type.kind == TY_INT32 ? TYG_I32 : TYG_I64, -1);
+                return cval(bin(ctx, TYG_XOR, v.val, neg1), v.type);
             }
             CVal v = compile_expr(ctx, e->u.unary.expr, &(Type){ TY_BOOL, "Bool", NULL, 0 });
             return cval(cmp(ctx, TYG_EQ, v.val, iconst(ctx, TYG_I8, 0)), ty_bool());
@@ -4541,6 +6330,9 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
             return compile_hash_lit(ctx, e, NULL);
         case EX_INDEX:
             return compile_index(ctx, e);
+        case EX_ASSIGN:
+            return compile_assign_impl(ctx, e->u.assign_expr.target, e->u.assign_expr.op,
+                                       e->u.assign_expr.value, NULL, e->line);
         case EX_NAMED_ARG:
             return compile_expr_raw(ctx, e->u.named_arg.value);
     }
@@ -4551,13 +6343,169 @@ static CVal compile_expr_raw(Ctx *ctx, Expr *e) {
 /* Assignments and statements                                         */
 /* ------------------------------------------------------------------ */
 
-static void compile_assign(Ctx *ctx, Stmt *s) {
-    Expr *t = s->u.assign.target;
-    const char *op = s->u.assign.op;
+static const char *compound_binary_op(const char *op) {
+    if (strcmp(op, "+=") == 0) return "+";
+    if (strcmp(op, "-=") == 0) return "-";
+    if (strcmp(op, "*=") == 0) return "*";
+    if (strcmp(op, "**=") == 0) return "**";
+    if (strcmp(op, "/=") == 0) return "/";
+    if (strcmp(op, "%=") == 0) return "%";
+    if (strcmp(op, "&=") == 0) return "&";
+    if (strcmp(op, "|=") == 0) return "|";
+    if (strcmp(op, "^=") == 0) return "^";
+    if (strcmp(op, "<<=") == 0) return "<<";
+    if (strcmp(op, ">>=") == 0) return ">>";
+    return op;
+}
+
+static ModuleDecl *resolve_static_module_expr(Ctx *ctx, Expr *obj) {
+    if (obj == NULL || obj->kind != EX_IDENT) return NULL;
+    if (ctx_find_var(ctx, obj->u.ident.name) != NULL) return NULL;
+    const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;
+    return find_module_scoped(ctx->c->prog, scope, obj->u.ident.name);
+}
+
+static CVal compile_assign(Ctx *ctx, Stmt *s) {
+    return compile_assign_impl(ctx, s->u.assign.target, s->u.assign.op,
+                               s->u.assign.value, s->u.assign.decl_type, s->line);
+}
+
+static CVal compile_assign_impl(Ctx *ctx, Expr *t, const char *op, Expr *value,
+                                const char *decl_type, int line) {
+    /* `||=` and `&&=` work on module properties and on Bool/Option lvalues. */
+    if (strcmp(op, "||=") == 0 || strcmp(op, "&&=") == 0) {
+        if (t->kind == EX_MEMBER) {
+            ModuleDecl *m = resolve_static_module_expr(ctx, t->u.member.obj);
+            if (m != NULL) {
+                resolve_module(ctx->c, m);
+                char *pred_name = xasprintf("%s?", t->u.member.name);
+                MethodEntry *pred = find_resolved_type_method(m, pred_name);
+                if (pred != NULL) {
+                    CVal present = call_type_method(ctx, m, pred_name, NULL, 0, line);
+                    free(pred_name);
+                    MethodEntry *getter = find_resolved_type_method(m, t->u.member.name);
+                    if (getter == NULL) fatal_line(line, "module '%s' has no getter '%s'", m->name, t->u.member.name);
+                    char *setter_name = xasprintf("set_%s", t->u.member.name);
+                    MethodEntry *setter = find_resolved_type_method(m, setter_name);
+                    if (setter == NULL) fatal_line(line, "module '%s' has no setter for '%s'", m->name, t->u.member.name);
+                    FuncSpec *gsp = ensure_type_method_spec(ctx, m, getter);
+                    Type vt = gsp->ret_type;
+                    tyg_local tmp = new_local(ctx);
+                    tyg_if(ctx->p, present.val);
+                    if (strcmp(op, "||=") == 0) {
+                        CVal gv = call_type_method(ctx, m, t->u.member.name, NULL, 0, line);
+                        store_local(ctx, tmp, scalar_for_type(vt), gv.val);
+                    } else {
+                        Expr *set_args[1] = { value };
+                        CVal sv = call_type_method(ctx, m, setter_name, set_args, 1, line);
+                        CVal cv = coerce_value(ctx, sv, vt, line);
+                        store_local(ctx, tmp, scalar_for_type(vt), cv.val);
+                    }
+                    tyg_else(ctx->p);
+                    if (strcmp(op, "||=") == 0) {
+                        Expr *set_args[1] = { value };
+                        CVal sv = call_type_method(ctx, m, setter_name, set_args, 1, line);
+                        CVal cv = coerce_value(ctx, sv, vt, line);
+                        store_local(ctx, tmp, scalar_for_type(vt), cv.val);
+                    } else {
+                        CVal gv = call_type_method(ctx, m, t->u.member.name, NULL, 0, line);
+                        store_local(ctx, tmp, scalar_for_type(vt), gv.val);
+                    }
+                    tyg_endif(ctx->p);
+                    free(setter_name);
+                    return cval(load_local(ctx, tmp, scalar_for_type(vt)), vt);
+                }
+                free(pred_name);
+            }
+        }
+        if (t->kind == EX_IDENT && ctx_find_var(ctx, t->u.ident.name) == NULL) {
+            if (strcmp(op, "||=") == 0) {
+                return compile_assign_impl(ctx, t, "=", value, NULL, line);
+            }
+            fatal_line(line, "unknown variable '%s'", t->u.ident.name);
+        }
+        CVal oldv = compile_expr_raw(ctx, t);
+        CVal truthy;
+        if (oldv.type.kind == TY_BOOL) {
+            truthy = oldv;
+        } else if (oldv.type.kind == TY_OPTION) {
+            truthy = compile_option_method(ctx, oldv, "some?", 0, line);
+        } else {
+            fatal_line(line, "%s requires a Bool/Option target or a module property with a predicate method, got %s",
+                       op, type_str(oldv.type));
+        }
+        Type vt = oldv.type;
+        tyg_local tmp = new_local(ctx);
+        tyg_if(ctx->p, truthy.val);
+        if (strcmp(op, "||=") == 0) {
+            store_local(ctx, tmp, scalar_for_type(vt), oldv.val);
+        } else {
+            CVal sv = compile_assign_impl(ctx, t, "=", value, NULL, line);
+            CVal cv = coerce_value(ctx, sv, vt, line);
+            store_local(ctx, tmp, scalar_for_type(vt), cv.val);
+        }
+        tyg_else(ctx->p);
+        if (strcmp(op, "||=") == 0) {
+            CVal sv = compile_assign_impl(ctx, t, "=", value, NULL, line);
+            CVal cv = coerce_value(ctx, sv, vt, line);
+            store_local(ctx, tmp, scalar_for_type(vt), cv.val);
+        } else {
+            store_local(ctx, tmp, scalar_for_type(vt), oldv.val);
+        }
+        tyg_endif(ctx->p);
+        return cval(load_local(ctx, tmp, scalar_for_type(vt)), vt);
+    }
+    if (strcmp(op, "||=") == 0) {
+        if (t->kind != EX_MEMBER) {
+            fatal_line(line, "||= is only supported for module properties with predicate methods");
+        }
+        ModuleDecl *m = resolve_static_module_expr(ctx, t->u.member.obj);
+        if (m == NULL) fatal_line(line, "||= target must be a module property");
+        resolve_module(ctx->c, m);
+        char *pred_name = xasprintf("%s?", t->u.member.name);
+        MethodEntry *pred = find_resolved_type_method(m, pred_name);
+        free(pred_name);
+        if (pred == NULL) {
+            fatal_line(line, "module '%s' property '%s' has no predicate '%s?' for ||=",
+                       m->name, t->u.member.name, t->u.member.name);
+        }
+        CVal present = call_type_method(ctx, m, xasprintf("%s?", t->u.member.name), NULL, 0, line);
+        tyg_local tmp = new_local(ctx);
+        Type vt = ty_void();
+        MethodEntry *getter = find_resolved_type_method(m, t->u.member.name);
+        if (getter == NULL) fatal_line(line, "module '%s' has no getter '%s'", m->name, t->u.member.name);
+        char *setter_name = xasprintf("set_%s", t->u.member.name);
+        MethodEntry *setter = find_resolved_type_method(m, setter_name);
+        if (setter == NULL) fatal_line(line, "module '%s' has no setter for '%s'", m->name, t->u.member.name);
+        /* Compile both branches to discover common result type. */
+        FuncSpec *gsp = ensure_type_method_spec(ctx, m, getter);
+        vt = gsp->ret_type;
+        tyg_if(ctx->p, present.val);
+        CVal gv = call_type_method(ctx, m, t->u.member.name, NULL, 0, line);
+        store_local(ctx, tmp, scalar_for_type(vt), gv.val);
+        tyg_else(ctx->p);
+        Expr *set_args[1] = { value };
+        CVal sv = call_type_method(ctx, m, setter_name, set_args, 1, line);
+        CVal cv = coerce_value(ctx, sv, vt, line);
+        store_local(ctx, tmp, scalar_for_type(vt), cv.val);
+        tyg_endif(ctx->p);
+        free(setter_name);
+        return cval(load_local(ctx, tmp, scalar_for_type(vt)), vt);
+    }
     if (t->kind == EX_INDEX) {
-        if (t->u.index_expr.is_slice) fatal_line(s->line, "cannot assign to a slice range");
+        if (t->u.index_expr.is_slice) fatal_line(line, "cannot assign to a slice range");
         CVal base = compile_expr_raw(ctx, t->u.index_expr.obj);
         Type int_type = ty_int64();
+        if (base.type.kind == TY_MODULE) {
+            ModuleDecl *m = program_find_module(ctx->c->prog, base.type.name);
+            if (m != NULL && find_resolved_method(m, "index_set") != NULL) {
+                if (strcmp(op, "=") != 0) {
+                    fatal_line(line, "compound indexed assignment is not supported on %s", m->name);
+                }
+                Expr *iset_args[2] = { t->u.index_expr.index, value };
+                return call_instance_method(ctx, m, base.val, "index_set", iset_args, 2, line);
+            }
+        }
         if (base.type.kind == TY_HASH) {
             Type kt = base.type.args[0];
             Type vt = base.type.args[1];
@@ -4569,17 +6517,16 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
                 tyg_val ga[3] = { base.val, kb, kk };
                 tyg_val oldbits = runtime_call(ctx, "stone_hash_get", ga, 3);
                 CVal oldv = decode_payload(ctx, oldbits, vt);
-                CVal rhs = compile_expr(ctx, s->u.assign.value, &oldv.type);
-                CVal res = apply_binary_values(ctx, op[0] == '+' ? "+" : op[0] == '-' ? "-" : op[0] == '*' ? "*" : op[0] == '/' ? "/" : "%",
-                                               oldv, rhs, s->line);
-                val = coerce_value(ctx, res, vt, s->line);
+                CVal rhs = compile_expr(ctx, value, &oldv.type);
+                CVal res = apply_binary_values(ctx, compound_binary_op(op), oldv, rhs, line);
+                val = coerce_value(ctx, res, vt, line);
             } else {
-                val = compile_expr(ctx, s->u.assign.value, &vt);
+                val = compile_expr(ctx, value, &vt);
             }
             tyg_val vb = encode_payload(ctx, val);
             tyg_val sa[4] = { base.val, kb, vb, kk };
             runtime_call(ctx, "stone_hash_set", sa, 4);
-            return;
+            return val;
         }
         if (base.type.kind == TY_ARRAY || base.type.kind == TY_SLICE) {
             CVal idx = compile_expr(ctx, t->u.index_expr.index, &int_type);
@@ -4593,12 +6540,11 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
                 tyg_val ga[2] = { base.val, idx.val };
                 tyg_val oldbits = runtime_call(ctx, getfn, ga, 2);
                 CVal oldv = decode_payload(ctx, oldbits, elem);
-                CVal rhs = compile_expr(ctx, s->u.assign.value, &oldv.type);
-                CVal res = apply_binary_values(ctx, op[0] == '+' ? "+" : op[0] == '-' ? "-" : op[0] == '*' ? "*" : op[0] == '/' ? "/" : "%",
-                                               oldv, rhs, s->line);
-                val = coerce_value(ctx, res, elem, s->line);
+                CVal rhs = compile_expr(ctx, value, &oldv.type);
+                CVal res = apply_binary_values(ctx, compound_binary_op(op), oldv, rhs, line);
+                val = coerce_value(ctx, res, elem, line);
             } else {
-                val = compile_expr(ctx, s->u.assign.value, &elem);
+                val = compile_expr(ctx, value, &elem);
             }
             tyg_val bits = encode_payload(ctx, val);
             tyg_val sa[3] = { base.val, idx.val, bits };
@@ -4607,99 +6553,167 @@ static void compile_assign(Ctx *ctx, Stmt *s) {
                 setfn = ctx_is_unchecked(ctx, t) ? "stone_array_set_unchecked" : "stone_array_set_fast";
             }
             runtime_call(ctx, setfn, sa, 3);
-            return;
+            return val;
         }
-        fatal_line(s->line, "indexed assignment requires Array, Slice, or Hash, got %s", type_str(base.type));
+        fatal_line(line, "indexed assignment requires Array, Slice, Hash, or a module with index_set, got %s", type_str(base.type));
     }
     if (strcmp(op, "=") != 0) {
         /* compound assignment */
-        if (t->kind == EX_MEMBER) fatal_line(s->line, "compound assignment to a member is not supported");
+        if (t->kind == EX_MEMBER) fatal_line(line, "compound assignment to a member is not supported");
         CVal oldv = compile_expr_raw(ctx, t);
-        CVal rhs = compile_expr(ctx, s->u.assign.value, &oldv.type);
-        CVal res = apply_binary_values(ctx, op[0] == '+' ? "+" : op[0] == '-' ? "-" : op[0] == '*' ? "*" : op[0] == '/' ? "/" : "%",
-                                       oldv, rhs, s->line);
+        CVal rhs = compile_expr(ctx, value, &oldv.type);
+        CVal res = apply_binary_values(ctx, compound_binary_op(op), oldv, rhs, line);
         if (t->kind == EX_IDENT) {
             Var *v = ctx_find_var(ctx, t->u.ident.name);
-            if (!v) fatal_line(s->line, "unknown variable '%s'", t->u.ident.name);
-            if (!v->has_local) fatal_line(s->line, "cannot assign to narrowed variable '%s'", t->u.ident.name);
-            CVal cv = coerce_value(ctx, res, v->type, s->line);
+            if (!v) fatal_line(line, "unknown variable '%s'", t->u.ident.name);
+            if (!v->has_local) fatal_line(line, "cannot assign to narrowed variable '%s'", t->u.ident.name);
+            if (v->type.kind == TY_VOID) fatal_line(line, "local '%s' cannot have type Void", t->u.ident.name);
+            CVal cv = coerce_value(ctx, res, v->type, line);
             store_local(ctx, v->local, scalar_for_type(v->type), cv.val);
+            return cv;
         } else if (t->kind == EX_FIELD) {
-            if (!ctx->has_self) fatal_line(s->line, "field assignment outside instance method");
+            if (!ctx->has_self) fatal_line(line, "field assignment outside instance method");
             int fi = field_index(ctx->module, t->u.field.name);
-            if (fi < 0) fatal_line(s->line, "module '%s' has no field '@%s'", ctx->module->name, t->u.field.name);
-            tyg_val selfp = current_self_ptr(ctx, s->line);
-            store_field_to_ptr(ctx, selfp, ctx->module, fi, res);
+            if (fi < 0) fatal_line(line, "module '%s' has no field '@%s'", ctx->module->name, t->u.field.name);
+            Type ft = resolve_decl_type(ctx->c, ctx->module, ctx->module->fields[fi].type_name,
+                                        &ctx->subst, line);
+            CVal cv = coerce_value(ctx, res, ft, line);
+            tyg_val selfp = current_self_ptr(ctx, line);
+            store_field_to_ptr(ctx, selfp, ctx->module, fi, cv);
+            return cv;
         } else {
-            fatal_line(s->line, "invalid compound assignment target");
+            fatal_line(line, "invalid compound assignment target");
         }
-        return;
     }
 
-    if (s->u.assign.decl_type != NULL) {
-        if (t->kind != EX_IDENT) fatal_line(s->line, "typed declaration requires a local name");
-        Type dt = resolve_type(ctx->c, s->u.assign.decl_type, &ctx->subst, s->line);
-        CVal v = compile_expr(ctx, s->u.assign.value, &dt);
+    if (decl_type != NULL) {
+        if (t->kind != EX_IDENT) fatal_line(line, "typed declaration requires a local name");
+        Type dt = resolve_type(ctx->c, decl_type, &ctx->subst, line);
+        if (dt.kind == TY_VOID) fatal_line(line, "local '%s' cannot have type Void", t->u.ident.name);
+        CVal v = compile_expr(ctx, value, &dt);
+        if (v.type.kind == TY_VOID && !tyg_block_terminated(ctx->p)) {
+            fatal_line(line, "cannot assign a Void value to local '%s'", t->u.ident.name);
+        }
         Var *existing = ctx_find_var(ctx, t->u.ident.name);
         if (existing) {
-            if (!existing->has_local) fatal_line(s->line, "cannot redeclare narrowed variable '%s'", t->u.ident.name);
+            if (!existing->has_local) fatal_line(line, "cannot redeclare narrowed variable '%s'", t->u.ident.name);
             if (!type_eq(existing->type, dt)) {
-                fatal_line(s->line, "local '%s' already declared with type %s", t->u.ident.name, type_str(existing->type));
+                fatal_line(line, "local '%s' already declared with type %s", t->u.ident.name, type_str(existing->type));
             }
             store_local(ctx, existing->local, scalar_for_type(dt), v.val);
         } else {
             ctx_declare_local(ctx, t->u.ident.name, dt, v.val);
         }
-        return;
+        return v;
     }
 
     if (t->kind == EX_IDENT) {
         Var *v = ctx_find_var(ctx, t->u.ident.name);
         if (v == NULL) {
-            CVal init = compile_expr_raw(ctx, s->u.assign.value);
+            CVal init = compile_expr_raw(ctx, value);
+            if (init.type.kind == TY_VOID) {
+                fatal_line(line, "local '%s' cannot have type Void", t->u.ident.name);
+            }
             ctx_declare_local(ctx, t->u.ident.name, init.type, init.val);
+            return init;
         } else {
-            if (!v->has_local) fatal_line(s->line, "cannot assign to narrowed variable '%s'", t->u.ident.name);
-            CVal vv = compile_expr(ctx, s->u.assign.value, &v->type);
+            if (!v->has_local) fatal_line(line, "cannot assign to narrowed variable '%s'", t->u.ident.name);
+            if (v->type.kind == TY_VOID) fatal_line(line, "local '%s' cannot have type Void", t->u.ident.name);
+            CVal vv = compile_expr(ctx, value, &v->type);
+            if (vv.type.kind == TY_VOID && !tyg_block_terminated(ctx->p)) {
+                fatal_line(line, "cannot assign a Void value to local '%s'", t->u.ident.name);
+            }
             store_local(ctx, v->local, scalar_for_type(v->type), vv.val);
+            return vv;
         }
-        return;
     }
     if (t->kind == EX_FIELD) {
-        if (!ctx->has_self) fatal_line(s->line, "field assignment outside instance method");
+        if (!ctx->has_self) fatal_line(line, "field assignment outside instance method");
         int fi = field_index(ctx->module, t->u.field.name);
-        if (fi < 0) fatal_line(s->line, "module '%s' has no field '@%s'", ctx->module->name, t->u.field.name);
-        Type ft = resolve_type(ctx->c, ctx->module->fields[fi].type_name, NULL, s->line);
-        CVal v = compile_expr(ctx, s->u.assign.value, &ft);
-        tyg_val selfp = current_self_ptr(ctx, s->line);
+        if (fi < 0) fatal_line(line, "module '%s' has no field '@%s'", ctx->module->name, t->u.field.name);
+        Type ft = resolve_decl_type(ctx->c, ctx->module, ctx->module->fields[fi].type_name,
+                                    &ctx->subst, line);
+        CVal v = compile_expr(ctx, value, &ft);
+        tyg_val selfp = current_self_ptr(ctx, line);
         store_field_to_ptr(ctx, selfp, ctx->module, fi, v);
-        return;
+        return v;
     }
     if (t->kind == EX_MEMBER) {
+        ModuleDecl *sm = resolve_static_module_expr(ctx, t->u.member.obj);
+        if (sm != NULL) {
+            resolve_module(ctx->c, sm);
+            char *setter_name = xasprintf("set_%s", t->u.member.name);
+            MethodEntry *setter = find_resolved_type_method(sm, setter_name);
+            if (setter != NULL) {
+                Expr *set_args[1] = { value };
+                CVal sv = call_type_method(ctx, sm, setter_name, set_args, 1, line);
+                free(setter_name);
+                return sv;
+            }
+            free(setter_name);
+        }
         CVal base = compile_expr_raw(ctx, t->u.member.obj);
-        if (base.type.kind != TY_MODULE) fatal_line(s->line, "field assignment requires a module value");
+        if (base.type.kind != TY_MODULE) fatal_line(line, "field assignment requires a module value");
         ModuleDecl *m = program_find_module(ctx->c->prog, base.type.name);
         int fi = field_index(m, t->u.member.name);
-        if (fi < 0) fatal_line(s->line, "module '%s' has no field '%s'", m->name, t->u.member.name);
-        Type ft = resolve_type(ctx->c, m->fields[fi].type_name, NULL, s->line);
-        CVal v = compile_expr(ctx, s->u.assign.value, &ft);
+        if (fi < 0) fatal_line(line, "module '%s' has no field '%s'", m->name, t->u.member.name);
+        Type ft = resolve_decl_type(ctx->c, m, m->fields[fi].type_name, &ctx->subst, line);
+        CVal v = compile_expr(ctx, value, &ft);
         store_field_to_ptr(ctx, base.val, m, fi, v);
-        return;
+        return v;
     }
-    fatal_line(s->line, "invalid assignment target");
+    fatal_line(line, "invalid assignment target");
+}
+
+static void emit_clear_current_exception(Ctx *ctx) {
+    tyg_val exc = runtime_call(ctx, "stone_exc_take", NULL, 0);
+    tyg_val pi = convert(ctx, TYG_PTRTOINT, TYG_I64, exc);
+    tyg_val nz = cmp(ctx, TYG_NE, pi, iconst(ctx, TYG_I64, 0));
+    tyg_if(ctx->p, nz);
+    runtime_call(ctx, "stone_exc_pop", NULL, 0);
+    tyg_endif(ctx->p);
+}
+
+static void emit_try_frame_cleanup(Ctx *ctx, TryFrame *f) {
+    if (f->pop_exception) {
+        runtime_call(ctx, "stone_exc_pop", NULL, 0);
+    }
+    if (f->clear_exception) {
+        emit_clear_current_exception(ctx);
+    }
+    if (f->has_handler) {
+        tyg_val ea[1] = { f->env };
+        runtime_call(ctx, "stone_try_end", ea, 1);
+    }
+    if (f->ensure_body != NULL) {
+        compile_stmt_list(ctx, f->ensure_body);
+    }
 }
 
 static void emit_try_exit(Ctx *ctx) {
-    while (ctx->try_stack != NULL) {
-        TryFrame *f = ctx->try_stack;
-        ctx->try_stack = f->prev;
-        tyg_val ea[1] = { f->env };
-        runtime_call(ctx, "stone_try_end", ea, 1);
-        if (f->ensure_body != NULL) {
-            compile_stmt_list(ctx, f->ensure_body);
-            if (tyg_block_terminated(ctx->p)) break;
-        }
+    TryFrame *saved_stack = ctx->try_stack;
+    TryFrame *cursor = saved_stack;
+    while (cursor != NULL) {
+        TryFrame *f = cursor;
+        cursor = f->prev;
+        ctx->try_stack = cursor;
+        emit_try_frame_cleanup(ctx, f);
+        if (tyg_block_terminated(ctx->p)) break;
     }
+    ctx->try_stack = saved_stack;
+}
+
+static void emit_try_exit_loops(Ctx *ctx, int min_loop_depth) {
+    TryFrame *saved_stack = ctx->try_stack;
+    TryFrame *cursor = saved_stack;
+    while (cursor != NULL && cursor->loop_depth >= min_loop_depth) {
+        TryFrame *f = cursor;
+        cursor = f->prev;
+        ctx->try_stack = cursor;
+        emit_try_frame_cleanup(ctx, f);
+        if (tyg_block_terminated(ctx->p)) break;
+    }
+    ctx->try_stack = saved_stack;
 }
 
 static void persist_closure_captures(Ctx *ctx) {
@@ -4719,7 +6733,10 @@ static void compile_return(Ctx *ctx, Stmt *s) {
     }
     if (ctx->is_script) {
         if (s->u.ret.has_value) fatal_line(s->line, "top-level return cannot return a value");
-        tyg_ret(ctx->p, iconst(ctx, TYG_I64, 0));
+        emit_try_exit(ctx);
+        if (!tyg_block_terminated(ctx->p)) {
+            tyg_ret(ctx->p, iconst(ctx, TYG_I64, 0));
+        }
         return;
     }
     if (s->u.ret.has_value) {
@@ -4728,15 +6745,19 @@ static void compile_return(Ctx *ctx, Stmt *s) {
         }
         CVal v = compile_expr(ctx, s->u.ret.value, &ctx->return_type);
         emit_try_exit(ctx);
-        persist_closure_captures(ctx);
-        tyg_ret(ctx->p, v.val);
+        if (!tyg_block_terminated(ctx->p)) {
+            persist_closure_captures(ctx);
+            tyg_ret(ctx->p, v.val);
+        }
     } else {
         if (ctx->return_type.kind != TY_VOID) {
             fatal_line(s->line, "function must return a value of type %s", type_str(ctx->return_type));
         }
         emit_try_exit(ctx);
-        persist_closure_captures(ctx);
-        tyg_ret_void(ctx->p);
+        if (!tyg_block_terminated(ctx->p)) {
+            persist_closure_captures(ctx);
+            tyg_ret_void(ctx->p);
+        }
     }
 }
 
@@ -4874,8 +6895,7 @@ static CVal compile_block_value(Ctx *ctx, StmtList *body, Type *expected, int li
                                       last->u.case_stmt.when_count, &last->u.case_stmt.else_body,
                                       last->u.case_stmt.has_else, expected, last->line);
         case ST_ASSIGN:
-            compile_assign(ctx, last);
-            return compile_expr_raw(ctx, last->u.assign.target);
+            return compile_assign(ctx, last);
         default:
             fatal_line(last->line, "expression branch must end with an expression");
     }
@@ -5121,6 +7141,9 @@ static bool scan_expr_mods(Ctx *ctx, Expr *e, ModSet *mods) {
         case EX_BINARY:
             return scan_expr_mods(ctx, e->u.binary.left, mods) ||
                    scan_expr_mods(ctx, e->u.binary.right, mods);
+        case EX_ASSIGN:
+            return scan_expr_mods(ctx, e->u.assign_expr.target, mods) ||
+                   scan_expr_mods(ctx, e->u.assign_expr.value, mods);
         case EX_CALL:
         case EX_MEMBER:
         case EX_BLOCK_CALL:
@@ -5263,6 +7286,10 @@ static void collect_access_expr(Expr *e, AccessList *out) {
         case EX_BINARY:
             collect_access_expr(e->u.binary.left, out);
             collect_access_expr(e->u.binary.right, out);
+            return;
+        case EX_ASSIGN:
+            collect_access_expr(e->u.assign_expr.target, out);
+            collect_access_expr(e->u.assign_expr.value, out);
             return;
         case EX_CALL:
             for (int i = 0; i < e->u.call.argc; i++) collect_access_expr(e->u.call.args[i], out);
@@ -5498,6 +7525,10 @@ static void aux_scan_expr(Expr *e, const char *name, int depth, int *inc, bool *
             aux_scan_expr(e->u.binary.left, name, depth, inc, ok);
             aux_scan_expr(e->u.binary.right, name, depth, inc, ok);
             return;
+        case EX_ASSIGN:
+            aux_scan_expr(e->u.assign_expr.target, name, depth, inc, ok);
+            aux_scan_expr(e->u.assign_expr.value, name, depth, inc, ok);
+            return;
         case EX_CALL:
             for (int i = 0; i < e->u.call.argc; i++) {
                 aux_scan_expr(e->u.call.args[i], name, depth, inc, ok);
@@ -5596,6 +7627,26 @@ typedef struct LoopGuardInfo {
     int len_cache_cap;
 } LoopGuardInfo;
 
+static tyg_val interval_ovf_check(Ctx *ctx, GuardList *conds, tyg_ovfop op,
+                                  tyg_val a, tyg_val b) {
+    tyg_val ovf = 0;
+    tyg_val r = tyg_bin_ovf(ctx->p, op, a, b, &ovf);
+    guard_add(conds, cmp(ctx, TYG_EQ, ovf, iconst(ctx, TYG_I8, 0)));
+    return r;
+}
+
+static tyg_val interval_add(Ctx *ctx, GuardList *conds, tyg_val a, tyg_val b) {
+    return interval_ovf_check(ctx, conds, TYG_SADD_OVF, a, b);
+}
+
+static tyg_val interval_sub(Ctx *ctx, GuardList *conds, tyg_val a, tyg_val b) {
+    return interval_ovf_check(ctx, conds, TYG_SSUB_OVF, a, b);
+}
+
+static tyg_val interval_mul(Ctx *ctx, GuardList *conds, tyg_val a, tyg_val b) {
+    return interval_ovf_check(ctx, conds, TYG_SMUL_OVF, a, b);
+}
+
 static bool build_interval(Ctx *ctx, Expr *e, LoopGuardInfo *info,
                            GuardList *conds, Ival *out) {
     if (e == NULL) return false;
@@ -5622,9 +7673,10 @@ static bool build_interval(Ctx *ctx, Expr *e, LoopGuardInfo *info,
             aux_scan_list(info->body, e->u.ident.name, 0, &inc, &ok);
             if (!ok || inc <= 0) return false;
             tyg_val entry = load_local(ctx, v->local, TYG_I64);
-            tyg_val extra = bin(ctx, TYG_MUL, iconst(ctx, TYG_I64, inc), info->iter_bound);
+            tyg_val extra = interval_mul(ctx, conds, iconst(ctx, TYG_I64, inc),
+                                         info->iter_bound);
             out->min = entry;
-            out->max = bin(ctx, TYG_ADD, entry, extra);
+            out->max = interval_add(ctx, conds, entry, extra);
             out->nonneg = false;
             return true;
         }
@@ -5641,14 +7693,14 @@ static bool build_interval(Ctx *ctx, Expr *e, LoopGuardInfo *info,
     if (!build_interval(ctx, e->u.binary.left, info, conds, &a)) return false;
     if (!build_interval(ctx, e->u.binary.right, info, conds, &b)) return false;
     if (strcmp(op, "+") == 0) {
-        out->min = bin(ctx, TYG_ADD, a.min, b.min);
-        out->max = bin(ctx, TYG_ADD, a.max, b.max);
+        out->min = interval_add(ctx, conds, a.min, b.min);
+        out->max = interval_add(ctx, conds, a.max, b.max);
         out->nonneg = a.nonneg && b.nonneg;
         return true;
     }
     if (strcmp(op, "-") == 0) {
-        out->min = bin(ctx, TYG_SUB, a.min, b.max);
-        out->max = bin(ctx, TYG_SUB, a.max, b.min);
+        out->min = interval_sub(ctx, conds, a.min, b.max);
+        out->max = interval_sub(ctx, conds, a.max, b.min);
         out->nonneg = false;
         return true;
     }
@@ -5660,8 +7712,8 @@ static bool build_interval(Ctx *ctx, Expr *e, LoopGuardInfo *info,
         guard_add(conds, cmp(ctx, TYG_SGE, b.min, iconst(ctx, TYG_I64, 0)));
         b.nonneg = true;
     }
-    out->min = bin(ctx, TYG_MUL, a.min, b.min);
-    out->max = bin(ctx, TYG_MUL, a.max, b.max);
+    out->min = interval_mul(ctx, conds, a.min, b.min);
+    out->max = interval_mul(ctx, conds, a.max, b.max);
     out->nonneg = true;
     return true;
 }
@@ -5785,13 +7837,13 @@ static bool analyze_while_guard(Ctx *ctx, Stmt *s, GuardList *out_conds, AccessL
 
     tyg_val loop_min = load_local(ctx, lv->local, TYG_I64);
     tyg_val one = iconst(ctx, TYG_I64, 1);
-    tyg_val loop_max = inclusive ? limit_val
-                                 : bin(ctx, TYG_SUB, limit_val, one);
     GuardList g;
     memset(&g, 0, sizeof(g));
     tyg_val zero = iconst(ctx, TYG_I64, 0);
     guard_add(&g, cmp(ctx, TYG_SGE, loop_min, zero));
     guard_add(&g, cmp(ctx, inclusive ? TYG_SGE : TYG_SGT, limit_val, loop_min));
+    tyg_val loop_max = inclusive ? limit_val
+                                 : interval_sub(ctx, &g, limit_val, one);
     tyg_val step_val;
     bool step_positive;
     if (step_var != NULL) {
@@ -5803,11 +7855,11 @@ static bool analyze_while_guard(Ctx *ctx, Stmt *s, GuardList *out_conds, AccessL
         step_positive = step->u.int_lit.value > 0;
     }
     if (step_var != NULL || step->u.int_lit.value > 0) {
-        tyg_val max_before = bin(ctx, TYG_SUB, iconst(ctx, TYG_I64, INT64_MAX), step_val);
+        tyg_val max_before = interval_sub(ctx, &g, iconst(ctx, TYG_I64, INT64_MAX), step_val);
         guard_add(&g, cmp(ctx, TYG_SLE, limit_val, max_before));
     }
-    tyg_val iter_bound = bin(ctx, TYG_SUB, limit_val, loop_min);
-    if (inclusive) iter_bound = bin(ctx, TYG_ADD, iter_bound, one);
+    tyg_val iter_bound = interval_sub(ctx, &g, limit_val, loop_min);
+    if (inclusive) iter_bound = interval_add(ctx, &g, iter_bound, one);
     LoopGuardInfo info;
     info.loop_var = loop_var;
     info.loop_min = loop_min;
@@ -5853,7 +7905,7 @@ static void compile_while_core(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, (LoopFrame){ 0 });
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
+    emit_process_tick(ctx);
     compile_stmt_list(ctx, &s->u.while_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6008,7 +8060,7 @@ static void compile_do_while(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, frame);
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
+    emit_process_tick(ctx);
     compile_stmt_list(ctx, &s->u.do_while_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6023,7 +8075,7 @@ static void compile_loop(Ctx *ctx, Stmt *s) {
     int saved = ctx->var_count;
     loop_push(ctx, (LoopFrame){ 0 });
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
+    emit_process_tick(ctx);
     compile_stmt_list(ctx, &s->u.loop_stmt.body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6097,7 +8149,7 @@ static void emit_counted_loop(Ctx *ctx, Type loop_type, CVal startv, CVal endv,
     emit_iter_cond_break(ctx, &frame);
     loop_push(ctx, frame);
     tyg_loop(ctx->p);
-    (void)runtime_call(ctx, "stone_process_tick", NULL, 0);
+    emit_process_tick(ctx);
     compile_stmt_list(ctx, body);
     if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 0);
     tyg_endloop(ctx->p);
@@ -6733,24 +8785,33 @@ static void compile_try_stmt(Ctx *ctx, Stmt *s) {
     TryFrame tf;
     memset(&tf, 0, sizeof(tf));
     tf.env = env;
+    tf.has_handler = true;
     tf.ensure_body = has_ensure ? ensure_body : NULL;
+    tf.loop_depth = ctx->loop_count;
     tf.prev = ctx->try_stack;
     ctx->try_stack = &tf;
     compile_stmt_list(ctx, body);
     ctx->try_stack = tf.prev;
     if (!tyg_block_terminated(ctx->p)) {
-        tyg_val ea[1] = { env };
-        runtime_call(ctx, "stone_try_end", ea, 1);
-        if (has_ensure) compile_stmt_list(ctx, ensure_body);
+        emit_try_frame_cleanup(ctx, &tf);
     }
     tyg_else(ctx->p);
     if (!has_rescue) {
-        if (has_ensure) compile_stmt_list(ctx, ensure_body);
+        if (has_ensure) {
+            TryFrame clearf;
+            memset(&clearf, 0, sizeof(clearf));
+            clearf.clear_exception = true;
+            clearf.loop_depth = ctx->loop_count;
+            clearf.prev = ctx->try_stack;
+            ctx->try_stack = &clearf;
+            compile_stmt_list(ctx, ensure_body);
+            ctx->try_stack = clearf.prev;
+        }
         if (!tyg_block_terminated(ctx->p)) {
             runtime_call(ctx, "stone_exc_reraise", NULL, 0);
             tyg_trap(ctx->p);
         }
-    } else if (has_ensure) {
+    } else {
         tyg_val env2 = runtime_call(ctx, "stone_try_begin", NULL, 0);
         tyg_val code2 = call_setjmp(ctx, env2);
         tyg_val normal2 = cmp(ctx, TYG_EQ, code2, iconst(ctx, TYG_I32, 0));
@@ -6763,38 +8824,38 @@ static void compile_try_stmt(Ctx *ctx, Stmt *s) {
         TryFrame tf2;
         memset(&tf2, 0, sizeof(tf2));
         tf2.env = env2;
-        tf2.ensure_body = ensure_body;
+        tf2.has_handler = true;
+        tf2.pop_exception = true;
+        tf2.ensure_body = has_ensure ? ensure_body : NULL;
+        tf2.loop_depth = ctx->loop_count;
         tf2.prev = ctx->try_stack;
         ctx->try_stack = &tf2;
         compile_stmt_list(ctx, rescue_body);
         ctx->try_stack = tf2.prev;
         ctx->var_count = saved_vars;
         if (!tyg_block_terminated(ctx->p)) {
-            runtime_call(ctx, "stone_exc_pop", NULL, 0);
-            tyg_val ea2[1] = { env2 };
-            runtime_call(ctx, "stone_try_end", ea2, 1);
-            compile_stmt_list(ctx, ensure_body);
+            emit_try_frame_cleanup(ctx, &tf2);
         }
         tyg_else(ctx->p);
-        compile_stmt_list(ctx, ensure_body);
+        runtime_call(ctx, "stone_exc_pop", NULL, 0);
+        if (has_ensure) {
+            TryFrame clearf;
+            memset(&clearf, 0, sizeof(clearf));
+            clearf.clear_exception = true;
+            clearf.loop_depth = ctx->loop_count;
+            clearf.prev = ctx->try_stack;
+            ctx->try_stack = &clearf;
+            compile_stmt_list(ctx, ensure_body);
+            ctx->try_stack = clearf.prev;
+        }
         if (!tyg_block_terminated(ctx->p)) {
             runtime_call(ctx, "stone_exc_reraise", NULL, 0);
             tyg_trap(ctx->p);
         }
         tyg_endif(ctx->p);
-    } else {
-        tyg_val exc = runtime_call(ctx, "stone_exc_take", NULL, 0);
-        int saved_vars = ctx->var_count;
-        if (s->u.try_stmt.rescue_var != NULL) {
-            ctx_declare_local(ctx, s->u.try_stmt.rescue_var, ty_string(), exc);
-        }
-        compile_stmt_list(ctx, rescue_body);
-        ctx->var_count = saved_vars;
-        if (!tyg_block_terminated(ctx->p)) {
-            runtime_call(ctx, "stone_exc_pop", NULL, 0);
-        }
     }
     tyg_endif(ctx->p);
+    ctx->try_stack = tf.prev;
     if (!tyg_block_terminated(ctx->p) && stmt_always_terminates(s)) {
         tyg_trap(ctx->p);
     }
@@ -6808,7 +8869,7 @@ static void compile_stmt(Ctx *ctx, Stmt *s) {
             break;
         }
         case ST_ASSIGN:
-            compile_assign(ctx, s);
+            (void)compile_assign(ctx, s);
             break;
         case ST_RETURN:
             compile_return(ctx, s);
@@ -6839,20 +8900,27 @@ static void compile_stmt(Ctx *ctx, Stmt *s) {
             break;
         case ST_BREAK:
             if (ctx->loop_count <= 0) fatal_line(s->line, "'break' outside a loop");
-            tyg_break(ctx->p, 1);
+            emit_try_exit_loops(ctx, ctx->loop_count);
+            if (!tyg_block_terminated(ctx->p)) tyg_break(ctx->p, 1);
             break;
-        case ST_CONTINUE:
+        case ST_CONTINUE: {
             if (ctx->loop_count <= 0) fatal_line(s->line, "'continue' outside a loop");
-            if (ctx->loop_stack[ctx->loop_count - 1].is_for) {
-                emit_loop_step(ctx, &ctx->loop_stack[ctx->loop_count - 1], 1);
-            } else if (ctx->loop_stack[ctx->loop_count - 1].is_do_while) {
-                emit_do_while_check(ctx, &ctx->loop_stack[ctx->loop_count - 1], 1);
+            LoopFrame lf = ctx->loop_stack[ctx->loop_count - 1];
+            emit_try_exit_loops(ctx, ctx->loop_count);
+            if (!tyg_block_terminated(ctx->p)) {
+                if (lf.is_for) {
+                    emit_loop_step(ctx, &lf, 1);
+                } else if (lf.is_do_while) {
+                    emit_do_while_check(ctx, &lf, 1);
+                }
+                if (!tyg_block_terminated(ctx->p)) tyg_continue(ctx->p, 1);
             }
-            tyg_continue(ctx->p, 1);
             break;
+        }
         case ST_REDO:
             if (ctx->loop_count <= 0) fatal_line(s->line, "'redo' outside a loop");
-            tyg_continue(ctx->p, 0);
+            emit_try_exit_loops(ctx, ctx->loop_count);
+            if (!tyg_block_terminated(ctx->p)) tyg_continue(ctx->p, 0);
             break;
     }
 }
@@ -6966,10 +9034,11 @@ static char *mangle_generic(DefDecl *f, Subst *subst) {
 
 static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
     bool generic = f->forall_count > 0;
+    bool is_main = strcmp(f->name, "main") == 0 && !generic && !ctx->c->has_script_entry;
     char *key;
     if (generic) {
         key = mangle_generic(f, subst);
-    } else if (strcmp(f->name, "main") == 0) {
+    } else if (is_main) {
         key = xstrdup("stone_main");
     } else {
         key = xasprintf("stone_fn_%s", f->name);
@@ -6982,7 +9051,6 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
     const char *saved_scope = ctx->c->scope;
     ctx->c->scope = NULL;
     Type ret = f->return_type ? resolve_type(ctx->c, f->return_type, subst, f->line) : ty_void();
-    bool is_main = strcmp(f->name, "main") == 0 && !generic;
     if (is_main) {
         if (f->param_count != 0) fatal_line(f->line, "main takes no parameters");
         if (ret.kind != TY_INT64) fatal_line(f->line, "main must return Int");
@@ -6990,6 +9058,9 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
     int pc = f->param_count;
     Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
     for (int i = 0; i < pc; i++) {
+        if (f->params[i].ivar) {
+            fatal_line(f->line, "'@%s' parameter is only allowed in instance methods", f->params[i].name);
+        }
         params[i] = resolve_type(ctx->c, f->params[i].type_name, subst, f->line);
         if (params[i].kind == TY_VOID) fatal_line(f->line, "parameter '%s' cannot be Void", f->params[i].name);
     }
@@ -7042,6 +9113,13 @@ static FuncSpec *ensure_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEntry *
         fatal_line(d->line, "cannot call abstract method '%s#%s' directly", m->name, d->name);
     }
     Subst local_subst = module_subst_merge(ctx, m, subst);
+    if (me->owner != NULL && me->owner != m &&
+        me->owner->type_param_count > 0 && me->owner->type_arg_count > 0) {
+        for (int ti = 0; ti < me->owner->type_param_count && ti < me->owner->type_arg_count; ti++) {
+            Type at = resolve_type(ctx->c, me->owner->type_args[ti], &local_subst, me->owner->line);
+            subst_set(&local_subst, me->owner->type_params[ti], at);
+        }
+    }
     Subst *use_subst = &local_subst;
     char *key = d->forall_count > 0 ? mangle_generic_member("_", m, d, subst)
                                      : xasprintf("stone_%s_%s", m->name, d->name);
@@ -7096,6 +9174,9 @@ static FuncSpec *ensure_type_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEn
     int pc = d->param_count;
     Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
     for (int i = 0; i < pc; i++) {
+        if (d->params[i].ivar) {
+            fatal_line(d->line, "'@%s' parameter is only allowed in instance methods", d->params[i].name);
+        }
         params[i] = resolve_type(ctx->c, d->params[i].type_name, use_subst, d->line);
         if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
     }
@@ -7123,6 +9204,9 @@ static FuncSpec *ensure_block_top_spec(Ctx *ctx, DefDecl *f, BlockSpec *block) {
     int pc = f->param_count;
     Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
     for (int i = 0; i < pc; i++) {
+        if (f->params[i].ivar) {
+            fatal_line(f->line, "'@%s' parameter is only allowed in instance methods", f->params[i].name);
+        }
         params[i] = resolve_type(ctx->c, f->params[i].type_name, NULL, f->line);
         if (params[i].kind == TY_VOID) fatal_line(f->line, "parameter '%s' cannot be Void", f->params[i].name);
     }
@@ -7178,6 +9262,9 @@ static FuncSpec *ensure_block_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEn
     int pc = d->param_count;
     Type *params = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(Type));
     for (int i = 0; i < pc; i++) {
+        if (d->params[i].ivar) {
+            fatal_line(d->line, "'@%s' parameter is only allowed in instance methods", d->params[i].name);
+        }
         params[i] = resolve_type(ctx->c, d->params[i].type_name, NULL, d->line);
         if (params[i].kind == TY_VOID) fatal_line(d->line, "parameter '%s' cannot be Void", d->params[i].name);
     }
@@ -7196,7 +9283,8 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
     ModuleDecl *m = spec->module;
     const char *saved_scope = c->scope;
     c->scope = m ? m->name : NULL;
-    if (spec->kind == FK_PROC && spec->block != NULL && spec->block->caller_scope != NULL) {
+    if ((spec->kind == FK_PROC || spec->is_http_handler) && spec->block != NULL &&
+        spec->block->caller_scope != NULL) {
         c->scope = spec->block->caller_scope;
     }
     tyg_proc *p = tyg_proc_begin(c->m, spec->sym, spec->sig);
@@ -7207,14 +9295,19 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
     ctx.c = c;
     ctx.p = p;
     ctx.module = m;
-    ctx.has_self = (spec->kind == FK_METHOD || spec->kind == FK_INIT);
+    bool self_from_param = (spec->kind == FK_METHOD || spec->kind == FK_INIT);
+    ctx.has_self = self_from_param;
+    if (spec->is_http_handler && spec->block != NULL) {
+        ctx.module = spec->block->caller_module;
+        ctx.has_self = spec->block->caller_has_self;
+    }
     ctx.is_script = (spec->kind == FK_SCRIPT);
     ctx.return_type = spec->ret_type;
     ctx.void_as_empty_string = spec->kind == FK_PROC && spec->ret_type.kind == TY_STRING;
     ctx.subst = subst_copy(&spec->subst);
 
     int pidx = 0;
-    if (ctx.has_self) {
+    if (self_from_param) {
         ctx.self_local = new_local(&ctx);
         tyg_val self_param = tyg_param(p, pidx++);
         store_local(&ctx, ctx.self_local, TYG_PTR, self_param);
@@ -7233,6 +9326,9 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
         v.direct = 0;
         ctx_push_var(&ctx, v);
         if (pd->ivar) {
+            if (!self_from_param || m == NULL) {
+                fatal_line(d->line, "'@%s' parameter is only allowed in instance methods", pd->name);
+            }
             int fi = field_index(m, pd->name);
             if (fi < 0) fatal_line(d->line, "module '%s' has no field '@%s'", m->name, pd->name);
             tyg_val selfp = load_local(&ctx, ctx.self_local, TYG_PTR);
@@ -7243,7 +9339,30 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
         ctx.has_env = true;
         ctx.block_env = tyg_param(p, pidx++);
     }
-    if (spec->kind == FK_PROC && spec->block != NULL) {
+    if (spec->is_http_handler && spec->block != NULL) {
+        BlockSpec *b = spec->block;
+        ctx.module = b->caller_module;
+        ctx.has_self = b->caller_has_self;
+        if (spec->has_http_env) {
+            ctx.closure = b;
+            ctx.block_env = tyg_load(p, TYG_PTR, tyg_at_sym(spec->http_env_sym, 0));
+            if (ctx.has_self) {
+                if (b->self_slot < 0) fatal_line(d->line, "internal: missing closure self slot");
+                tyg_val selfv = tyg_load(p, TYG_PTR,
+                                         tyg_at_val(ctx.block_env, (int64_t)b->self_slot * 8));
+                ctx.self_local = new_local(&ctx);
+                store_local(&ctx, ctx.self_local, TYG_PTR, selfv);
+            }
+            for (int i = 0; i < b->capture_count; i++) {
+                if (ctx_find_var(&ctx, b->captures[i].name) != NULL) continue;
+                Type ct = b->captures[i].type;
+                tyg_val val = tyg_load(p, scalar_for_type(ct),
+                                       tyg_at_val(ctx.block_env, (int64_t)i * 8));
+                ctx_declare_local(&ctx, b->captures[i].name, ct, val);
+            }
+        }
+        ctx.block = NULL;
+    } else if (spec->kind == FK_PROC && spec->block != NULL) {
         BlockSpec *b = spec->block;
         ctx.closure = b;
         ctx.module = b->caller_module;
@@ -7271,7 +9390,7 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
         fatal_line(d->line, "function '%s' uses 'yield' but was called without a block", d->name);
     }
 
-    (void)runtime_call(&ctx, "stone_process_tick", NULL, 0);
+    emit_process_tick(&ctx);
 
     int n = d->body.count;
     bool last_value = false;
@@ -7350,10 +9469,433 @@ static void emit_function(Compiler *c, FuncSpec *spec) {
 /* Driver                                                             */
 /* ================================================================== */
 
+/* ------------------------------------------------------------------ */
+/* Generated controller-name dispatcher for Mountain::Routes          */
+/* ------------------------------------------------------------------ */
+
+typedef struct DispatchAction {
+    const char *name;
+    const char *return_type;
+} DispatchAction;
+
+static void dispatch_action_add(DispatchAction **items, int *count, int *cap,
+                                const char *name, const char *return_type) {
+    for (int i = 0; i < *count; i++) {
+        if (strcmp((*items)[i].name, name) == 0) return;
+    }
+    if (*count == *cap) {
+        *cap = *cap ? *cap * 2 : 8;
+        *items = xrealloc(*items, sizeof(DispatchAction) * (size_t)*cap);
+    }
+    (*items)[(*count)++] = (DispatchAction){ name, return_type };
+}
+
+static char *dispatch_snake_segment(const char *s, size_t len) {
+    StrBuf sb;
+    sb_init(&sb);
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (isupper(ch) && sb.len > 0) {
+            unsigned char prev = (unsigned char)s[i - 1];
+            unsigned char next = (i + 1 < len) ? (unsigned char)s[i + 1] : 0;
+            if (islower(prev) || isdigit(prev) || (isupper(prev) && next && islower(next))) {
+                sb_putc(&sb, '_');
+            }
+        }
+        sb_putc(&sb, (char)tolower(ch));
+    }
+    char *out = sb_take(&sb);
+    return out ? out : xstrdup("");
+}
+
+static char *dispatch_controller_path(const char *module_name) {
+    const char *suffix = "Controller";
+    size_t slen = strlen(suffix);
+    StrBuf out;
+    sb_init(&out);
+    const char *seg_start = module_name;
+    for (const char *p = module_name;; p++) {
+        if (p[0] == '\0' || (p[0] == ':' && p[1] == ':')) {
+            bool is_last = (p[0] == '\0');
+            size_t seg_len = (size_t)(p - seg_start);
+            if (is_last && seg_len > slen && strcmp(p - slen, suffix) == 0) {
+                seg_len -= slen;
+            }
+            if (seg_len > 0) {
+                char *snake = dispatch_snake_segment(seg_start, seg_len);
+                if (out.len > 0) sb_putc(&out, '/');
+                sb_puts(&out, snake);
+                free(snake);
+            }
+            if (is_last) break;
+            seg_start = p + 2;
+            p++;
+        }
+    }
+    char *res = sb_take(&out);
+    return res ? res : xstrdup("");
+}
+
+static void inject_controller_dispatcher(Compiler *c) {
+    Program *prog = c->prog;
+    if (program_find_module(prog, "Mountain::Context") == NULL) return;
+
+    StrBuf sb;
+    sb_init(&sb);
+    int controller_index = 0;
+    const char *std_actions[] = {"index", "show", "new", "create", "edit", "update", "destroy"};
+
+    int before_count = prog->module_count;
+    for (int mi = 0; mi < before_count; mi++) {
+        ModuleDecl *m = prog->modules[mi];
+        if (m->type_param_count > 0) continue;
+        if (strcmp(m->name, "Mountain::ControllerBase") == 0 ||
+            strcmp(m->name, "Mountain::Controller") == 0 ||
+            strcmp(m->name, "Mountain::ResourceController") == 0) continue;
+        if (!module_includes(c, m, "Mountain::ControllerBase", 0)) continue;
+
+        DispatchAction *actions = NULL;
+        int action_count = 0, action_cap = 0;
+        for (int ai = 0; ai < 7; ai++) {
+            MethodEntry *me = resolved_find(m->resolved_methods, m->resolved_method_count, std_actions[ai]);
+            if (me != NULL && !me->decl->is_abstract && me->decl->param_count == 0) {
+                dispatch_action_add(&actions, &action_count, &action_cap,
+                                    std_actions[ai], me->decl->return_type);
+            }
+        }
+        for (int ai = 0; ai < m->method_count; ai++) {
+            DefDecl *d = m->methods[ai];
+            if (d->is_abstract || d->visibility != 0 || d->param_count != 0 || d->forall_count > 0) continue;
+            if (d->synthetic) continue;
+            if (strcmp(d->name, "initialize") == 0 || strncmp(d->name, "__", 2) == 0) continue;
+            if (strncmp(d->name, "view_action_", 12) == 0 || strcmp(d->name, "template_for") == 0) continue;
+            dispatch_action_add(&actions, &action_count, &action_cap, d->name, d->return_type);
+        }
+        if (action_count == 0) {
+            free(actions);
+            continue;
+        }
+
+        char *logical = dispatch_controller_path(m->name);
+        char *var = xasprintf("c%d", controller_index);
+        controller_index++;
+        orm_sb_putf(&sb, "    if name == ");
+        orm_sb_quote(&sb, logical);
+        orm_sb_putf(&sb, "\n      %s = %s.new(ctx)\n", var, m->name);
+        for (int ai = 0; ai < action_count; ai++) {
+            DispatchAction *act = &actions[ai];
+            orm_sb_putf(&sb, "      if action == ");
+            orm_sb_quote(&sb, act->name);
+            orm_sb_putf(&sb, "\n");
+            if (act->return_type == NULL) {
+                orm_sb_putf(&sb, "        %s.render_action_with_view(", var);
+                orm_sb_quote(&sb, act->name);
+                orm_sb_putf(&sb, ", proc do\n          %s.%s\n        end)\n        return true\n      end\n",
+                            var, act->name);
+            } else if (strcmp(act->return_type, "String") == 0) {
+                orm_sb_putf(&sb, "        body_%d = %s.%s()\n        if ctx.response.body == \"\" && body_%d != \"\"\n          ctx.write_format_body(ctx.format, body_%d)\n        end\n        return true\n      end\n",
+                            ai, var, act->name, ai, ai);
+            } else {
+                orm_sb_putf(&sb, "        %s.%s()\n        return true\n      end\n", var, act->name);
+            }
+        }
+        orm_sb_putf(&sb, "      return false\n    end\n");
+        free(logical);
+        free(var);
+        free(actions);
+    }
+
+    StrBuf full;
+    sb_init(&full);
+    sb_puts(&full, "module Mountain::Routes::Dispatcher\n");
+    sb_puts(&full, "  def self.dispatch(name : String, action : String, ctx : Mountain::Context) : Bool\n");
+    if (controller_index == 0) {
+        sb_puts(&full, "    false\n");
+    } else {
+        char *body = sb_take(&sb);
+        sb_puts(&full, body);
+        free(body);
+        sb_puts(&full, "    false\n");
+    }
+    sb_puts(&full, "  end\nend\n");
+    char *src = sb_take(&full);
+    if (src != NULL) {
+        ParsedUnit *unit = parse_source(src, "<router-dispatch>");
+        free(src);
+        if (unit != NULL) {
+            for (int i = 0; i < unit->module_count; i++) {
+                program_add_module(prog, unit->modules[i]);
+            }
+            ModuleDecl *gm = program_find_module(prog, "Mountain::Routes::Dispatcher");
+            if (gm != NULL) resolve_module(c, gm);
+        }
+    }
+    free(sb.data);
+}
+
+typedef struct MigrationCompileEntry {
+    char *version;
+    char *module_name;
+} MigrationCompileEntry;
+
+static int migration_entry_cmp(const void *a, const void *b) {
+    const MigrationCompileEntry *ma = (const MigrationCompileEntry *)a;
+    const MigrationCompileEntry *mb = (const MigrationCompileEntry *)b;
+    return strcmp(ma->version, mb->version);
+}
+
+static void inject_migration_registry(Compiler *c) {
+    if (program_find_module(c->prog, "Mountain::Migrator") == NULL) return;
+    MigrationCompileEntry *entries = NULL;
+    int count = 0;
+    int cap = 0;
+    for (int i = 0; i < c->prog->module_count; i++) {
+        ModuleDecl *m = c->prog->modules[i];
+        if (m->type_param_count > 0) continue;
+        if (m->migration_version == NULL || m->migration_version[0] == '\0') continue;
+        if (!module_includes(c, m, "Mountain::Migration", 0)) continue;
+        if (count == cap) {
+            cap = cap ? cap * 2 : 8;
+            entries = xrealloc(entries, sizeof(MigrationCompileEntry) * (size_t)cap);
+        }
+        entries[count++] = (MigrationCompileEntry){ xstrdup(m->migration_version), xstrdup(m->name) };
+    }
+    if (count > 1) qsort(entries, (size_t)count, sizeof(MigrationCompileEntry), migration_entry_cmp);
+    StrBuf src;
+    sb_init(&src);
+    sb_puts(&src, "module MountainMigrationRegistry\n");
+    sb_puts(&src, "  def self.versions : Array(String)\n    [");
+    for (int i = 0; i < count; i++) {
+        if (i > 0) sb_puts(&src, ", ");
+        orm_sb_quote(&src, entries[i].version);
+    }
+    sb_puts(&src, "]\n  end\n");
+    sb_puts(&src, "  def self.migrate_all : Bool\n    Mountain::Migrator.ensure_table()\n");
+    for (int i = 0; i < count; i++) {
+        sb_puts(&src, "    if !Mountain::Migrator.applied?(");
+        orm_sb_quote(&src, entries[i].version);
+        sb_puts(&src, ")\n      Mountain::Migrator.up(");
+        orm_sb_quote(&src, entries[i].version);
+        sb_puts(&src, ", ");
+        sb_puts(&src, entries[i].module_name);
+        sb_puts(&src, ".new())\n    end\n");
+    }
+    sb_puts(&src, "    true\n  end\n");
+    sb_puts(&src, "  def self.rollback(steps : Int = 1) : Bool\n    steps_left = steps\n");
+    for (int i = count - 1; i >= 0; i--) {
+        sb_puts(&src, "    if steps_left > 0 && Mountain::Migrator.applied?(");
+        orm_sb_quote(&src, entries[i].version);
+        sb_puts(&src, ")\n      Mountain::Migrator.down(");
+        orm_sb_quote(&src, entries[i].version);
+        sb_puts(&src, ", ");
+        sb_puts(&src, entries[i].module_name);
+        sb_puts(&src, ".new())\n      steps_left = steps_left - 1\n    end\n");
+    }
+    sb_puts(&src, "    true\n  end\n");
+    sb_puts(&src, "  def self.status : Array(String)\n    out : Array(String) = []\n");
+    for (int i = 0; i < count; i++) {
+        sb_puts(&src, "    if Mountain::Migrator.applied?(");
+        orm_sb_quote(&src, entries[i].version);
+        sb_puts(&src, ")\n      out.push(");
+        char *up = xasprintf("%s|up", entries[i].version);
+        orm_sb_quote(&src, up);
+        free(up);
+        sb_puts(&src, ")\n    else\n      out.push(");
+        char *down = xasprintf("%s|down", entries[i].version);
+        orm_sb_quote(&src, down);
+        free(down);
+        sb_puts(&src, ")\n    end\n");
+    }
+    sb_puts(&src, "    out\n  end\n");
+    sb_puts(&src, "  def self.pending : Array(String)\n    out : Array(String) = []\n");
+    for (int i = 0; i < count; i++) {
+        sb_puts(&src, "    if !Mountain::Migrator.applied?(");
+        orm_sb_quote(&src, entries[i].version);
+        sb_puts(&src, ")\n      out.push(");
+        orm_sb_quote(&src, entries[i].version);
+        sb_puts(&src, ")\n    end\n");
+    }
+    sb_puts(&src, "    out\n  end\nend\n");
+    char *source = sb_take(&src);
+    ParsedUnit *unit = parse_source(source, "<migration-registry>");
+    free(source);
+    if (unit != NULL) {
+        for (int i = 0; i < unit->module_count; i++) {
+            program_add_module(c->prog, unit->modules[i]);
+        }
+        ModuleDecl *gm = program_find_module(c->prog, "MountainMigrationRegistry");
+        if (gm != NULL) resolve_module(c, gm);
+    }
+    for (int i = 0; i < count; i++) {
+        free(entries[i].version);
+        free(entries[i].module_name);
+    }
+    free(entries);
+}
+
+typedef struct TaskCompileEntry {
+    char *name;
+    char *description;
+    char *module_name;
+    char *method_name;
+    int line;
+} TaskCompileEntry;
+
+static int task_entry_cmp(const void *a, const void *b) {
+    const TaskCompileEntry *ta = (const TaskCompileEntry *)a;
+    const TaskCompileEntry *tb = (const TaskCompileEntry *)b;
+    return strcmp(ta->name, tb->name);
+}
+
+static void inject_task_runner(Compiler *c) {
+    if (program_find_module(c->prog, "Mountain::Rake") == NULL) return;
+    TaskCompileEntry *entries = NULL;
+    int count = 0;
+    int cap = 0;
+    for (int i = 0; i < c->prog->module_count; i++) {
+        ModuleDecl *m = c->prog->modules[i];
+        if (m->type_param_count > 0) continue;
+        for (int ti = 0; ti < m->task_count; ti++) {
+            TaskDecl *td = &m->tasks[ti];
+            for (int ei = 0; ei < count; ei++) {
+                if (strcmp(entries[ei].name, td->name) == 0) {
+                    fatal_line(td->line, "duplicate task '%s' (already defined at line %d)",
+                               td->name, entries[ei].line);
+                }
+            }
+            if (count == cap) {
+                cap = cap ? cap * 2 : 8;
+                entries = xrealloc(entries, sizeof(TaskCompileEntry) * (size_t)cap);
+            }
+            entries[count++] = (TaskCompileEntry){
+                xstrdup(td->name),
+                xstrdup(td->description ? td->description : ""),
+                xstrdup(m->name),
+                xstrdup(td->method->name),
+                td->line
+            };
+        }
+    }
+    if (count > 1) qsort(entries, (size_t)count, sizeof(TaskCompileEntry), task_entry_cmp);
+    StrBuf src;
+    sb_init(&src);
+    sb_puts(&src, "module MountainTaskRunner\n");
+    sb_puts(&src, "  def self.names : Array(String)\n    [");
+    for (int i = 0; i < count; i++) {
+        if (i > 0) sb_puts(&src, ", ");
+        orm_sb_quote(&src, entries[i].name);
+    }
+    sb_puts(&src, "]\n  end\n");
+    sb_puts(&src, "  def self.descriptions : Array(String)\n    [");
+    for (int i = 0; i < count; i++) {
+        if (i > 0) sb_puts(&src, ", ");
+        orm_sb_quote(&src, entries[i].description);
+    }
+    sb_puts(&src, "]\n  end\n");
+    sb_puts(&src, "  def self.run(name : String) : Bool\n");
+    for (int i = 0; i < count; i++) {
+        sb_puts(&src, "    if name == ");
+        orm_sb_quote(&src, entries[i].name);
+        sb_puts(&src, "\n      ");
+        sb_puts(&src, entries[i].module_name);
+        sb_puts(&src, ".");
+        sb_puts(&src, entries[i].method_name);
+        sb_puts(&src, "()\n      return true\n    end\n");
+    }
+    sb_puts(&src, "    false\n  end\nend\n");
+    char *source = sb_take(&src);
+    ParsedUnit *unit = parse_source(source, "<task-runner>");
+    free(source);
+    if (unit != NULL) {
+        for (int i = 0; i < unit->module_count; i++) {
+            program_add_module(c->prog, unit->modules[i]);
+        }
+        ModuleDecl *gm = program_find_module(c->prog, "MountainTaskRunner");
+        if (gm != NULL) resolve_module(c, gm);
+    }
+    for (int i = 0; i < count; i++) {
+        free(entries[i].name);
+        free(entries[i].description);
+        free(entries[i].module_name);
+        free(entries[i].method_name);
+    }
+    free(entries);
+}
+
+static void inject_schema_runner(Compiler *c) {
+    if (program_find_module(c->prog, "Mountain::SchemaDumper") == NULL) return;
+    ModuleDecl *schema = program_find_module(c->prog, "Schema");
+    bool has_type_load = false;
+    bool has_instance_load = false;
+    if (schema != NULL) {
+        for (int i = 0; i < schema->type_method_count; i++) {
+            if (strcmp(schema->type_methods[i]->name, "load") == 0) has_type_load = true;
+        }
+        for (int i = 0; i < schema->method_count; i++) {
+            if (strcmp(schema->methods[i]->name, "load") == 0) has_instance_load = true;
+        }
+    }
+    StrBuf src;
+    sb_init(&src);
+    sb_puts(&src, "module MountainSchemaRunner\n  def self.run : Bool\n");
+    if (schema != NULL && has_type_load) {
+        sb_puts(&src, "    Schema.load()\n");
+    } else if (schema != NULL && has_instance_load) {
+        sb_puts(&src, "    Schema.new().load()\n");
+    }
+    sb_puts(&src, "    true\n  end\nend\n");
+    char *source = sb_take(&src);
+    ParsedUnit *unit = parse_source(source, "<schema-runner>");
+    free(source);
+    if (unit != NULL) {
+        for (int i = 0; i < unit->module_count; i++) {
+            program_add_module(c->prog, unit->modules[i]);
+        }
+        ModuleDecl *gm = program_find_module(c->prog, "MountainSchemaRunner");
+        if (gm != NULL) resolve_module(c, gm);
+    }
+}
+
+static void inject_seed_runner(Compiler *c) {
+    if (program_find_module(c->prog, "Mountain::Seeds") == NULL) return;
+    ModuleDecl *seeds = program_find_module(c->prog, "Seeds");
+    bool has_type_run = false;
+    bool has_instance_run = false;
+    if (seeds != NULL) {
+        for (int i = 0; i < seeds->type_method_count; i++) {
+            if (strcmp(seeds->type_methods[i]->name, "run") == 0) has_type_run = true;
+        }
+        for (int i = 0; i < seeds->method_count; i++) {
+            if (strcmp(seeds->methods[i]->name, "run") == 0) has_instance_run = true;
+        }
+    }
+    StrBuf src;
+    sb_init(&src);
+    sb_puts(&src, "module MountainSeedRunner\n  def self.run : Bool\n");
+    if (seeds != NULL && has_type_run) {
+        sb_puts(&src, "    Seeds.run()\n");
+    } else if (seeds != NULL && has_instance_run) {
+        sb_puts(&src, "    Seeds.new().run()\n");
+    }
+    sb_puts(&src, "    true\n  end\nend\n");
+    char *source = sb_take(&src);
+    ParsedUnit *unit = parse_source(source, "<seed-runner>");
+    free(source);
+    if (unit != NULL) {
+        for (int i = 0; i < unit->module_count; i++) {
+            program_add_module(c->prog, unit->modules[i]);
+        }
+        ModuleDecl *gm = program_find_module(c->prog, "MountainSeedRunner");
+        if (gm != NULL) resolve_module(c, gm);
+    }
+}
+
 void compile_program(Program *prog, const char *out_path, bool emit_c, bool library_mode) {
     Compiler c;
     memset(&c, 0, sizeof(c));
     c.prog = prog;
+    c.preemptive_processes = program_find_module(prog, "Std::Beam") != NULL;
+    c.has_script_entry = prog->script.count > 0;
 
     tyg_target target = emit_c ? tyg_c_target() : tyg_host_target();
     target.output = emit_c ? TYG_OUTPUT_C : TYG_OUTPUT_OBJECT;
@@ -7372,6 +9914,11 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
     if (!c.void_type) tinygen_die(&c, "void type");
 
     for (int i = 0; i < prog->module_count; i++) resolve_module(&c, prog->modules[i]);
+    inject_controller_dispatcher(&c);
+    inject_migration_registry(&c);
+    inject_seed_runner(&c);
+    inject_schema_runner(&c);
+    inject_task_runner(&c);
     for (int i = 0; i < prog->extend_count; i++) {
         if (!program_find_module(prog, prog->extends[i])) {
             fatal("top-level extend refers to unknown module '%s'", prog->extends[i]);
@@ -7421,7 +9968,7 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
     }
     for (int i = 0; i < prog->module_count; i++) {
         ModuleDecl *m = prog->modules[i];
-        if (m->type_param_count > 0 && (m->type_args == NULL || m->type_arg_count == 0)) continue;
+        if (m->type_param_count > 0) continue;
         if (m->field_count > 0) {
             for (int j = 0; j < m->resolved_method_count; j++) {
                 DefDecl *md = m->resolved_methods[j].decl;

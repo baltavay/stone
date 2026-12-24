@@ -1,0 +1,6 @@
+module Tasks::Demo
+
+  task "demo:hello", "Say hello" do
+    puts "hi"
+  end
+end

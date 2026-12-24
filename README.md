@@ -196,6 +196,7 @@ Requires a C11 compiler, `make`, Boehm GC (`libgc`), and SQLite (`libsqlite3`).
 
 ```sh
 make                     # build/stonec, build/chips, build/stone-lsp, runtime objects
+make install             # install stonec, stone, chips, stone-lsp, stonefmt into ~/.local
 ./build/stonec examples/hello.stone -o hello
 ./hello
 ./build/stonec --release examples/polymorphism.stone -o poly   # tinygen C99 + cc -O2
@@ -212,6 +213,13 @@ bash bench/algorithms/run.sh                                 # algorithms vs C/C
 
 Successful `stonec` builds print a Cargo-style status line to stderr, for example
 `Finished release build [optimized] in 0.79s` (suppressed with `--json-diagnostics`).
+
+Lightweight processes (`Std::Process`) are available in every build, but preemptive
+scheduling and process stack-limit checks are opt-in via the separate `Std::Beam` module:
+`require "std/beam"` makes the compiler emit the per-function and per-loop
+`stone_process_tick` checks for that program. Default builds omit those checks, so scripts,
+benchmarks, and apps that only require `std/process` pay no per-call overhead. Use
+`std/beam` when a long-running server needs BEAM-style fairness or process stack guards.
 
 Top-level statements are the script entry point (exit 0), like Crystal/Ruby. If a program
 has no top-level statements, an explicit `def main : Int` is used and its return value is

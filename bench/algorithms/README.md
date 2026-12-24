@@ -61,10 +61,10 @@ for this rerun, so its column is `n/a`.
 
 | Workload | stone | C | C++ | Rust | Crystal | Zig | Fastest |
 |---|---:|---:|---:|---:|---:|---:|---|
-| fib | 234.3 | 253.1 | 260.2 | 420.7 | 596.2 | n/a | stone |
-| sieve | 395.8 | 415.2 | 448.0 | 412.6 | 528.0 | n/a | stone |
-| matmul | 155.8 | 177.1 | 172.9 | 165.7 | 226.1 | n/a | stone |
-| qsort | 242.3 | 240.2 | 248.8 | 249.1 | 326.2 | n/a | C |
+ | fib | 164.7 | 187.9 | 189.2 | 340.3 | 502.8 | n/a | stone |
+ | sieve | 324.5 | 324.6 | 325.8 | 319.7 | 385.7 | n/a | Rust |
+ | matmul | 94.7 | 105.6 | 107.0 | 92.4 | 147.7 | n/a | Rust |
+ | qsort | 177.6 | 173.0 | 175.8 | 172.8 | 268.3 | n/a | Rust |
 
 stone compiles to C and uses `cc -O2`; array-heavy workloads use preallocated
 `Array(Int).new` with atomic storage for primitive elements, inline checked

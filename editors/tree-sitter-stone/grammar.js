@@ -280,35 +280,9 @@ module.exports = grammar({
       )),
     ),
 
-    command_argument: $ => seq(
-      choice(
-        $.string,
-        $.symbol,
-        $.integer,
-        $.float,
-        $.boolean,
-        'self',
-        $.field_access,
-        $.identifier,
-      ),
-      repeat(choice(
-        seq('.', field('property', $.identifier)),
-        seq('::', field('name', $.identifier)),
-        seq(
-          '[',
-          optional($._nl),
-          $.expression,
-          optional(seq(
-            optional($._nl),
-            choice('..', '...'),
-            optional($._nl),
-            $.expression,
-          )),
-          optional($._nl),
-          ']',
-        ),
-        $.argument_list,
-      )),
+    command_argument: $ => choice(
+      $.keyword_argument,
+      $.expression,
     ),
 
     typed_assignment: $ => seq(
@@ -389,6 +363,8 @@ module.exports = grammar({
       $.parenthesized_expression,
       $.array_literal,
       $.hash_literal,
+      $.percent_symbol_array,
+      $.percent_string_array,
     ),
 
     ternary_expression: $ => prec.right(1, seq(
@@ -531,7 +507,26 @@ module.exports = grammar({
       $.case_expression,
       $.array_literal,
       $.hash_literal,
+      $.percent_symbol_array,
+      $.percent_string_array,
     ),
+
+    percent_symbol_array: $ => seq(
+      $.percent_symbol_open,
+      optional($._nl),
+      repeat(seq($.identifier, optional(choice(',', $._nl)))),
+      optional($._nl),
+      ']',
+    ),
+    percent_string_array: $ => seq(
+      $.percent_string_open,
+      optional($._nl),
+      repeat(seq($.identifier, optional(choice(',', $._nl)))),
+      optional($._nl),
+      ']',
+    ),
+    percent_symbol_open: $ => token('%i['),
+    percent_string_open: $ => token('%w['),
 
     array_literal: $ => seq(
       '[',

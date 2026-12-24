@@ -1,4 +1,4 @@
-require "std/process"
+require "std/beam"
 require "std/supervisor"
 require "std/term"
 require "std/fs"

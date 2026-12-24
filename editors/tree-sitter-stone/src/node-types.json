@@ -496,66 +496,17 @@
   {
     "type": "command_argument",
     "named": true,
-    "fields": {
-      "name": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "property": {
-        "multiple": true,
-        "required": false,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      }
-    },
+    "fields": {},
     "children": {
-      "multiple": true,
-      "required": false,
+      "multiple": false,
+      "required": true,
       "types": [
-        {
-          "type": "argument_list",
-          "named": true
-        },
-        {
-          "type": "boolean",
-          "named": true
-        },
         {
           "type": "expression",
           "named": true
         },
         {
-          "type": "field_access",
-          "named": true
-        },
-        {
-          "type": "float",
-          "named": true
-        },
-        {
-          "type": "identifier",
-          "named": true
-        },
-        {
-          "type": "integer",
-          "named": true
-        },
-        {
-          "type": "string",
-          "named": true
-        },
-        {
-          "type": "symbol",
+          "type": "keyword_argument",
           "named": true
         }
       ]
@@ -1573,6 +1524,44 @@
     }
   },
   {
+    "type": "percent_string_array",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "percent_string_open",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "percent_symbol_array",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "percent_symbol_open",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "postfix_expression",
     "named": true,
     "fields": {},
@@ -1657,6 +1646,14 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "percent_string_array",
+          "named": true
+        },
+        {
+          "type": "percent_symbol_array",
           "named": true
         },
         {
@@ -1806,6 +1803,14 @@
         },
         {
           "type": "parenthesized_expression",
+          "named": true
+        },
+        {
+          "type": "percent_string_array",
+          "named": true
+        },
+        {
+          "type": "percent_symbol_array",
           "named": true
         },
         {
@@ -2602,6 +2607,14 @@
   },
   {
     "type": "none_literal",
+    "named": true
+  },
+  {
+    "type": "percent_string_open",
+    "named": true
+  },
+  {
+    "type": "percent_symbol_open",
     "named": true
   },
   {

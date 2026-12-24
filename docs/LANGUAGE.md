@@ -441,10 +441,13 @@ server.listen
 ### Processes and concurrency (`std/process`)
 
 stone processes are BEAM-inspired lightweight processes with isolated stacks and mailboxes,
-scheduled onto a pool of pthread scheduler workers. The runtime exposes a preemptive
-reduction counter (`stone_process_tick` at function entries and loop backedges), a timer
+scheduled onto a pool of pthread scheduler workers. The runtime has a timer
 thread for `sleep`/receive timeouts, copied string messages, and copied structured terms
-(`Std::Term`). API design compares with
+(`Std::Term`). Preemptive reduction ticks (`stone_process_tick` at function entries and loop
+backedges) and process stack-limit guards are opt-in via the separate `Std::Beam` module:
+`require "std/beam"` enables them for the program, while programs that only require
+`std/process` or `std` omit the ticks and pay zero per-call overhead. Spec builds opt in via
+`std/beam` when they exercise preemption. API design compares with
 the common models:
 
 | Model | Spawn | Send | Receive / wait |
@@ -569,8 +572,8 @@ end
   64 KiB, 1–16384 KiB); `STONE_PROCESS_STACK_KB` is a fallback limit when
   `STONE_PROCESS_STACK_MAX_KB` is unset. Process stacks are carved from shared
   power-of-two-slot mmap arenas (one VMA per arena, pages committed on touch, returned
-  with `MADV_DONTNEED` on exit); runtime ticks enforce the stack limit and fail only the
-  offending process with `stack_overflow` instead of crashing the runtime. Parked
+  with `MADV_DONTNEED` on exit); with `std/beam`, runtime ticks enforce the stack limit
+  and fail only the offending process with `stack_overflow` instead of crashing the runtime. Parked
   processes copy their live stack bytes into a GC-rooted buffer and release stack pages
   with `MADV_DONTNEED`, restoring the same virtual stack on resume; idle processes
   therefore need only a few hundred bytes of physical memory instead of a stack page.

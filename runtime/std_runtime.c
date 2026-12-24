@@ -1343,8 +1343,8 @@ static int b64_val(int c) {
     if (c >= 'A' && c <= 'Z') return c - 'A';
     if (c >= 'a' && c <= 'z') return c - 'a' + 26;
     if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
+    if (c == '+' || c == '-') return 62;
+    if (c == '/' || c == '_') return 63;
     return -1;
 }
 
@@ -1547,6 +1547,18 @@ void *stone_env_get(void *name) {
     return stone_str_new(v, (int64_t)strlen(v));
 }
 
+void *stone_env_args(void) {
+    void *arr = stone_array_new();
+    int argc = stone_process_argc();
+    for (int i = 0; i < argc; i++) {
+        const char *a = stone_process_argv(i);
+        if (a == NULL) a = "";
+        void *s = stone_str_new(a, (int64_t)strlen(a));
+        stone_array_push(arr, (int64_t)(intptr_t)s);
+    }
+    return arr;
+}
+
 static int64_t g_app_db_handle = 0;
 static char g_app_public_root[4096] = "public";
 static char g_app_db_path[4096] = "";
@@ -1628,31 +1640,50 @@ void *stone_web_application(void) {
     return g_web_application;
 }
 
-/* In-process full-page cache for anonymous GET pages. Entries hold GC string
- * pointers; the static cache array keeps them reachable. */
-#define STONE_CACHE_MAX 4096
-#define STONE_CACHE_MASK (STONE_CACHE_MAX - 1)
+/* In-process TTL cache for anonymous GET pages and application handles.
+ * Entries are GC-managed nodes rooted from static bucket/LRU pointers. The
+ * cache is bounded by entry count and total key/value bytes; least-recently
+ * used entries are evicted so memory stays bounded. Lookups are hash-bucketed
+ * instead of scanning a fixed open-addressed table. */
+#define STONE_CACHE_BUCKETS 1024
+#define STONE_CACHE_BUCKET_MASK (STONE_CACHE_BUCKETS - 1)
+#define STONE_CACHE_MAX_ENTRIES 4096
+#define STONE_CACHE_MAX_BYTES ((size_t)32 * 1024 * 1024)
 #define STONE_CACHE_TTL 3600
 
-typedef struct {
+typedef struct STONECacheEntry {
     void *key;
     void *value;
     int64_t expires;
+    size_t key_len;
+    size_t value_len;
+    uint64_t hash;
+    struct STONECacheEntry *hash_next;
+    struct STONECacheEntry *lru_prev;
+    struct STONECacheEntry *lru_next;
 } STONECacheEntry;
 
-static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
-static STONECacheEntry g_cache[STONE_CACHE_MAX];
-static void *const STONE_CACHE_TOMB = (void *)(intptr_t)1;
-
-typedef struct {
+typedef struct StoneHandleCacheEntry {
     void *key;
     void *value;
     int64_t expires;
+    size_t key_len;
+    uint64_t hash;
+    struct StoneHandleCacheEntry *hash_next;
+    struct StoneHandleCacheEntry *lru_prev;
+    struct StoneHandleCacheEntry *lru_next;
 } StoneHandleCacheEntry;
 
-/* GC-rooted cache for application/model handles. Static storage is scanned by
- * Boehm, so both the key string and the referenced handle stay alive. */
-static StoneHandleCacheEntry g_handle_cache[STONE_CACHE_MAX];
+static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static STONECacheEntry *g_cache_buckets[STONE_CACHE_BUCKETS];
+static STONECacheEntry *g_cache_head = NULL;
+static STONECacheEntry *g_cache_tail = NULL;
+static size_t g_cache_count = 0;
+static size_t g_cache_bytes = 0;
+static StoneHandleCacheEntry *g_handle_cache_buckets[STONE_CACHE_BUCKETS];
+static StoneHandleCacheEntry *g_handle_cache_head = NULL;
+static StoneHandleCacheEntry *g_handle_cache_tail = NULL;
+static size_t g_handle_cache_count = 0;
 
 static uint64_t stone_cache_hash_bytes(const char *d, size_t n) {
     uint64_t h = 1469598103934665603ULL;
@@ -1679,26 +1710,81 @@ static int stone_cache_key_eq(void *a, void *b) {
     return memcmp(stone_str_data(a), stone_str_data(b), (size_t)la) == 0;
 }
 
+static void stone_cache_lru_unlink_locked(STONECacheEntry *e) {
+    if (e->lru_prev != NULL) e->lru_prev->lru_next = e->lru_next;
+    else if (g_cache_head == e) g_cache_head = e->lru_next;
+    if (e->lru_next != NULL) e->lru_next->lru_prev = e->lru_prev;
+    else if (g_cache_tail == e) g_cache_tail = e->lru_prev;
+    e->lru_prev = NULL;
+    e->lru_next = NULL;
+}
+
+static void stone_cache_lru_push_front_locked(STONECacheEntry *e) {
+    e->lru_prev = NULL;
+    e->lru_next = g_cache_head;
+    if (g_cache_head != NULL) g_cache_head->lru_prev = e;
+    else g_cache_tail = e;
+    g_cache_head = e;
+}
+
+static void stone_cache_remove_locked(STONECacheEntry *e) {
+    STONECacheEntry **pp = &g_cache_buckets[(size_t)e->hash & STONE_CACHE_BUCKET_MASK];
+    while (*pp != NULL) {
+        if (*pp == e) {
+            *pp = e->hash_next;
+            break;
+        }
+        pp = &(*pp)->hash_next;
+    }
+    stone_cache_lru_unlink_locked(e);
+    if (g_cache_count > 0) g_cache_count--;
+    size_t bytes = e->key_len + e->value_len;
+    if (g_cache_bytes >= bytes) g_cache_bytes -= bytes;
+    else g_cache_bytes = 0;
+    e->key = NULL;
+    e->value = NULL;
+    e->expires = 0;
+    e->hash_next = NULL;
+}
+
+static void stone_cache_evict_locked(void) {
+    while (g_cache_tail != NULL &&
+           (g_cache_count > STONE_CACHE_MAX_ENTRIES || g_cache_bytes > STONE_CACHE_MAX_BYTES)) {
+        stone_cache_remove_locked(g_cache_tail);
+    }
+}
+
+static STONECacheEntry *stone_cache_find_entry_locked(const char *data, size_t len,
+                                                      void *key, uint64_t hash, int64_t now) {
+    STONECacheEntry **pp = &g_cache_buckets[(size_t)hash & STONE_CACHE_BUCKET_MASK];
+    while (*pp != NULL) {
+        STONECacheEntry *e = *pp;
+        if (e->expires < now) {
+            stone_cache_remove_locked(e);
+            continue;
+        }
+        if (key != NULL) {
+            if (stone_cache_key_eq(e->key, key)) return e;
+        } else if (e->key_len == len &&
+                   (len == 0 || memcmp(stone_str_data(e->key), data, len) == 0)) {
+            return e;
+        }
+        pp = &e->hash_next;
+    }
+    return NULL;
+}
+
 void *stone_cache_get(void *key) {
     if (key == NULL) return stone_str_empty();
     int64_t now = (int64_t)time(NULL);
+    uint64_t hash = stone_cache_hash(key);
     void *found = NULL;
-    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < STONE_CACHE_MAX; i++) {
-        STONECacheEntry *e = &g_cache[(start + (size_t)i) & STONE_CACHE_MASK];
-        if (e->key == NULL) break;
-        if (e->key == STONE_CACHE_TOMB) continue;
-        if (e->expires < now) {
-            e->key = STONE_CACHE_TOMB;
-            e->value = NULL;
-            e->expires = 0;
-            continue;
-        }
-        if (stone_cache_key_eq(e->key, key)) {
-            found = e->value;
-            break;
-        }
+    STONECacheEntry *e = stone_cache_find_entry_locked(NULL, 0, key, hash, now);
+    if (e != NULL) {
+        found = e->value;
+        stone_cache_lru_unlink_locked(e);
+        stone_cache_lru_push_front_locked(e);
     }
     pthread_mutex_unlock(&g_cache_lock);
     if (found == NULL) return stone_str_empty();
@@ -1711,24 +1797,14 @@ void *stone_cache_get(void *key) {
 static void *stone_cache_get_bytes(const char *data, size_t len) {
     if (data == NULL) return stone_str_empty();
     int64_t now = (int64_t)time(NULL);
+    uint64_t hash = stone_cache_hash_bytes(data, len);
     void *found = NULL;
-    size_t start = (size_t)(stone_cache_hash_bytes(data, len) & STONE_CACHE_MASK);
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < STONE_CACHE_MAX; i++) {
-        STONECacheEntry *e = &g_cache[(start + (size_t)i) & STONE_CACHE_MASK];
-        if (e->key == NULL) break;
-        if (e->key == STONE_CACHE_TOMB) continue;
-        if (e->expires < now) {
-            e->key = STONE_CACHE_TOMB;
-            e->value = NULL;
-            e->expires = 0;
-            continue;
-        }
-        int64_t kl = stone_str_len(e->key);
-        if ((size_t)kl == len && (len == 0 || memcmp(stone_str_data(e->key), data, len) == 0)) {
-            found = e->value;
-            break;
-        }
+    STONECacheEntry *e = stone_cache_find_entry_locked(data, len, NULL, hash, now);
+    if (e != NULL) {
+        found = e->value;
+        stone_cache_lru_unlink_locked(e);
+        stone_cache_lru_push_front_locked(e);
     }
     pthread_mutex_unlock(&g_cache_lock);
     return found != NULL ? found : stone_str_empty();
@@ -1738,52 +1814,64 @@ void stone_cache_set(void *key, void *value) {
     if (key == NULL || value == NULL) return;
     if (stone_mem_is_arena(key)) key = stone_str_gc_copy(key);
     if (stone_mem_is_arena(value)) value = stone_str_gc_copy(value);
+    size_t klen = (size_t)stone_str_len(key);
+    size_t vlen = (size_t)stone_str_len(value);
+    if (klen > STONE_CACHE_MAX_BYTES || vlen > STONE_CACHE_MAX_BYTES - klen) return;
+    uint64_t hash = stone_cache_hash(key);
     int64_t now = (int64_t)time(NULL);
-    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
+    STONECacheEntry *node = (STONECacheEntry *)GC_MALLOC(sizeof(STONECacheEntry));
+    if (node == NULL) return;
+    memset(node, 0, sizeof(*node));
     pthread_mutex_lock(&g_cache_lock);
-    int insert_slot = -1;
-    for (int i = 0; i < STONE_CACHE_MAX; i++) {
-        int slot = (int)((start + (size_t)i) & STONE_CACHE_MASK);
-        STONECacheEntry *e = &g_cache[slot];
-        if (e->key == NULL) {
-            if (insert_slot < 0) insert_slot = slot;
-            break;
-        }
-        if (e->key == STONE_CACHE_TOMB) {
-            if (insert_slot < 0) insert_slot = slot;
-            continue;
-        }
-        if (e->expires < now) {
-            e->key = STONE_CACHE_TOMB;
-            e->value = NULL;
-            e->expires = 0;
-            if (insert_slot < 0) insert_slot = slot;
-            continue;
-        }
-        if (stone_cache_key_eq(e->key, key)) {
-            e->value = value;
-            e->expires = now + STONE_CACHE_TTL;
-            pthread_mutex_unlock(&g_cache_lock);
-            return;
-        }
+    STONECacheEntry *e = stone_cache_find_entry_locked(NULL, 0, key, hash, now);
+    if (e != NULL) {
+        size_t old_bytes = e->key_len + e->value_len;
+        if (g_cache_bytes >= old_bytes) g_cache_bytes -= old_bytes;
+        else g_cache_bytes = 0;
+        e->key = key;
+        e->value = value;
+        e->key_len = klen;
+        e->value_len = vlen;
+        e->expires = now + STONE_CACHE_TTL;
+        g_cache_bytes += klen + vlen;
+        stone_cache_lru_unlink_locked(e);
+        stone_cache_lru_push_front_locked(e);
+        stone_cache_evict_locked();
+        pthread_mutex_unlock(&g_cache_lock);
+        return;
     }
-    if (insert_slot >= 0) {
-        g_cache[insert_slot].key = key;
-        g_cache[insert_slot].value = value;
-        g_cache[insert_slot].expires = now + STONE_CACHE_TTL;
-    }
+    node->key = key;
+    node->value = value;
+    node->expires = now + STONE_CACHE_TTL;
+    node->key_len = klen;
+    node->value_len = vlen;
+    node->hash = hash;
+    size_t bucket = (size_t)hash & STONE_CACHE_BUCKET_MASK;
+    node->hash_next = g_cache_buckets[bucket];
+    g_cache_buckets[bucket] = node;
+    stone_cache_lru_push_front_locked(node);
+    g_cache_count++;
+    g_cache_bytes += klen + vlen;
+    stone_cache_evict_locked();
     pthread_mutex_unlock(&g_cache_lock);
 }
 
 void stone_cache_clear(void) {
     pthread_mutex_lock(&g_cache_lock);
-    memset(g_cache, 0, sizeof(g_cache));
-    memset(g_handle_cache, 0, sizeof(g_handle_cache));
+    memset(g_cache_buckets, 0, sizeof(g_cache_buckets));
+    g_cache_head = NULL;
+    g_cache_tail = NULL;
+    g_cache_count = 0;
+    g_cache_bytes = 0;
+    memset(g_handle_cache_buckets, 0, sizeof(g_handle_cache_buckets));
+    g_handle_cache_head = NULL;
+    g_handle_cache_tail = NULL;
+    g_handle_cache_count = 0;
     pthread_mutex_unlock(&g_cache_lock);
 }
 
 static int stone_cache_key_has_prefix(void *key, const char *prefix, size_t plen) {
-    if (key == NULL || key == STONE_CACHE_TOMB || plen == 0) return 0;
+    if (key == NULL || plen == 0) return 0;
     StoneString *k = (StoneString *)key;
     if (k->len < (int64_t)plen || k->data == NULL) return 0;
     return memcmp(k->data, prefix, plen) == 0;
@@ -1795,20 +1883,41 @@ void stone_cache_clear_prefix(void *prefix) {
     if (p->len <= 0 || p->data == NULL) return;
     size_t plen = (size_t)p->len;
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < STONE_CACHE_MAX; i++) {
-        STONECacheEntry *e = &g_cache[i];
-        if (stone_cache_key_has_prefix(e->key, p->data, plen)) {
-            e->key = STONE_CACHE_TOMB;
-            e->value = NULL;
-            e->expires = 0;
+    for (int b = 0; b < STONE_CACHE_BUCKETS; b++) {
+        STONECacheEntry *e = g_cache_buckets[b];
+        while (e != NULL) {
+            STONECacheEntry *next = e->hash_next;
+            if (stone_cache_key_has_prefix(e->key, p->data, plen)) {
+                stone_cache_remove_locked(e);
+            }
+            e = next;
         }
     }
-    for (int i = 0; i < STONE_CACHE_MAX; i++) {
-        StoneHandleCacheEntry *e = &g_handle_cache[i];
-        if (stone_cache_key_has_prefix(e->key, p->data, plen)) {
-            e->key = STONE_CACHE_TOMB;
-            e->value = NULL;
-            e->expires = 0;
+    for (int b = 0; b < STONE_CACHE_BUCKETS; b++) {
+        StoneHandleCacheEntry *e = g_handle_cache_buckets[b];
+        while (e != NULL) {
+            StoneHandleCacheEntry *next = e->hash_next;
+            if (stone_cache_key_has_prefix(e->key, p->data, plen)) {
+                StoneHandleCacheEntry **pp = &g_handle_cache_buckets[b];
+                while (*pp != NULL) {
+                    if (*pp == e) {
+                        *pp = e->hash_next;
+                        break;
+                    }
+                    pp = &(*pp)->hash_next;
+                }
+                if (e->lru_prev != NULL) e->lru_prev->lru_next = e->lru_next;
+                else if (g_handle_cache_head == e) g_handle_cache_head = e->lru_next;
+                if (e->lru_next != NULL) e->lru_next->lru_prev = e->lru_prev;
+                else if (g_handle_cache_tail == e) g_handle_cache_tail = e->lru_prev;
+                if (g_handle_cache_count > 0) g_handle_cache_count--;
+                e->key = NULL;
+                e->value = NULL;
+                e->hash_next = NULL;
+                e->lru_prev = NULL;
+                e->lru_next = NULL;
+            }
+            e = next;
         }
     }
     pthread_mutex_unlock(&g_cache_lock);
@@ -1817,23 +1926,40 @@ void stone_cache_clear_prefix(void *prefix) {
 int64_t stone_handle_cache_get(void *key) {
     if (key == NULL) return 0;
     int64_t now = (int64_t)time(NULL);
-    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
+    uint64_t hash = stone_cache_hash(key);
     int64_t found = 0;
     pthread_mutex_lock(&g_cache_lock);
-    for (int i = 0; i < STONE_CACHE_MAX; i++) {
-        StoneHandleCacheEntry *e = &g_handle_cache[(start + (size_t)i) & STONE_CACHE_MASK];
-        if (e->key == NULL) break;
-        if (e->key == STONE_CACHE_TOMB) continue;
+    StoneHandleCacheEntry **pp = &g_handle_cache_buckets[(size_t)hash & STONE_CACHE_BUCKET_MASK];
+    while (*pp != NULL) {
+        StoneHandleCacheEntry *e = *pp;
         if (e->expires < now) {
-            e->key = STONE_CACHE_TOMB;
+            *pp = e->hash_next;
+            if (e->lru_prev != NULL) e->lru_prev->lru_next = e->lru_next;
+            else if (g_handle_cache_head == e) g_handle_cache_head = e->lru_next;
+            if (e->lru_next != NULL) e->lru_next->lru_prev = e->lru_prev;
+            else if (g_handle_cache_tail == e) g_handle_cache_tail = e->lru_prev;
+            if (g_handle_cache_count > 0) g_handle_cache_count--;
+            e->key = NULL;
             e->value = NULL;
-            e->expires = 0;
+            e->hash_next = NULL;
+            e->lru_prev = NULL;
+            e->lru_next = NULL;
             continue;
         }
         if (stone_cache_key_eq(e->key, key)) {
             found = (int64_t)(intptr_t)e->value;
+            if (e->lru_prev != NULL) e->lru_prev->lru_next = e->lru_next;
+            else if (g_handle_cache_head == e) g_handle_cache_head = e->lru_next;
+            if (e->lru_next != NULL) e->lru_next->lru_prev = e->lru_prev;
+            else if (g_handle_cache_tail == e) g_handle_cache_tail = e->lru_prev;
+            e->lru_prev = NULL;
+            e->lru_next = g_handle_cache_head;
+            if (g_handle_cache_head != NULL) g_handle_cache_head->lru_prev = e;
+            else g_handle_cache_tail = e;
+            g_handle_cache_head = e;
             break;
         }
+        pp = &e->hash_next;
     }
     pthread_mutex_unlock(&g_cache_lock);
     if (found != 0 && stone_arena_active()) {
@@ -1846,39 +1972,77 @@ void stone_handle_cache_set(void *key, int64_t value) {
     if (key == NULL || value == 0) return;
     if (stone_mem_is_arena(key)) key = stone_str_gc_copy(key);
     value = stone_json_gc_clone(value);
+    if (value == 0) return;
+    size_t klen = (size_t)stone_str_len(key);
+    if (klen > STONE_CACHE_MAX_BYTES) return;
+    uint64_t hash = stone_cache_hash(key);
     int64_t now = (int64_t)time(NULL);
-    size_t start = (size_t)(stone_cache_hash(key) & STONE_CACHE_MASK);
+    StoneHandleCacheEntry *node =
+        (StoneHandleCacheEntry *)GC_MALLOC(sizeof(StoneHandleCacheEntry));
+    if (node == NULL) return;
+    memset(node, 0, sizeof(*node));
     pthread_mutex_lock(&g_cache_lock);
-    int insert_slot = -1;
-    for (int i = 0; i < STONE_CACHE_MAX; i++) {
-        int slot = (int)((start + (size_t)i) & STONE_CACHE_MASK);
-        StoneHandleCacheEntry *e = &g_handle_cache[slot];
-        if (e->key == NULL) {
-            if (insert_slot < 0) insert_slot = slot;
-            break;
-        }
-        if (e->key == STONE_CACHE_TOMB) {
-            if (insert_slot < 0) insert_slot = slot;
-            continue;
-        }
+    StoneHandleCacheEntry *e =
+        g_handle_cache_buckets[(size_t)hash & STONE_CACHE_BUCKET_MASK];
+    while (e != NULL) {
         if (e->expires < now) {
-            e->key = STONE_CACHE_TOMB;
-            e->value = NULL;
-            e->expires = 0;
-            if (insert_slot < 0) insert_slot = slot;
+            e = e->hash_next;
             continue;
         }
         if (stone_cache_key_eq(e->key, key)) {
+            e->key = key;
+            e->key_len = klen;
             e->value = (void *)(intptr_t)value;
             e->expires = now + STONE_CACHE_TTL;
+            if (e->lru_prev != NULL) e->lru_prev->lru_next = e->lru_next;
+            else if (g_handle_cache_head == e) g_handle_cache_head = e->lru_next;
+            if (e->lru_next != NULL) e->lru_next->lru_prev = e->lru_prev;
+            else if (g_handle_cache_tail == e) g_handle_cache_tail = e->lru_prev;
+            e->lru_prev = NULL;
+            e->lru_next = g_handle_cache_head;
+            if (g_handle_cache_head != NULL) g_handle_cache_head->lru_prev = e;
+            else g_handle_cache_tail = e;
+            g_handle_cache_head = e;
             pthread_mutex_unlock(&g_cache_lock);
             return;
         }
+        e = e->hash_next;
     }
-    if (insert_slot >= 0) {
-        g_handle_cache[insert_slot].key = key;
-        g_handle_cache[insert_slot].value = (void *)(intptr_t)value;
-        g_handle_cache[insert_slot].expires = now + STONE_CACHE_TTL;
+    node->key = key;
+    node->key_len = klen;
+    node->value = (void *)(intptr_t)value;
+    node->expires = now + STONE_CACHE_TTL;
+    node->hash = hash;
+    size_t bucket = (size_t)hash & STONE_CACHE_BUCKET_MASK;
+    node->hash_next = g_handle_cache_buckets[bucket];
+    g_handle_cache_buckets[bucket] = node;
+    node->lru_prev = NULL;
+    node->lru_next = g_handle_cache_head;
+    if (g_handle_cache_head != NULL) g_handle_cache_head->lru_prev = node;
+    else g_handle_cache_tail = node;
+    g_handle_cache_head = node;
+    g_handle_cache_count++;
+    while (g_handle_cache_count > STONE_CACHE_MAX_ENTRIES && g_handle_cache_tail != NULL) {
+        StoneHandleCacheEntry *victim = g_handle_cache_tail;
+        StoneHandleCacheEntry **vp =
+            &g_handle_cache_buckets[(size_t)victim->hash & STONE_CACHE_BUCKET_MASK];
+        while (*vp != NULL) {
+            if (*vp == victim) {
+                *vp = victim->hash_next;
+                break;
+            }
+            vp = &(*vp)->hash_next;
+        }
+        if (victim->lru_prev != NULL) victim->lru_prev->lru_next = victim->lru_next;
+        else if (g_handle_cache_head == victim) g_handle_cache_head = victim->lru_next;
+        if (victim->lru_next != NULL) victim->lru_next->lru_prev = victim->lru_prev;
+        else if (g_handle_cache_tail == victim) g_handle_cache_tail = victim->lru_prev;
+        if (g_handle_cache_count > 0) g_handle_cache_count--;
+        victim->key = NULL;
+        victim->value = NULL;
+        victim->hash_next = NULL;
+        victim->lru_prev = NULL;
+        victim->lru_next = NULL;
     }
     pthread_mutex_unlock(&g_cache_lock);
 }
@@ -4837,27 +5001,121 @@ static const char *http_reason(int status) {
     }
 }
 
-static size_t http_append_str(char *dst, size_t off, const char *s, size_t n) {
-    memcpy(dst + off, s, n);
-    return off + n;
+#define HTTP_MAX_RESPONSE_HEADER ((size_t)256 * 1024)
+
+typedef struct HttpHeaderBuf {
+    char *data;
+    size_t len;
+    size_t cap;
+    int failed;
+} HttpHeaderBuf;
+
+static int http_hb_reserve(HttpHeaderBuf *b, size_t extra) {
+    if (b->failed) return 0;
+    if (extra > HTTP_MAX_RESPONSE_HEADER || b->len > HTTP_MAX_RESPONSE_HEADER - extra) {
+        b->failed = 1;
+        return 0;
+    }
+    size_t need = b->len + extra;
+    if (need <= b->cap) return 1;
+    size_t cap = b->cap != 0 ? b->cap : 512;
+    while (cap < need) {
+        if (cap > HTTP_MAX_RESPONSE_HEADER / 2) {
+            cap = HTTP_MAX_RESPONSE_HEADER;
+            break;
+        }
+        cap *= 2;
+    }
+    if (cap < need) cap = need;
+    char *nd = (char *)realloc(b->data, cap);
+    if (nd == NULL) {
+        b->failed = 1;
+        return 0;
+    }
+    b->data = nd;
+    b->cap = cap;
+    return 1;
 }
 
-static size_t http_append_i64(char *dst, size_t off, int64_t value) {
+static void http_hb_append(HttpHeaderBuf *b, const char *s, size_t n) {
+    if (s == NULL || n == 0) return;
+    if (!http_hb_reserve(b, n)) return;
+    memcpy(b->data + b->len, s, n);
+    b->len += n;
+}
+
+static void http_hb_append_i64(HttpHeaderBuf *b, int64_t value) {
     char tmp[24];
     size_t n = 0;
     uint64_t v;
     if (value < 0) {
-        dst[off++] = '-';
+        tmp[n++] = '-';
         v = (uint64_t)(-(value + 1)) + 1;
     } else {
         v = (uint64_t)value;
     }
+    char digits[24];
+    size_t dn = 0;
     do {
-        tmp[n++] = (char)('0' + (v % 10));
+        digits[dn++] = (char)('0' + (v % 10));
         v /= 10;
     } while (v != 0);
-    while (n > 0) dst[off++] = tmp[--n];
-    return off;
+    while (dn > 0) tmp[n++] = digits[--dn];
+    http_hb_append(b, tmp, n);
+}
+
+/* Matches a decoded URL-path prefix without allocating. Used to keep the
+ * /uploads sandbox CSP and /admin no-store cache rule consistent with static
+ * path decoding (including percent-encoded characters). */
+static int http_path_decoded_prefix(const char *path, const char *prefix) {
+    if (path == NULL || prefix == NULL) return 0;
+    size_t qi = 0;
+    for (size_t pi = 0; prefix[pi] != '\0'; pi++) {
+        unsigned char c = (unsigned char)path[qi];
+        if (c == '\0') return 0;
+        if (c == '%' && path[qi + 1] != '\0' && path[qi + 2] != '\0') {
+            int hi = hexval((unsigned char)path[qi + 1]);
+            int lo = hexval((unsigned char)path[qi + 2]);
+            if (hi >= 0 && lo >= 0) {
+                c = (unsigned char)((hi << 4) | lo);
+                qi += 3;
+            } else {
+                qi++;
+            }
+        } else {
+            qi++;
+        }
+        if ((unsigned char)prefix[pi] != c) return 0;
+    }
+    return 1;
+}
+
+static void http_prepare_minimal_error(HttpConn *c) {
+    if (c->owned_resp != NULL) {
+        free(c->owned_resp);
+        c->owned_resp = NULL;
+    }
+    if (c->owned_body != NULL) {
+        free(c->owned_body);
+        c->owned_body = NULL;
+        c->owned_body_len = 0;
+    }
+    c->resp = NULL;
+    c->resp_len = 0;
+    c->resp_off = 0;
+    c->resp_body = NULL;
+    c->resp_body_len = 0;
+    c->resp_body_off = 0;
+    static const char fallback[] =
+        "HTTP/1.1 500 Internal Server Error\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "Content-Length: 21\r\n"
+        "Connection: keep-alive\r\n\r\n"
+        "Internal Server Error";
+    size_t len = sizeof(fallback) - 1;
+    memcpy(c->small_resp, fallback, len);
+    c->resp = c->small_resp;
+    c->resp_len = len;
 }
 
 static void http_prepare_response(HttpConn *c, int status, void *content_type, void *body,
@@ -4868,42 +5126,46 @@ static void http_prepare_response(HttpConn *c, int status, void *content_type, v
     size_t bdlen = (size_t)str_len(body);
     const char *eh = str_data(extra_headers);
     size_t ehlen = (size_t)str_len(extra_headers);
-    char header[8192];
-    size_t hlen = 0;
-    hlen = http_append_str(header, hlen, "HTTP/1.1 ", 9);
-    hlen = http_append_i64(header, hlen, status);
-    header[hlen++] = ' ';
+    HttpHeaderBuf hb;
+    memset(&hb, 0, sizeof(hb));
+    http_hb_append(&hb, "HTTP/1.1 ", 9);
+    http_hb_append_i64(&hb, status);
+    http_hb_append(&hb, " ", 1);
     const char *reason = http_reason(status);
-    size_t rlen = strlen(reason);
-    hlen = http_append_str(header, hlen, reason, rlen);
-    hlen = http_append_str(header, hlen, "\r\nContent-Type: ", 16);
-    hlen = http_append_str(header, hlen, ct, ctlen);
-    hlen = http_append_str(header, hlen, "\r\nContent-Length: ", 18);
-    hlen = http_append_i64(header, hlen, (int64_t)bdlen);
-    const char *sec_headers = "\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: SAMEORIGIN\r\nReferrer-Policy: strict-origin-when-cross-origin\r\n";
-    hlen = http_append_str(header, hlen, sec_headers, strlen(sec_headers));
+    http_hb_append(&hb, reason, strlen(reason));
+    http_hb_append(&hb, "\r\nContent-Type: ", 16);
+    http_hb_append(&hb, ct, ctlen);
+    http_hb_append(&hb, "\r\nContent-Length: ", 18);
+    http_hb_append_i64(&hb, (int64_t)bdlen);
+    static const char sec_headers[] =
+        "\r\nX-Content-Type-Options: nosniff\r\n"
+        "X-Frame-Options: SAMEORIGIN\r\n"
+        "Referrer-Policy: strict-origin-when-cross-origin\r\n";
+    http_hb_append(&hb, sec_headers, sizeof(sec_headers) - 1);
     /* CSP is configured by the application (Mountain::CSP). */
     if (req_path != NULL) {
-        if (strncmp(req_path, "/uploads/", 9) == 0) {
-            const char *sb = "Content-Security-Policy: sandbox\r\n";
-            hlen = http_append_str(header, hlen, sb, strlen(sb));
+        if (http_path_decoded_prefix(req_path, "/uploads/")) {
+            static const char sb[] = "Content-Security-Policy: sandbox\r\n";
+            http_hb_append(&hb, sb, sizeof(sb) - 1);
         }
-        if (strncmp(req_path, "/admin", 6) == 0) {
-            const char *cc = "Cache-Control: private, no-store\r\n";
-            hlen = http_append_str(header, hlen, cc, strlen(cc));
+        if (http_path_decoded_prefix(req_path, "/admin")) {
+            static const char cc[] = "Cache-Control: private, no-store\r\n";
+            http_hb_append(&hb, cc, sizeof(cc) - 1);
         }
     }
     if (ehlen > 0) {
-        if (hlen + ehlen + 40 > sizeof(header)) abort();
-        hlen = http_append_str(header, hlen, eh, ehlen);
+        http_hb_append(&hb, eh, ehlen);
         if (ehlen < 2 || eh[ehlen - 2] != '\r' || eh[ehlen - 1] != '\n') {
-            header[hlen++] = '\r';
-            header[hlen++] = '\n';
+            http_hb_append(&hb, "\r\n", 2);
         }
     }
-    if (hlen + 40 > sizeof(header)) abort();
-    hlen = http_append_str(header, hlen, "Connection: keep-alive\r\n\r\n", 26);
-    if (hlen > sizeof(header)) abort();
+    http_hb_append(&hb, "Connection: keep-alive\r\n\r\n", 26);
+    if (hb.failed || hb.data == NULL || bdlen > SIZE_MAX - hb.len) {
+        free(hb.data);
+        http_prepare_minimal_error(c);
+        return;
+    }
+    size_t hlen = hb.len;
     if (c->owned_resp != NULL) {
         free(c->owned_resp);
         c->owned_resp = NULL;
@@ -4913,27 +5175,34 @@ static void http_prepare_response(HttpConn *c, int status, void *content_type, v
         c->owned_body = NULL;
         c->owned_body_len = 0;
     }
+    c->resp_off = 0;
     c->resp_body = NULL;
     c->resp_body_len = 0;
     c->resp_body_off = 0;
     size_t total = hlen + bdlen;
     if (total <= sizeof(c->small_resp)) {
-        memcpy(c->small_resp, header, hlen);
+        memcpy(c->small_resp, hb.data, hlen);
         if (bdlen > 0) memcpy(c->small_resp + hlen, bd, bdlen);
         c->resp = c->small_resp;
         c->resp_len = total;
+        free(hb.data);
         return;
     }
     if (hlen <= sizeof(c->small_resp)) {
-        memcpy(c->small_resp, header, hlen);
+        memcpy(c->small_resp, hb.data, hlen);
         c->resp = c->small_resp;
     } else {
         char *out = (char *)malloc(hlen);
-        if (out == NULL) abort();
-        memcpy(out, header, hlen);
+        if (out == NULL) {
+            free(hb.data);
+            http_prepare_minimal_error(c);
+            return;
+        }
+        memcpy(out, hb.data, hlen);
         c->owned_resp = out;
         c->resp = out;
     }
+    free(hb.data);
     c->resp_len = hlen;
     c->resp_body = bd;
     c->resp_body_len = bdlen;
@@ -5585,52 +5854,204 @@ static void conn_detach(HttpWorker *w, HttpConn *c) {
     free(c);
 }
 
-static void http_scan_headers(const char *headers, size_t hlen, int *keep_alive, int *has_body) {
-    size_t pos = 0;
-    while (pos < hlen) {
-        size_t end = pos;
-        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
-        size_t len = end - pos;
-        if (len >= 11 && strncasecmp(headers + pos, "connection:", 11) == 0) {
-            const char *v = headers + pos + 11;
-            size_t vlen = len - 11;
-            if (contains_ci(v, vlen, "close")) *keep_alive = 0;
-            else if (contains_ci(v, vlen, "keep-alive")) *keep_alive = 1;
-        } else if (len >= 15 && strncasecmp(headers + pos, "content-length:", 15) == 0) {
-            size_t i = 15;
-            while (i < len && (headers[pos + i] == ' ' || headers[pos + i] == '\t')) i++;
-            int64_t val = 0;
-            while (i < len && headers[pos + i] >= '0' && headers[pos + i] <= '9') {
-                val = val * 10 + (headers[pos + i] - '0');
-                i++;
-            }
-            if (val > 0) *has_body = 1;
-        }
-        pos = end + 2;
-    }
-}
+typedef struct HttpRequestFraming {
+    int64_t content_length;
+    int chunked;
+    int keep_alive;
+    int connection_set;
+} HttpRequestFraming;
 
-static int64_t http_content_length(const char *headers, size_t hlen) {
-    size_t pos = 0;
-    while (pos < hlen) {
-        size_t end = pos;
-        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
-        size_t len = end - pos;
-        if (len >= 15 && strncasecmp(headers + pos, "content-length:", 15) == 0) {
-            size_t i = 15;
-            while (i < len && (headers[pos + i] == ' ' || headers[pos + i] == '\t')) i++;
-            int64_t val = 0;
-            int any = 0;
-            while (i < len && headers[pos + i] >= '0' && headers[pos + i] <= '9') {
-                val = val * 10 + (headers[pos + i] - '0');
-                i++;
-                any = 1;
-            }
-            return any ? val : 0;
-        }
-        pos = end + 2;
+static int http_header_token_has(const char *value, size_t len, const char *token) {
+    size_t tlen = strlen(token);
+    size_t i = 0;
+    while (i < len) {
+        while (i < len && (value[i] == ',' || value[i] == ' ' || value[i] == '\t')) i++;
+        size_t start = i;
+        while (i < len && value[i] != ',') i++;
+        size_t end = i;
+        while (end > start && (value[end - 1] == ' ' || value[end - 1] == '\t')) end--;
+        if (end - start == tlen && strncasecmp(value + start, token, tlen) == 0) return 1;
     }
     return 0;
+}
+
+/* Strictly validates request framing headers: decimal Content-Length only,
+ * no duplicates, no CL+TE ambiguity, and chunked as the only supported
+ * Transfer-Encoding. Returns 0 on success, -1 on malformed/ambiguous input. */
+static int http_scan_framing(const char *headers, size_t hlen, int default_keep_alive,
+                             HttpRequestFraming *out) {
+    memset(out, 0, sizeof(*out));
+    out->keep_alive = default_keep_alive;
+    int seen_cl = 0;
+    int seen_te = 0;
+    size_t first_end = 0;
+    while (first_end + 1 < hlen &&
+           !(headers[first_end] == '\r' && headers[first_end + 1] == '\n')) {
+        first_end++;
+    }
+    if (first_end + 1 >= hlen) return -1;
+    size_t pos = first_end + 2;
+    while (pos < hlen) {
+        size_t end = pos;
+        while (end + 1 < hlen && !(headers[end] == '\r' && headers[end + 1] == '\n')) end++;
+        if (end + 1 >= hlen) return -1;
+        size_t len = end - pos;
+        if (len == 0) break;
+        if (headers[pos] == ' ' || headers[pos] == '\t') return -1;
+        size_t colon = 0;
+        while (colon < len && headers[pos + colon] != ':') colon++;
+        if (colon == 0 || colon == len) return -1;
+        for (size_t k = 0; k < colon; k++) {
+            unsigned char c = (unsigned char)headers[pos + k];
+            if (c <= 0x20 || c == 0x7f) return -1;
+        }
+        const char *name = headers + pos;
+        const char *value = headers + pos + colon + 1;
+        size_t vlen = len - colon - 1;
+        if (colon == 10 && strncasecmp(name, "connection", 10) == 0) {
+            if (http_header_token_has(value, vlen, "close")) {
+                out->keep_alive = 0;
+                out->connection_set = 1;
+            } else if (http_header_token_has(value, vlen, "keep-alive")) {
+                out->keep_alive = 1;
+                out->connection_set = 1;
+            }
+        } else if (colon == 14 && strncasecmp(name, "content-length", 14) == 0) {
+            if (seen_cl) return -1;
+            seen_cl = 1;
+            size_t i = 0;
+            while (i < vlen && (value[i] == ' ' || value[i] == '\t')) i++;
+            size_t e = vlen;
+            while (e > i && (value[e - 1] == ' ' || value[e - 1] == '\t')) e--;
+            if (e == i) return -1;
+            int64_t val = 0;
+            for (size_t k = i; k < e; k++) {
+                unsigned char c = (unsigned char)value[k];
+                if (c < '0' || c > '9') return -1;
+                int d = (int)(c - '0');
+                if (val > ((int64_t)HTTP_MAX_BODY - d) / 10) return -1;
+                val = val * 10 + d;
+            }
+            out->content_length = val;
+        } else if (colon == 17 && strncasecmp(name, "transfer-encoding", 17) == 0) {
+            if (seen_te) return -1;
+            seen_te = 1;
+            size_t i = 0;
+            while (i < vlen && (value[i] == ' ' || value[i] == '\t')) i++;
+            size_t e = vlen;
+            while (e > i && (value[e - 1] == ' ' || value[e - 1] == '\t')) e--;
+            if (e - i != 7 || strncasecmp(value + i, "chunked", 7) != 0) return -1;
+            out->chunked = 1;
+        }
+        pos = end + 2;
+    }
+    if (seen_cl && seen_te) return -1;
+    return 0;
+}
+
+static int http_find_crlf(const char *buf, size_t avail, size_t start, size_t *out_end) {
+    if (start > avail) return 0;
+    for (size_t i = start; i + 1 < avail; i++) {
+        if (buf[i] == '\r' && buf[i + 1] == '\n') {
+            *out_end = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Decodes a complete chunked request body from `buf[start..avail]`.
+ * Returns 1 when complete, 0 when more bytes are needed, -1 on malformed
+ * framing. The raw byte length consumed (including trailers) is returned so
+ * keep-alive pipelining consumes exactly the framed request. */
+static int http_parse_chunked_body(const char *buf, size_t avail, size_t start,
+                                   size_t *out_raw_len, char **out_body, size_t *out_body_len) {
+    size_t p = start;
+    char *body = NULL;
+    size_t body_len = 0;
+    size_t body_cap = 0;
+    for (;;) {
+        size_t line_end = 0;
+        if (!http_find_crlf(buf, avail, p, &line_end)) {
+            if (avail >= p && avail - p > 8192) goto invalid;
+            free(body);
+            return 0;
+        }
+        size_t line_len = line_end - p;
+        if (line_len == 0 || line_len > 4096) goto invalid;
+        size_t i = p;
+        uint64_t chunk_size = 0;
+        int digits = 0;
+        while (i < line_end) {
+            unsigned char c = (unsigned char)buf[i];
+            int hv;
+            if (c >= '0' && c <= '9') hv = (int)(c - '0');
+            else if (c >= 'a' && c <= 'f') hv = (int)(c - 'a') + 10;
+            else if (c >= 'A' && c <= 'F') hv = (int)(c - 'A') + 10;
+            else break;
+            if (chunk_size > ((uint64_t)HTTP_MAX_BODY >> 4)) goto invalid;
+            chunk_size = chunk_size * 16 + (uint64_t)hv;
+            if (chunk_size > (uint64_t)HTTP_MAX_BODY) goto invalid;
+            digits++;
+            i++;
+        }
+        if (digits == 0) goto invalid;
+        if (i < line_end && buf[i] != ';') goto invalid;
+        if (body_len > HTTP_MAX_BODY - (size_t)chunk_size) goto invalid;
+        p = line_end + 2;
+        if (chunk_size == 0) {
+            for (;;) {
+                size_t trailer_end = 0;
+                if (!http_find_crlf(buf, avail, p, &trailer_end)) {
+                    if (avail >= p && avail - p > 8192) goto invalid;
+                    free(body);
+                    return 0;
+                }
+                size_t tl = trailer_end - p;
+                if (tl == 0) {
+                    p = trailer_end + 2;
+                    *out_raw_len = p - start;
+                    *out_body = body;
+                    *out_body_len = body_len;
+                    return 1;
+                }
+                if (tl > 8192) goto invalid;
+                size_t k = p;
+                while (k < trailer_end && buf[k] != ':') k++;
+                if (k == trailer_end) goto invalid;
+                p = trailer_end + 2;
+            }
+        }
+        if (avail < p || avail - p < (size_t)chunk_size + 2) {
+            free(body);
+            return 0;
+        }
+        if (buf[p + (size_t)chunk_size] != '\r' || buf[p + (size_t)chunk_size + 1] != '\n') {
+            goto invalid;
+        }
+        if (body_len + (size_t)chunk_size > body_cap) {
+            size_t ncap = body_cap != 0 ? body_cap : 256;
+            size_t want = body_len + (size_t)chunk_size;
+            while (ncap < want) {
+                if (ncap > HTTP_MAX_BODY / 2) {
+                    ncap = HTTP_MAX_BODY;
+                    break;
+                }
+                ncap *= 2;
+            }
+            if (ncap < want) ncap = want;
+            char *nb = (char *)realloc(body, ncap);
+            if (nb == NULL) goto invalid;
+            body = nb;
+            body_cap = ncap;
+        }
+        if (chunk_size > 0) memcpy(body + body_len, buf + p, (size_t)chunk_size);
+        body_len += (size_t)chunk_size;
+        p += (size_t)chunk_size + 2;
+    }
+invalid:
+    free(body);
+    return -1;
 }
 
 static size_t http_header_copy(const char *headers, size_t hlen, const char *name, char *out, size_t cap) {
@@ -5841,7 +6262,8 @@ static int http_fast_cache_lookup(HttpServer *s,
                                   const char *path, size_t path_len,
                                   const char *query, size_t query_len,
                                   const char *raw_headers, size_t raw_headers_len,
-                                  void **out_body, void **out_ct, void **out_gz) {
+                                  void **out_body, void **out_ct, void **out_gz,
+                                  void **out_hd, int *out_gz_available) {
     if (s->page_cache_prefix == NULL) return 0;
     if (method_len != 3 || memcmp(method, "GET", 3) != 0) return 0;
     if (query_len != 0) return 0;
@@ -5880,21 +6302,27 @@ static int http_fast_cache_lookup(HttpServer *s,
         contains_ci(ae, ae_len, "gzip")) {
         accept_gzip = 1;
     }
-    void *gz = NULL;
-    if (accept_gzip) {
-        keybuf[off] = 'g';
-        gz = stone_cache_get_bytes(keybuf, keylen);
-        if (stone_str_len(gz) <= 0) gz = NULL;
-    }
+    keybuf[off] = 'g';
+    void *stored_gz = stone_cache_get_bytes(keybuf, keylen);
+    if (stone_str_len(stored_gz) <= 0) stored_gz = NULL;
+    void *gz = accept_gzip ? stored_gz : NULL;
+    keybuf[off] = 'h';
+    void *hd = stone_cache_get_bytes(keybuf, keylen);
+    if (stone_str_len(hd) <= 0) hd = NULL;
     *out_body = body;
     *out_ct = ct;
     *out_gz = gz;
+    *out_hd = hd;
+    *out_gz_available = stored_gz != NULL ? 1 : 0;
     return 1;
 }
 
 static void http_fast_cache_headers(void *ct, void *gz, StoneStrView *ct_view,
-                                    StoneStrView *eh_view, void **ct_ptr, void **body_ptr) {
+                                    StoneStrView *eh_view, void **ct_ptr, void **body_ptr,
+                                    void *hd, int gz_available, char **owned_eh) {
     static const char fallback_ct[] = "text/html; charset=utf-8";
+    static const char gz_headers[] = "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n";
+    static const char vary_header[] = "Vary: Accept-Encoding\r\n";
     if (ct == NULL) {
         ct_view->len = (int64_t)(sizeof(fallback_ct) - 1);
         ct_view->data = fallback_ct;
@@ -5902,16 +6330,29 @@ static void http_fast_cache_headers(void *ct, void *gz, StoneStrView *ct_view,
     } else {
         *ct_ptr = ct;
     }
-    if (gz != NULL) {
-        static const char eh[] = "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n";
-        eh_view->len = (int64_t)(sizeof(eh) - 1);
-        eh_view->data = eh;
-        *body_ptr = gz;
+    const char *app = hd != NULL ? str_data(hd) : "";
+    size_t app_len = hd != NULL ? (size_t)str_len(hd) : 0;
+    const char *prefix = gz != NULL ? gz_headers : (gz_available ? vary_header : "");
+    size_t prefix_len = gz != NULL ? sizeof(gz_headers) - 1 : (gz_available ? sizeof(vary_header) - 1 : 0);
+    *owned_eh = NULL;
+    if (prefix_len + app_len > 0) {
+        char *buf = (char *)malloc(prefix_len + app_len + 1);
+        if (buf != NULL) {
+            if (prefix_len > 0) memcpy(buf, prefix, prefix_len);
+            if (app_len > 0) memcpy(buf + prefix_len, app, app_len);
+            buf[prefix_len + app_len] = '\0';
+            *owned_eh = buf;
+            eh_view->data = buf;
+            eh_view->len = (int64_t)(prefix_len + app_len);
+        } else {
+            eh_view->data = "";
+            eh_view->len = 0;
+        }
     } else {
-        eh_view->len = 0;
         eh_view->data = "";
-        *body_ptr = NULL;
+        eh_view->len = 0;
     }
+    *body_ptr = gz != NULL ? gz : NULL;
 }
 
 static int http_fast_cache_serve(HttpWorker *w, HttpConn *c, HttpServer *s,
@@ -5923,20 +6364,25 @@ static int http_fast_cache_serve(HttpWorker *w, HttpConn *c, HttpServer *s,
     void *body = NULL;
     void *ct = NULL;
     void *gz = NULL;
+    void *hd = NULL;
+    int gz_available = 0;
     if (!http_fast_cache_lookup(s, method, method_len, path, path_len, query, query_len,
-                                raw_headers, raw_headers_len, &body, &ct, &gz)) {
+                                raw_headers, raw_headers_len, &body, &ct, &gz, &hd, &gz_available)) {
         return 0;
     }
     StoneStrView ct_view;
     StoneStrView eh_view;
     void *ct_ptr = NULL;
     void *compressed = NULL;
-    http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed);
+    char *owned_eh = NULL;
+    http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed, hd, gz_available, &owned_eh);
     void *send_body = compressed != NULL ? compressed : body;
     volatile void *keep_body = body;
     volatile void *keep_ct = ct;
     volatile void *keep_gz = gz;
+    volatile void *keep_hd = hd;
     http_prepare_response(c, 200, ct_ptr, send_body, &eh_view, path);
+    free(owned_eh);
     if (consumed < c->rlen) {
         memmove(c->rbuf, c->rbuf + consumed, c->rlen - consumed);
         c->rlen -= consumed;
@@ -5948,6 +6394,7 @@ static int http_fast_cache_serve(HttpWorker *w, HttpConn *c, HttpServer *s,
     (void)keep_body;
     (void)keep_ct;
     (void)keep_gz;
+    (void)keep_hd;
     if (sent < 0) return -1;
     return sent == 1 ? 1 : 2;
 }
@@ -6101,15 +6548,40 @@ static int http_is_static_path(const char *p) {
     return 0;
 }
 
+/* Rejects NUL/control bytes, backslashes, empty segments, and dot segments in
+ * an already URL-decoded static path so encoded traversal cannot escape root. */
+static int http_static_path_safe(const char *path, size_t len) {
+    if (path == NULL || len == 0 || path[0] != '/') return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)path[i];
+        if (c == 0 || c == '\\' || c < 0x20 || c == 0x7f) return 0;
+    }
+    size_t i = 1;
+    while (i < len) {
+        size_t j = i;
+        while (j < len && path[j] != '/') j++;
+        size_t seglen = j - i;
+        if (seglen == 0) return 0;
+        if (seglen == 1 && path[i] == '.') return 0;
+        if (seglen == 2 && path[i] == '.' && path[i + 1] == '.') return 0;
+        if (j == len) break;
+        i = j + 1;
+    }
+    return 1;
+}
+
 int8_t stone_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
-    const char *path = str_data(path_raw);
+    const char *raw_path = str_data(path_raw);
+    size_t raw_len = (size_t)str_len(path_raw);
+    void *decoded = url_decode_impl(raw_path, raw_len, 0);
+    const char *path = str_data(decoded);
+    size_t plen = (size_t)str_len(decoded);
+    if (memchr(path, '\0', plen) != NULL) return 0;
     if (!http_is_static_path(path)) return 0;
     StoneHttpCtxData *ctx = (StoneHttpCtxData *)ctx_raw;
     if (ctx == NULL || ctx->response == NULL) return 0;
     StoneHttpResData *res = (StoneHttpResData *)ctx->response;
-    void *decoded = url_decode_impl(path, strlen(path), 0);
-    path = str_data(decoded);
-    if (strstr(path, "..") != NULL || strstr(path, "//") != NULL) {
+    if (!http_static_path_safe(path, plen)) {
         res->status = 404;
         res->content_type = stone_str_new("text/plain; charset=utf-8", 25);
         res->body = stone_str_new("Not Found", 9);
@@ -6117,12 +6589,13 @@ int8_t stone_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
     }
     const char *root = str_data(root_raw);
     size_t rlen = (size_t)str_len(root_raw);
-    size_t plen = strlen(path);
+    while (rlen > 0 && root[rlen - 1] == '/') rlen--;
+    if (rlen > SIZE_MAX - plen - 1) return 1;
     char *full = (char *)malloc(rlen + plen + 1);
     if (full == NULL) return 1;
-    memcpy(full, root, rlen);
-    while (rlen > 0 && root[rlen - 1] == '/') rlen--;
-    memcpy(full + rlen, path, plen + 1);
+    if (rlen > 0) memcpy(full, root, rlen);
+    memcpy(full + rlen, path, plen);
+    full[rlen + plen] = '\0';
     int fd = open(full, O_RDONLY);
     if (fd < 0) {
         free(full);
@@ -6139,6 +6612,9 @@ int8_t stone_http_serve_static(void *ctx_raw, void *root_raw, void *path_raw) {
     if (buf == NULL) {
         close(fd);
         free(full);
+        res->status = 500;
+        res->content_type = stone_str_new("text/plain; charset=utf-8", 25);
+        res->body = stone_str_new("Internal Server Error", 21);
         return 1;
     }
     size_t got = 0;
@@ -6161,13 +6637,31 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     char *end = find_header_end(c->rbuf, c->rlen);
     if (end == NULL) return 0;
     size_t hlen = (size_t)(end - c->rbuf) + 4;
-    int64_t req_clen = http_content_length(c->rbuf, hlen);
-    if (req_clen < 0 || req_clen > HTTP_MAX_BODY) {
+    HttpRequestFraming framing;
+    if (http_scan_framing(c->rbuf, hlen, 1, &framing) != 0) {
         conn_close(w, c);
         return -1;
     }
-    size_t req_body_len = (size_t)req_clen;
-    if (c->rlen < hlen + req_body_len) return 0;
+    char *decoded_body = NULL;
+    const char *body_ptr = NULL;
+    size_t req_body_len = 0;
+    size_t raw_body_len = 0;
+    if (framing.chunked) {
+        int cr = http_parse_chunked_body(c->rbuf, c->rlen, hlen,
+                                         &raw_body_len, &decoded_body, &req_body_len);
+        if (cr < 0) {
+            conn_close(w, c);
+            return -1;
+        }
+        if (cr == 0) return 0;
+        body_ptr = decoded_body != NULL ? decoded_body : "";
+    } else {
+        req_body_len = (size_t)framing.content_length;
+        if (c->rlen < hlen + req_body_len) return 0;
+        raw_body_len = req_body_len;
+        body_ptr = c->rbuf + hlen;
+    }
+    size_t consumed_len = hlen + raw_body_len;
     char *line_end = NULL;
     for (size_t i = 0; i + 1 < hlen; i++) {
         if (c->rbuf[i] == '\r' && c->rbuf[i + 1] == '\n') {
@@ -6176,16 +6670,19 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         }
     }
     if (line_end == NULL) {
+        free(decoded_body);
         conn_close(w, c);
         return -1;
     }
     char *sp1 = memchr(c->rbuf, ' ', (size_t)(line_end - c->rbuf));
     if (sp1 == NULL) {
+        free(decoded_body);
         conn_close(w, c);
         return -1;
     }
     char *sp2 = memchr(sp1 + 1, ' ', (size_t)(line_end - (sp1 + 1)));
     if (sp2 == NULL) {
+        free(decoded_body);
         conn_close(w, c);
         return -1;
     }
@@ -6193,6 +6690,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     size_t plen = (size_t)(sp2 - (sp1 + 1));
     char method[16];
     if (mlen == 0 || mlen >= sizeof(method) || plen == 0 || plen >= 4096) {
+        free(decoded_body);
         conn_close(w, c);
         return -1;
     }
@@ -6214,24 +6712,31 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
     memcpy(path, sp1 + 1, path_len);
     path[path_len] = '\0';
     int http10 = (strncasecmp(sp2 + 1, "HTTP/1.0", 8) == 0);
-    int keep_alive = !http10;
-    int has_body = 0;
-    http_scan_headers(c->rbuf, hlen, &keep_alive, &has_body);
+    int keep_alive = http10 ? (framing.connection_set ? framing.keep_alive : 0)
+                            : (framing.connection_set ? framing.keep_alive : 1);
     if (s->ctx_handler != NULL) {
         const char *hdr_start = line_end + 2;
         size_t hdr_len = end > hdr_start ? (size_t)(end - hdr_start) : 0;
         size_t raw_copy = hdr_len < 8192 ? hdr_len : 8191;
         int fast = http_fast_cache_serve(w, c, s, method, mlen, path, path_len,
                                          query, query_len, hdr_start, raw_copy,
-                                         keep_alive, hlen + req_body_len);
+                                         keep_alive, consumed_len);
         if (fast < 0) {
+            free(decoded_body);
             conn_close(w, c);
             return -1;
         }
-        if (fast == 1) return 2;
-        if (fast == 2) return 4;
+        if (fast == 1) {
+            free(decoded_body);
+            return 2;
+        }
+        if (fast == 2) {
+            free(decoded_body);
+            return 4;
+        }
         HttpAsyncJob *job = (HttpAsyncJob *)GC_MALLOC(sizeof(HttpAsyncJob));
         if (job == NULL) {
+            free(decoded_body);
             conn_close(w, c);
             return -1;
         }
@@ -6275,7 +6780,9 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         job->raw_headers_buf[raw_cap] = '\0';
         job->raw_headers_v.len = (int64_t)raw_cap;
         job->raw_headers_v.data = job->raw_headers_buf;
-        job->body_str = req_body_len > 0 ? stone_str_new(c->rbuf + hlen, (int64_t)req_body_len) : s->empty_str;
+        job->body_str = req_body_len > 0 ? stone_str_new(body_ptr, (int64_t)req_body_len) : s->empty_str;
+        free(decoded_body);
+        decoded_body = NULL;
         job->req.method = &job->method_v;
         job->req.path = &job->path_v;
         job->req.query = &job->query_v;
@@ -6295,7 +6802,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         job->ctx.response = &job->res;
         job->ctx.conn = c;
         job->keep_alive = keep_alive;
-        job->consumed = hlen + req_body_len;
+        job->consumed = consumed_len;
         job->shared = w->shared;
         job->conn = c;
         c->async_job = job;
@@ -6316,6 +6823,7 @@ static int http_parse_request(HttpWorker *w, HttpConn *c) {
         job->pid = stone_process_spawn_arena_cleanup_raw(proc, http_async_cleanup, job);
         return 4;
     }
+    free(decoded_body);
     conn_close(w, c);
     return -1;
 }
@@ -6613,19 +7121,23 @@ static int h2_handle_request(HttpWorker *w, H2Conn *h2, H2Request *req) {
         void *body = NULL;
         void *ct = NULL;
         void *gz = NULL;
+        void *hd = NULL;
+        int gz_available = 0;
         size_t mlen = strlen(req->method);
         size_t plen = strlen(req->path);
         size_t qlen = strlen(req->query);
         if (http_fast_cache_lookup(s, req->method, mlen, req->path, plen,
                                    req->query, qlen, req->headers, fr_hlen,
-                                   &body, &ct, &gz)) {
+                                   &body, &ct, &gz, &hd, &gz_available)) {
             StoneStrView ct_view;
             StoneStrView eh_view;
             void *ct_ptr = NULL;
             void *compressed = NULL;
-            http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed);
+            char *owned_eh = NULL;
+            http_fast_cache_headers(ct, gz, &ct_view, &eh_view, &ct_ptr, &compressed, hd, gz_available, &owned_eh);
             void *send_body = compressed != NULL ? compressed : body;
             int rc = h2_send_response(h2, req->stream_id, 200, ct_ptr, send_body, &eh_view);
+            free(owned_eh);
             if (rc != 0) return rc;
             return 0;
         }

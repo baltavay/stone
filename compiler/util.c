@@ -294,6 +294,8 @@ void program_add_module(Program *p, ModuleDecl *m) {
     if (existing != NULL) {
         if (existing->type_param_count == 0 && m->type_param_count > 0) {
             existing->type_params = m->type_params;
+            existing->type_param_defaults = m->type_param_defaults;
+            existing->type_param_constraints = m->type_param_constraints;
             existing->type_param_count = m->type_param_count;
         }
         for (int i = 0; i < m->include_count; i++) {
@@ -328,6 +330,59 @@ void program_add_module(Program *p, ModuleDecl *m) {
         for (int i = 0; i < m->type_method_count; i++) {
             util_module_add_method(&existing->type_methods, &existing->type_method_count,
                                    &existing->type_method_cap, m->type_methods[i]);
+        }
+        if (existing->orm_table == NULL && m->orm_table != NULL) {
+            existing->orm_table = xstrdup(m->orm_table);
+        }
+        if (existing->orm_primary_key == NULL && m->orm_primary_key != NULL) {
+            existing->orm_primary_key = xstrdup(m->orm_primary_key);
+        }
+        if (existing->migration_version == NULL && m->migration_version != NULL) {
+            existing->migration_version = m->migration_version;
+        }
+        for (int i = 0; i < m->orm_association_count; i++) {
+            if (existing->orm_association_count == existing->orm_association_cap) {
+                existing->orm_association_cap = existing->orm_association_cap
+                    ? existing->orm_association_cap * 2 : 4;
+                existing->orm_associations = xrealloc(existing->orm_associations,
+                    sizeof(OrmAssociation) * (size_t)existing->orm_association_cap);
+            }
+            existing->orm_associations[existing->orm_association_count++] = m->orm_associations[i];
+        }
+        for (int i = 0; i < m->orm_column_alias_count; i++) {
+            if (existing->orm_column_alias_count == existing->orm_column_alias_cap) {
+                existing->orm_column_alias_cap = existing->orm_column_alias_cap
+                    ? existing->orm_column_alias_cap * 2 : 4;
+                existing->orm_column_aliases = xrealloc(existing->orm_column_aliases,
+                    sizeof(OrmColumnAlias) * (size_t)existing->orm_column_alias_cap);
+            }
+            existing->orm_column_aliases[existing->orm_column_alias_count++] = m->orm_column_aliases[i];
+        }
+        for (int i = 0; i < m->orm_virtual_field_count; i++) {
+            if (existing->orm_virtual_field_count == existing->orm_virtual_field_cap) {
+                existing->orm_virtual_field_cap = existing->orm_virtual_field_cap
+                    ? existing->orm_virtual_field_cap * 2 : 4;
+                existing->orm_virtual_fields = xrealloc(existing->orm_virtual_fields,
+                    sizeof(char *) * (size_t)existing->orm_virtual_field_cap);
+            }
+            existing->orm_virtual_fields[existing->orm_virtual_field_count++] = m->orm_virtual_fields[i];
+        }
+        for (int i = 0; i < m->orm_scope_count; i++) {
+            if (existing->orm_scope_count == existing->orm_scope_cap) {
+                existing->orm_scope_cap = existing->orm_scope_cap
+                    ? existing->orm_scope_cap * 2 : 4;
+                existing->orm_scopes = xrealloc(existing->orm_scopes,
+                    sizeof(OrmScope) * (size_t)existing->orm_scope_cap);
+            }
+            existing->orm_scopes[existing->orm_scope_count++] = m->orm_scopes[i];
+        }
+        for (int i = 0; i < m->task_count; i++) {
+            if (existing->task_count == existing->task_cap) {
+                existing->task_cap = existing->task_cap ? existing->task_cap * 2 : 4;
+                existing->tasks = xrealloc(existing->tasks,
+                    sizeof(TaskDecl) * (size_t)existing->task_cap);
+            }
+            existing->tasks[existing->task_count++] = m->tasks[i];
         }
         return;
     }

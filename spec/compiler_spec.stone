@@ -193,6 +193,35 @@ describe "compiler" do
     end
   end
 
+  it "constructs modules from included generic type parameters" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/generic_new.stone"
+      text = "module Thing\n  value : Int\n  def initialize(@value : Int)\n  end\n  def value : Int\n    @value\n  end\nend\n\n"
+      text = text + "module Holder(V)\n  def build : Int\n    V.new(7).value\n  end\nend\n\n"
+      text = text + "module Impl\n  include Holder(Thing)\nend\n\n"
+      text = text + "puts Impl.new.build\n"
+      SpecHelper.write(src, text)
+      SpecHelper.check_both(tmp, "generic_new", src, "7")
+    end
+  end
+
+  it "infers companion and default type arguments for omitted generic includes" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/generic_defaults.stone"
+      text = "module Makable\nend\n\n"
+      text = text + "module FallbackView\n  include Makable\n  def initialize(name : String)\n  end\n  def label : String\n    \"fallback\"\n  end\nend\n\n"
+      text = text + "module ThingView\n  include Makable\n  def initialize(name : String)\n  end\n  def label : String\n    \"thing\"\n  end\nend\n\n"
+      text = text + "module NotAView\n  def initialize(name : String)\n  end\n  def label : String\n    \"bad\"\n  end\nend\n\n"
+      text = text + "module Base(V includes Makable = FallbackView)\n  def label : String\n    V.new(\"x\").label\n  end\nend\n\n"
+      text = text + "module ThingController\n  include Base\nend\n\n"
+      text = text + "module PlainController\n  include Base\nend\n\n"
+      text = text + "puts ThingController.new.label\n"
+      text = text + "puts PlainController.new.label\n"
+      SpecHelper.write(src, text)
+      SpecHelper.check_both(tmp, "generic_defaults", src, "thing\nfallback")
+    end
+  end
+
   it "emits C output" do
     SpecHelper.with_tmp do |tmp|
       out = tmp + "/hello.c"

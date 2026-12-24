@@ -225,6 +225,209 @@ static bool try_load_directory(Program *prog, const char *path) {
     return true;
 }
 
+/* Rails-style view path inference: a `.stone` file under a `views/`
+ * directory becomes a Mountain request view module. For example:
+ *   views/clients/index.stone               -> ClientsIndexView
+ *   views/clients/memberships/index.stone   -> Clients::MembershipsIndexView
+ * Its top-level statements become `def render : String`, and the module
+ * includes `Mountain::RequestView` so the controller view injector picks it
+ * up. Files that declare a module explicitly keep their existing meaning. */
+static const char *path_after_views_dir(const char *path) {
+    const char *p = path;
+    const char *found = NULL;
+    while ((p = strstr(p, "views/")) != NULL) {
+        if (p == path || p[-1] == '/') found = p + 6;
+        p += 6;
+    }
+    return found;
+}
+
+static char *pascal_segment(const char *s, size_t len) {
+    StrBuf b;
+    sb_init(&b);
+    bool cap = true;
+    for (size_t i = 0; i < len; i++) {
+        char c = s[i];
+        if (c == '_' || c == '-' || c == ' ') {
+            cap = true;
+            continue;
+        }
+        if (cap && c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
+        sb_putc(&b, c);
+        cap = false;
+    }
+    return sb_take(&b);
+}
+
+static char *view_module_name_for_path(const char *path) {
+    const char *rel = path_after_views_dir(path);
+    if (rel == NULL || !ends_with(rel, ".stone")) return NULL;
+    size_t rel_len = strlen(rel) - 6;
+    const char *starts[64];
+    size_t lens[64];
+    int count = 0;
+    size_t i = 0;
+    while (i < rel_len) {
+        while (i < rel_len && rel[i] == '/') i++;
+        if (i >= rel_len) break;
+        size_t start = i;
+        while (i < rel_len && rel[i] != '/') i++;
+        if (count >= 64) return NULL;
+        starts[count] = rel + start;
+        lens[count] = i - start;
+        count++;
+    }
+    if (count == 0) return NULL;
+    int dir_count = count - 1;
+    StrBuf out;
+    sb_init(&out);
+    for (int d = 0; d < dir_count; d++) {
+        char *part = pascal_segment(starts[d], lens[d]);
+        sb_puts(&out, part);
+        free(part);
+        if (d + 1 < dir_count) sb_puts(&out, "::");
+    }
+    char *action = pascal_segment(starts[count - 1], lens[count - 1]);
+    sb_puts(&out, action);
+    sb_puts(&out, "View");
+    free(action);
+    return sb_take(&out);
+}
+
+static Stmt *empty_string_stmt(void) {
+    Expr *lit = xcalloc(1, sizeof(Expr));
+    lit->kind = EX_STRING;
+    lit->line = 1;
+    Stmt *st = xcalloc(1, sizeof(Stmt));
+    st->kind = ST_EXPR;
+    st->line = 1;
+    st->u.expr_stmt.expr = lit;
+    return st;
+}
+
+static bool migration_module_has_include(ModuleDecl *m, const char *name) {
+    for (int i = 0; i < m->include_count; i++) {
+        if (strcmp(m->includes[i], name) == 0) return true;
+    }
+    return false;
+}
+
+static void migration_module_add_include(ModuleDecl *m, const char *name) {
+    if (migration_module_has_include(m, name)) return;
+    if (m->include_count == m->include_cap) {
+        m->include_cap = m->include_cap ? m->include_cap * 2 : 2;
+        m->includes = xrealloc(m->includes, sizeof(char *) * (size_t)m->include_cap);
+    }
+    m->includes[m->include_count++] = xstrdup(name);
+}
+
+static bool migration_module_has_lifecycle(ModuleDecl *m) {
+    for (int i = 0; i < m->method_count; i++) {
+        const char *name = m->methods[i]->name;
+        if (strcmp(name, "change") == 0 || strcmp(name, "up") == 0 ||
+            strcmp(name, "down") == 0) return true;
+    }
+    return false;
+}
+
+/* Rails migration file conventions:
+ *   db/migrate/<timestamp>_<name>.stone
+ * The leading digits are the migration version, so migration files only need
+ * a module with `def change` (or up/down). Explicit `version "..."` still
+ * overrides the filename version. */
+static char *migration_version_from_path(const char *path) {
+    const char *p = path;
+    const char *found = NULL;
+    while ((p = strstr(p, "db/migrate/")) != NULL) {
+        found = p + 11;
+        p += 11;
+    }
+    if (found == NULL) return NULL;
+    const char *slash = strrchr(found, '/');
+    const char *base = slash != NULL ? slash + 1 : found;
+    size_t n = 0;
+    while (base[n] >= '0' && base[n] <= '9') n++;
+    if (n == 0) return NULL;
+    if (base[n] != '_' && base[n] != '.') return NULL;
+    return xstrndup(base, n);
+}
+
+static void apply_migration_file_metadata(ParsedUnit *unit, const char *path) {
+    char *version = migration_version_from_path(path);
+    for (int i = 0; i < unit->module_count; i++) {
+        ModuleDecl *m = unit->modules[i];
+        bool is_migration = migration_module_has_include(m, "Mountain::Migration");
+        if (version != NULL && (is_migration || migration_module_has_lifecycle(m))) {
+            if (m->migration_version == NULL || m->migration_version[0] == '\0') {
+                m->migration_version = xstrdup(version);
+            }
+            migration_module_add_include(m, "Mountain::Migration");
+        }
+    }
+    free(version);
+}
+
+static ModuleDecl *wrap_schema_unit(ParsedUnit *unit, const char *path) {
+    if (!ends_with(path, "/db/schema.stone") && strcmp(path, "db/schema.stone") != 0) return NULL;
+    if (unit->module_count > 0 || unit->function_count > 0 ||
+        unit->alias_count > 0 || unit->extend_count > 0) return NULL;
+    if (unit->top_stmts.count == 0) return NULL;
+    ModuleDecl *m = xcalloc(1, sizeof(ModuleDecl));
+    m->name = xstrdup("Schema");
+    m->line = 1;
+    DefDecl *load = xcalloc(1, sizeof(DefDecl));
+    load->name = xstrdup("load");
+    load->return_type = xstrdup("Bool");
+    load->is_type_method = true;
+    load->line = 1;
+    load->body = unit->top_stmts;
+    if (load->body.count > 0) {
+        Stmt *last = load->body.items[load->body.count - 1];
+        if (last->kind == ST_EXPR) {
+            Expr *expr = last->u.expr_stmt.expr;
+            last->kind = ST_RETURN;
+            last->u.ret.has_value = true;
+            last->u.ret.value = expr;
+        }
+    }
+    unit->top_stmts.items = NULL;
+    unit->top_stmts.count = 0;
+    unit->top_stmts.cap = 0;
+    m->methods = xcalloc(1, sizeof(DefDecl *));
+    m->methods[0] = load;
+    m->method_count = 1;
+    m->method_cap = 1;
+    return m;
+}
+
+static ModuleDecl *wrap_view_unit(ParsedUnit *unit, const char *path) {
+    if (unit->module_count > 0 || unit->function_count > 0 ||
+        unit->alias_count > 0 || unit->extend_count > 0) return NULL;
+    char *name = view_module_name_for_path(path);
+    if (name == NULL) return NULL;
+    ModuleDecl *m = xcalloc(1, sizeof(ModuleDecl));
+    m->name = name;
+    m->line = 1;
+    m->includes = xcalloc(1, sizeof(char *));
+    m->includes[0] = xstrdup("Mountain::RequestView");
+    m->include_count = 1;
+    m->include_cap = 1;
+    DefDecl *render = xcalloc(1, sizeof(DefDecl));
+    render->name = xstrdup("render");
+    render->return_type = xstrdup("String");
+    render->line = 1;
+    render->body = unit->top_stmts;
+    unit->top_stmts.items = NULL;
+    unit->top_stmts.count = 0;
+    unit->top_stmts.cap = 0;
+    if (render->body.count == 0) stmt_list_push(&render->body, empty_string_stmt());
+    m->methods = xcalloc(1, sizeof(DefDecl *));
+    m->methods[0] = render;
+    m->method_count = 1;
+    m->method_cap = 1;
+    return m;
+}
+
 static void load_file(Program *prog, const char *path) {
     char resolved[PATH_MAX];
     if (!realpath(path, resolved)) {
@@ -248,6 +451,11 @@ static void load_file(Program *prog, const char *path) {
     ParsedUnit *unit = parse_source(source, resolved);
     free(source);
 
+    apply_migration_file_metadata(unit, resolved);
+    ModuleDecl *auto_view = wrap_view_unit(unit, resolved);
+    if (auto_view != NULL) program_add_module(prog, auto_view);
+    ModuleDecl *auto_schema = wrap_schema_unit(unit, resolved);
+    if (auto_schema != NULL) program_add_module(prog, auto_schema);
     for (int i = 0; i < unit->module_count; i++) program_add_module(prog, unit->modules[i]);
     for (int i = 0; i < unit->function_count; i++) program_add_function(prog, unit->functions[i]);
     for (int i = 0; i < unit->alias_count; i++) program_add_alias(prog, unit->aliases[i]);

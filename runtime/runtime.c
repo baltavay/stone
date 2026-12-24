@@ -4,6 +4,7 @@
 
 #include <gc.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,21 @@ static StoneString stone_empty_string = { 0, (char *)"", 0, NULL };
 
 void *stone_str_empty(void) {
     return &stone_empty_string;
+}
+
+int64_t stone_pow_int(int64_t base, int64_t exp) {
+    if (exp < 0) return 0;
+    int64_t result = 1;
+    while (exp > 0) {
+        if (exp & 1) result *= base;
+        base *= base;
+        exp >>= 1;
+    }
+    return result;
+}
+
+double stone_pow_f64(double base, double exp) {
+    return pow(base, exp);
 }
 
 typedef struct StoneUnionBox {
@@ -1073,7 +1089,21 @@ void stone_panic(void *message) {
 extern int64_t stone_main(void);
 extern int stone_spec_finish(void);
 
-int main(void) {
+static int g_stone_process_argc = 0;
+static char **g_stone_process_argv = NULL;
+
+int stone_process_argc(void) {
+    return g_stone_process_argc;
+}
+
+const char *stone_process_argv(int index) {
+    if (g_stone_process_argv == NULL || index < 0 || index >= g_stone_process_argc) return "";
+    return g_stone_process_argv[index] ? g_stone_process_argv[index] : "";
+}
+
+int main(int argc, char **argv) {
+    g_stone_process_argc = argc;
+    g_stone_process_argv = argv;
     GC_INIT();
     /* The default free-space divisor (3) makes Boehm collect very often under
      * request-scoped allocation churn. Allow more heap growth before a

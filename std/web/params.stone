@@ -80,6 +80,33 @@ module Std::Web::Params
     segs
   end
 
+  # Splits an already-decoded URL path into non-empty segments without
+  # decoding again. Request paths are decoded once in `Std::Web::Context`;
+  # route matching must not apply a second decode pass.
+  def self.split_decoded_path(path : String) : Array(String)
+    segs : Array(String) = []
+    rest = path
+    while rest.starts_with("/")
+      rest = rest.substring(1, rest.length - 1)
+    end
+    while rest.ends_with("/") && rest.length > 0
+      rest = rest.substring(0, rest.length - 1)
+    end
+    guard = 0
+    while rest != "" && guard < 60
+      slash = rest.index_of("/")
+      seg = rest
+      seg = rest.substring(0, slash) if slash >= 0
+      segs.push(seg) if seg != ""
+      break if slash < 0
+
+      step = slash + 1
+      rest = rest.substring(step, rest.length - step)
+      guard = guard + 1
+    end
+    segs
+  end
+
   # Splits a string on ASCII spaces and tabs.
   def self.split_words(s : String) : Array(String)
     out : Array(String) = []

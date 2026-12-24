@@ -116,7 +116,7 @@ module Std::Web::Router
   # parameters and method-mismatch metadata into `ctx` (request-scoped), never
   # into the shared router, so concurrent worker threads are safe.
   def resolve(ctx : Std::Web::Context) : Int
-    segs = Std::Web::Params.split_path(ctx.path)
+    segs = Std::Web::Params.split_decoded_path(ctx.path)
     best = -1
     best_score = -1
     best_rank = -1

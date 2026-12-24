@@ -259,6 +259,7 @@ typedef struct StoneBlockJob {
     int done;
     struct StoneProcess *waiter;
     struct StoneBlockJob *next;
+    struct StoneBlockJob *next_active;
 } StoneBlockJob;
 
 typedef struct StoneProcMap {
@@ -294,6 +295,12 @@ static StoneLink *g_links = NULL;
 static StoneFunEntry *g_fun_registry = NULL;
 static StoneBlockJob *g_block_head = NULL;
 static StoneBlockJob *g_block_tail = NULL;
+/* Jobs stay reachable from this static root until the waiting process has
+ * consumed the result. The worker may allocate a GC-managed string/result
+ * box; keeping the job rooted prevents it from being collected between the
+ * worker publishing job->ret and the waiter copying it into its arena hold
+ * table. */
+static StoneBlockJob *g_block_active = NULL;
 static int g_block_started = 0;
 static int g_block_workers = 0;
 static StoneTimer *g_timers = NULL;
@@ -1406,6 +1413,8 @@ int64_t stone_process_blocking_call(int64_t (*fn)(void *), void *arg) {
         g_block_head = job;
     }
     g_block_tail = job;
+    job->next_active = g_block_active;
+    g_block_active = job;
     p->block_done = 0;
     p->io_result = 0;
     p->wake_pending = 0;
@@ -1421,7 +1430,26 @@ int64_t stone_process_blocking_call(int64_t (*fn)(void *), void *arg) {
     p->block_done = 0;
     p->io_result = 0;
     p->wake_pending = 0;
-    return job->ret;
+    int64_t ret = job->ret;
+    /* The worker thread has no arena, so any pointer result it produced lives
+     * in the GC heap. Arena-backed processes do not scan arena memory as GC
+     * roots, so keep the returned object alive for the rest of the process. */
+    if (p->arena != NULL && ret != 0) {
+        void *ptr = (void *)(intptr_t)ret;
+        if (GC_is_heap_ptr(ptr)) stone_process_hold_gc(ptr);
+    }
+    pthread_mutex_lock(&g_conc_lock);
+    StoneBlockJob **pp = &g_block_active;
+    while (*pp != NULL) {
+        if (*pp == job) {
+            *pp = job->next_active;
+            break;
+        }
+        pp = &(*pp)->next_active;
+    }
+    job->next_active = NULL;
+    pthread_mutex_unlock(&g_conc_lock);
+    return ret;
 }
 
 static void *worker_loop(void *arg) {

@@ -1,0 +1,4 @@
+module ExampleController
+  before_action :load_item, only: %i[show edit update]
+  after_action :expire_cache, only: %w[create update]
+end

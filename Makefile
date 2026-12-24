@@ -3,6 +3,10 @@ CFLAGS ?= -O2 -std=c11 -Wall -Wextra
 
 COMPILER_SRCS := compiler/stonec_main.c compiler/parser.c compiler/lexer.c compiler/util.c compiler/codegen.c
 
+PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
+LIBEXECDIR ?= $(PREFIX)/libexec/stone
+
 all: build/stonec build/stone build/chips build/stone-lsp build/stonefmt build/runtime.o build/std_runtime.o build/process_runtime.o
 
 build:
@@ -38,7 +42,21 @@ build/process_runtime.o: runtime/process_runtime.c runtime/runtime.h runtime/run
 test: all
 	./build/stone spec
 
+install: all
+	mkdir -p $(DESTDIR)$(LIBEXECDIR)/build $(DESTDIR)$(BINDIR)
+	install -m 755 build/stonec build/chips build/stone-lsp build/stonefmt $(DESTDIR)$(LIBEXECDIR)/build/
+	install -m 644 build/runtime.o build/std_runtime.o build/process_runtime.o $(DESTDIR)$(LIBEXECDIR)/build/
+	rm -rf $(DESTDIR)$(LIBEXECDIR)/runtime $(DESTDIR)$(LIBEXECDIR)/std
+	cp -R runtime $(DESTDIR)$(LIBEXECDIR)/runtime
+	cp -R std $(DESTDIR)$(LIBEXECDIR)/std
+	ln -sf stonec $(DESTDIR)$(LIBEXECDIR)/build/stone
+	ln -sf $(LIBEXECDIR)/build/stonec $(DESTDIR)$(BINDIR)/stonec
+	ln -sf $(LIBEXECDIR)/build/stone $(DESTDIR)$(BINDIR)/stone
+	ln -sf $(LIBEXECDIR)/build/chips $(DESTDIR)$(BINDIR)/chips
+	ln -sf $(LIBEXECDIR)/build/stone-lsp $(DESTDIR)$(BINDIR)/stone-lsp
+	ln -sf $(LIBEXECDIR)/build/stonefmt $(DESTDIR)$(BINDIR)/stonefmt
+
 clean:
 	rm -rf build
 
-.PHONY: all test clean
+.PHONY: all test install clean

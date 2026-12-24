@@ -3,11 +3,16 @@
 (comment) @comment
 
 (string) @string
+(symbol) @string.special.symbol
 (integer) @number
 (float) @number
 (boolean) @constant.builtin
 (none_literal) @constant.builtin
 (identifier) @variable
+(percent_symbol_array (identifier) @string.special.symbol)
+(percent_string_array (identifier) @string)
+(percent_symbol_open) @punctuation.bracket
+(percent_string_open) @punctuation.bracket
 ((identifier) @type
  (#match? @type "^[A-Z]"))
 
@@ -53,7 +58,7 @@
 ; Parameters and fields
 (parameter name: (identifier) @variable.parameter)
 (block_parameter (identifier) @variable.parameter)
-(keyword_argument name: (identifier) @variable.parameter)
+(keyword_argument name: (identifier) @string.special.symbol)
 (for_stmt var: (identifier) @variable)
 (begin_stmt error: (identifier) @variable)
 (field_decl name: (identifier) @property)
@@ -72,9 +77,22 @@
 (block_call_expression callee: (namespace_expression name: (identifier) @function))
 (command_target property: (identifier) @function)
 (command_target name: (identifier) @type)
-(command_argument (identifier) @variable)
-(command_argument property: (identifier) @property)
-(command_argument name: (identifier) @type)
+((command_target base: (identifier) @function)
+ (#any-of? @function
+   "before_action" "after_action" "around_action"
+   "prepend_before_action" "append_before_action"
+   "before_filter" "after_filter" "around_filter"
+   "prepend_after_action" "append_after_action"
+   "prepend_around_action" "append_around_action"
+   "skip_before_action" "skip_after_action" "skip_around_action"
+   "skip_action_callback" "skip_filter" "allow_unauthenticated_access"
+   "validates" "scope" "belongs_to" "has_many" "has_one"
+  "task"
+  "table" "primary_key" "has_secure_password" "alias_attribute" "virtual"
+   "create_table" "drop_table" "rename_table" "add_column" "remove_column"
+   "rename_column" "add_index" "remove_index" "add_reference" "remove_reference"
+   "execute" "root" "get" "post" "put" "patch" "delete" "resources" "resource"
+   "namespace"))
 
 ; Built-in types and constructors
 ((identifier) @type.builtin
