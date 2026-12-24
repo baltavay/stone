@@ -294,9 +294,11 @@ int32_t stone_result_tag(void *box);
 int64_t stone_result_payload(void *box);
 STONE_NORETURN void stone_panic(void *message);
 
-/* JSON values are opaque GC-managed handles passed around as Int64. */
+/* JSON/YAML values are opaque GC-managed handles passed around as Int64. */
 void *stone_json_parse(void *s);
 void *stone_json_stringify(int64_t value);
+void *stone_yaml_parse(void *s);
+void *stone_yaml_stringify(int64_t value);
 int64_t stone_json_kind(int64_t value);
 void stone_json_bad_handle(void);
 int8_t stone_json_is_null(int64_t value);

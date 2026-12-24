@@ -45,6 +45,34 @@ describe "extended std" do
     end
   end
 
+  it "parses and builds YAML" do
+    SpecHelper.with_tmp do |tmp|
+      src = tmp + "/yaml.stone"
+      doc = "default: &default\\n  adapter: sqlite3\\n  pool: 5\\ndevelopment:\\n  primary:\\n    <<: *default\\n    database: db/dev.db\\n  cache:\\n    <<: *default\\n    database: db/cache.db\\n  flags: [one, two, 3]\\n  ratio: 0.5\\n  enabled: yes\\n  note: |\\n    first\\n    second\\n  items:\\n    - name: alpha\\n      value: 1\\n    - name: beta\\n      value: 2\\n"
+      text = "require \"std/yaml\"\n\n"
+      text = text + "r = Std::Yaml.parse(\"" + doc + "\")\n"
+      text = text + "if r.err?\n  panic(r.error)\nend\nv = r.value\n"
+      text = text + "dev = Std::Yaml.get_obj(v, \"development\")\n"
+      text = text + "primary = Std::Yaml.get_obj(dev, \"primary\")\n"
+      text = text + "puts Std::Yaml.get_str(primary, \"adapter\")\nputs Std::Yaml.get_int(primary, \"pool\", 0)\n"
+      text = text + "puts Std::Yaml.get_str(primary, \"database\")\n"
+      text = text + "cache = Std::Yaml.get_obj(dev, \"cache\")\nputs Std::Yaml.get_str(cache, \"database\")\n"
+      text = text + "flags = Std::Yaml.get_arr(dev, \"flags\")\nputs Std::Yaml.array_len(flags)\nputs Std::Yaml.as_int(Std::Yaml.array_get(flags, 2))\n"
+      text = text + "puts Std::Yaml.is_float(Std::Yaml.get(dev, \"ratio\").value)\n"
+      text = text + "puts Std::Yaml.get_bool(dev, \"enabled\", false)\n"
+      text = text + "puts Std::Yaml.get_str(dev, \"note\").strip\n"
+      text = text + "items = Std::Yaml.get_arr(dev, \"items\")\nitem = Std::Yaml.array_get(items, 1)\n"
+      text = text + "puts Std::Yaml.get_str(item, \"name\")\nputs Std::Yaml.get_int(item, \"value\", 0)\n"
+      text = text + "dumped = Std::Yaml.stringify(v)\n"
+      text = text + "r2 = Std::Yaml.parse(dumped)\nputs r2.err?\n"
+      text = text + "dev2 = Std::Yaml.get_obj(r2.value, \"development\")\nputs Std::Yaml.get_str(Std::Yaml.get_obj(dev2, \"primary\"), \"database\")\n"
+      text = text + "bad = Std::Yaml.parse(\"a: [1, 2\")\nputs bad.err?\nputs bad.error.starts_with(\"YAML error at line\")\n"
+      SpecHelper.write(src, text)
+      expected = "sqlite3\n5\ndb/dev.db\ndb/cache.db\n3\n3\ntrue\ntrue\nfirst\nsecond\nbeta\n2\nfalse\ndb/dev.db\ntrue\ntrue"
+      SpecHelper.check_program(tmp, "yaml", src, expected, true)
+    end
+  end
+
   it "queries SQLite" do
     SpecHelper.with_tmp do |tmp|
       db = tmp + "/test.sqlite3"

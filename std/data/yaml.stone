@@ -1,0 +1,7 @@
+# Yaml intrinsic module backed by runtime/std_runtime.c.
+# Values are opaque Int handles compatible with Std::Json helpers. API:
+#   parse, load, stringify, dump, kind, is_*, as_*, null, from_*,
+#   array_new, array_len, array_get, array_push,
+#   object_new, object_len, object_key, object_value, object_set, get, merge.
+module Std::Yaml
+end

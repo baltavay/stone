@@ -1,0 +1,2 @@
+# Public entry point for `Std::Yaml` (defined in ./data/yaml.stone).
+require "./data/yaml.stone"

@@ -33,7 +33,7 @@ build/stonefmt: tools/stonefmt.c tools/stone_format.c tools/stone_format.h | bui
 build/runtime.o: runtime/runtime.c runtime/runtime.h runtime/runtime_arena.h | build
 	$(CC) $(CFLAGS) -Iruntime -c runtime/runtime.c -o $@
 
-build/std_runtime.o: runtime/std_runtime.c runtime/runtime.h runtime/runtime_arena.h | build
+build/std_runtime.o: runtime/std_runtime.c runtime/yaml_runtime.c runtime/runtime.h runtime/runtime_arena.h | build
 	$(CC) $(CFLAGS) -pthread -Iruntime -c runtime/std_runtime.c -o $@
 
 build/process_runtime.o: runtime/process_runtime.c runtime/runtime.h runtime/runtime_arena.h | build

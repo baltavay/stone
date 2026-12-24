@@ -44,7 +44,7 @@ app.run(3004)
 
 ## Standard library
 
-`std/` includes JSON, SQLite, Redis, cache, HTTP, web, processes, and specs.
+`std/` includes JSON, YAML, SQLite, Redis, cache, HTTP, web, processes, and specs.
 
 ```stone
 require "std"
