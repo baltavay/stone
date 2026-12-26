@@ -1987,6 +1987,12 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     orm_sb_putf(&sb, "    if Mountain::DB.rows(r) <= 0\n      return %s.new()\n    end\n", m->name);
     orm_sb_putf(&sb, "    %s.__orm_from_row(r, 0)\n  end\n", m->name);
 
+    orm_sb_putf(&sb, "  def self.find_or_initialize_by(attrs : Hash(String, String)) : %s\n", m->name);
+    orm_sb_putf(&sb, "    existing = %s.find_by(attrs)\n    return existing if existing.persisted?\n    %s.build(attrs)\n  end\n", m->name, m->name);
+
+    orm_sb_putf(&sb, "  def self.find_or_create_by(attrs : Hash(String, String)) : %s\n", m->name);
+    orm_sb_putf(&sb, "    m = %s.find_or_initialize_by(attrs)\n    m.save() if m.new_record?\n    m\n  end\n", m->name);
+
     orm_sb_putf(&sb, "  def self.where(conditions : String = \"\", order : String = \"\", limit : Int = 0, offset : Int = 0) : Mountain::Relation(%s)\n", m->name);
     orm_sb_putf(&sb, "    Mountain::Relation(%s).new(conditions, order, limit, offset)\n  end\n", m->name);
 
@@ -2031,7 +2037,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
 
     orm_sb_putf(&sb, "  def self.create(attrs : Hash(String, String) = {}) : %s\n    m = %s.build(attrs)\n    m.save()\n    m\n  end\n", m->name, m->name);
 
-    orm_sb_putf(&sb, "  def self.update(id : Int, attrs : Hash(String, String)) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.update(attrs)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.update(id : Int, attrs : Hash(String, String)) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.assign_attributes(attrs)\n    m.save()\n  end\n", m->name);
 
     orm_sb_putf(&sb, "  def self.destroy(id : Int) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.destroy()\n  end\n", m->name);
 
@@ -9935,6 +9941,651 @@ static void inject_seed_runner(Compiler *c) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Generated route path helpers for Mountain::Routes                  */
+/* ------------------------------------------------------------------ */
+
+typedef struct RouteHelperDecl {
+    char *name;
+    char *pattern;
+    char **params;
+    int param_count;
+} RouteHelperDecl;
+
+typedef struct RouteHelperList {
+    RouteHelperDecl *items;
+    int count;
+    int cap;
+} RouteHelperList;
+
+static char *route_path_join(const char *prefix, const char *path) {
+    StrBuf sb;
+    sb_init(&sb);
+    if (prefix != NULL && prefix[0] != '\0' && strcmp(prefix, "/") != 0) {
+        const char *p = prefix;
+        while (*p == '/') p++;
+        size_t len = strlen(p);
+        while (len > 0 && p[len - 1] == '/') len--;
+        if (len > 0) {
+            sb_putc(&sb, '/');
+            sb_putn(&sb, p, len);
+        }
+    }
+    if (path != NULL && path[0] != '\0') {
+        const char *p = path;
+        while (*p == '/') p++;
+        size_t len = strlen(p);
+        while (len > 0 && p[len - 1] == '/') len--;
+        if (len > 0) {
+            if (sb.len == 0) sb_putc(&sb, '/');
+            else if (sb.data[sb.len - 1] != '/') sb_putc(&sb, '/');
+            sb_putn(&sb, p, len);
+        }
+    }
+    if (sb.len == 0) sb_putc(&sb, '/');
+    char *out = sb_take(&sb);
+    return out ? out : xstrdup("/");
+}
+
+static char *route_expr_lit(Expr *e) {
+    if (e == NULL) return NULL;
+    if (e->kind == EX_STRING && e->u.str_lit.count == 1 && e->u.str_lit.parts != NULL &&
+        !e->u.str_lit.parts[0].is_expr) {
+        return xstrdup(e->u.str_lit.parts[0].text ? e->u.str_lit.parts[0].text : "");
+    }
+    if (e->kind == EX_SYMBOL) return xstrdup(e->u.symbol.name ? e->u.symbol.name : "");
+    return NULL;
+}
+
+static char *route_named_lit(Expr **args, int argc, const char *key) {
+    if (args == NULL) return NULL;
+    for (int i = 0; i < argc; i++) {
+        if (args[i] != NULL && args[i]->kind == EX_NAMED_ARG &&
+            args[i]->u.named_arg.name != NULL &&
+            strcmp(args[i]->u.named_arg.name, key) == 0) {
+            return route_expr_lit(args[i]->u.named_arg.value);
+        }
+    }
+    return NULL;
+}
+
+static bool route_csv_has(const char *csv, const char *name) {
+    if (csv == NULL || csv[0] == '\0') return false;
+    const char *p = csv;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ',') p++;
+        const char *end = p;
+        while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if ((size_t)(end - start) == strlen(name) && strncmp(start, name, (size_t)(end - start)) == 0) return true;
+    }
+    return false;
+}
+
+static bool route_action_on(const char *only, const char *except, const char *name) {
+    if (except != NULL && route_csv_has(except, name)) return false;
+    if (only != NULL && only[0] != '\0') return route_csv_has(only, name);
+    return true;
+}
+
+static char *route_singular_word(const char *word) {
+    size_t len = strlen(word);
+    if (len > 3 && strcmp(word + len - 3, "ies") == 0) {
+        StrBuf sb;
+        sb_init(&sb);
+        sb_putn(&sb, word, len - 3);
+        sb_putc(&sb, 'y');
+        return sb_take(&sb);
+    }
+    if (len > 1 && word[len - 1] == 's' && word[len - 2] != 's') {
+        return xstrndup(word, len - 1);
+    }
+    return xstrdup(word);
+}
+
+static char *route_sanitize_segment(const char *seg) {
+    StrBuf sb;
+    sb_init(&sb);
+    for (const char *p = seg; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (islower(ch) || isdigit(ch) || ch == '_') sb_putc(&sb, (char)ch);
+        else if (isupper(ch)) sb_putc(&sb, (char)tolower(ch));
+        else if (ch == '-' || ch == '.' || ch == '/') sb_putc(&sb, '_');
+    }
+    char *out = sb_take(&sb);
+    return out ? out : xstrdup("");
+}
+
+static char *route_singular_last_name(const char *name) {
+    const char *us = strrchr(name, '_');
+    if (us == NULL) return route_singular_word(name);
+    char *prefix = xstrndup(name, (size_t)(us - name));
+    char *last = route_singular_word(us + 1);
+    char *out = xasprintf("%s_%s", prefix, last);
+    free(prefix);
+    free(last);
+    return out;
+}
+
+static char *route_collection_name_from_path(const char *pattern) {
+    StrBuf out;
+    sb_init(&out);
+    const char *p = pattern;
+    while (*p == '/') p++;
+    while (*p) {
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        size_t len = (size_t)(p - start);
+        while (len > 0 && start[len - 1] == '/') len--;
+        if (len > 0) {
+            if (start[0] == ':') {
+                if (out.len > 0) {
+                    char *cur = sb_take(&out);
+                    char *sing = route_singular_last_name(cur);
+                    free(cur);
+                    sb_init(&out);
+                    sb_puts(&out, sing);
+                    free(sing);
+                }
+            } else {
+                char *seg = xstrndup(start, len);
+                char *clean = route_sanitize_segment(seg);
+                free(seg);
+                if (out.len > 0) sb_putc(&out, '_');
+                sb_puts(&out, clean);
+                free(clean);
+            }
+        }
+        while (*p == '/') p++;
+    }
+    char *res = sb_take(&out);
+    if (res == NULL) res = xstrdup("");
+    return res;
+}
+
+static void route_extract_params(const char *pattern, char ***out_params, int *out_count) {
+    char **params = NULL;
+    int count = 0, cap = 0;
+    const char *p = pattern;
+    while (*p) {
+        if (*p == ':') {
+            p++;
+            const char *start = p;
+            while (*p && *p != '/' && *p != '(' && *p != '*' && *p != '?' && *p != '.') p++;
+            if (p > start) {
+                if (count == cap) {
+                    cap = cap ? cap * 2 : 4;
+                    params = xrealloc(params, sizeof(char *) * (size_t)cap);
+                }
+                params[count++] = xstrndup(start, (size_t)(p - start));
+            }
+        } else {
+            p++;
+        }
+    }
+    *out_params = params;
+    *out_count = count;
+}
+
+static void route_helpers_add(RouteHelperList *list, const char *name, const char *pattern) {
+    if (name == NULL || name[0] == '\0' || pattern == NULL) return;
+    for (int i = 0; i < list->count; i++) {
+        if (strcmp(list->items[i].name, name) == 0) return;
+    }
+    if (list->count == list->cap) {
+        list->cap = list->cap ? list->cap * 2 : 16;
+        list->items = xrealloc(list->items, sizeof(RouteHelperDecl) * (size_t)list->cap);
+    }
+    char **params = NULL;
+    int param_count = 0;
+    route_extract_params(pattern, &params, &param_count);
+    list->items[list->count++] = (RouteHelperDecl){
+        xstrdup(name), xstrdup(pattern), params, param_count
+    };
+}
+
+static void route_scan_stmt_list_prefix(StmtList *list, const char *prefix, RouteHelperList *helpers);
+static void route_scan_expr_prefix(Expr *e, const char *prefix, RouteHelperList *helpers);
+
+static void route_scan_simple_route(RouteHelperList *helpers, const char *prefix,
+    const char *method, Expr **args, int argc) {
+    if (strcmp(method, "root") == 0) {
+        char *full = route_path_join(prefix, "/");
+        route_helpers_add(helpers, "root_path", full);
+        free(full);
+        return;
+    }
+    char *path = (argc > 0) ? route_expr_lit(args[0]) : NULL;
+    if (path == NULL) return;
+    char *full = route_path_join(prefix, path);
+    free(path);
+    char *as = route_named_lit(args, argc, "as");
+    if (as != NULL && as[0] != '\0') {
+        char *name = xasprintf("%s_path", as);
+        route_helpers_add(helpers, name, full);
+        free(name);
+        free(as);
+        free(full);
+        return;
+    }
+    if (strchr(full, ':') == NULL && strchr(full, '*') == NULL) {
+        char *base = route_collection_name_from_path(full);
+        if (base[0] != '\0') {
+            char *name = xasprintf("%s_path", base);
+            route_helpers_add(helpers, name, full);
+            free(name);
+        }
+        free(base);
+    }
+    free(full);
+}
+
+static void route_scan_route_call(const char *method, Expr **args, int argc,
+    StmtList *body, bool has_body, const char *prefix, RouteHelperList *helpers) {
+    if (strcmp(method, "scope") == 0) {
+        char *path = NULL;
+        if (argc > 0) path = route_expr_lit(args[0]);
+        char *next = route_path_join(prefix, path ? path : "");
+        free(path);
+        if (has_body) route_scan_stmt_list_prefix(body, next, helpers);
+        free(next);
+        return;
+    }
+    if (strcmp(method, "namespace") == 0) {
+        char *name = (argc > 0) ? route_expr_lit(args[0]) : NULL;
+        char *path = route_named_lit(args, argc, "path");
+        char *next = route_path_join(prefix, path != NULL && path[0] != '\0' ? path : (name ? name : ""));
+        free(name);
+        free(path);
+        if (has_body) route_scan_stmt_list_prefix(body, next, helpers);
+        free(next);
+        return;
+    }
+    if (strcmp(method, "collection") == 0 || strcmp(method, "member") == 0) {
+        if (has_body) route_scan_stmt_list_prefix(body, prefix, helpers);
+        return;
+    }
+    if (strcmp(method, "resources") == 0 || strcmp(method, "resource") == 0) {
+        bool singular = strcmp(method, "resource") == 0;
+        char *name = (argc > 0) ? route_expr_lit(args[0]) : NULL;
+        if (name == NULL || name[0] == '\0') {
+            free(name);
+            return;
+        }
+        char *path_override = route_named_lit(args, argc, "path");
+        const char *tail = (path_override != NULL && path_override[0] != '\0') ? path_override : name;
+        char *collection = route_path_join(prefix, tail);
+        char *only = route_named_lit(args, argc, "only");
+        char *except = route_named_lit(args, argc, "except");
+        char *param = route_named_lit(args, argc, "param");
+        if (param == NULL || param[0] == '\0') {
+            free(param);
+            param = xstrdup("id");
+        }
+        char *base = route_collection_name_from_path(collection);
+        char *member_base = route_singular_last_name(base);
+        if (singular) {
+            if (route_action_on(only, except, "show") || route_action_on(only, except, "create") ||
+                route_action_on(only, except, "update") || route_action_on(only, except, "destroy")) {
+                char *hn = xasprintf("%s_path", base);
+                route_helpers_add(helpers, hn, collection);
+                free(hn);
+            }
+            if (route_action_on(only, except, "new")) {
+                char *pth = route_path_join(collection, "/new");
+                char *hn = xasprintf("new_%s_path", member_base);
+                route_helpers_add(helpers, hn, pth);
+                free(hn);
+                free(pth);
+            }
+            if (route_action_on(only, except, "edit")) {
+                char *pth = route_path_join(collection, "/edit");
+                char *hn = xasprintf("edit_%s_path", base);
+                route_helpers_add(helpers, hn, pth);
+                free(hn);
+                free(pth);
+            }
+        } else {
+            if (route_action_on(only, except, "index") || route_action_on(only, except, "create")) {
+                char *hn = xasprintf("%s_path", base);
+                route_helpers_add(helpers, hn, collection);
+                free(hn);
+            }
+            if (route_action_on(only, except, "new")) {
+                char *pth = route_path_join(collection, "/new");
+                char *hn = xasprintf("new_%s_path", member_base);
+                route_helpers_add(helpers, hn, pth);
+                free(hn);
+                free(pth);
+            }
+            if (route_action_on(only, except, "edit")) {
+                char *mp = xasprintf("/:%s/edit", param);
+                char *pth = route_path_join(collection, mp);
+                char *hn = xasprintf("edit_%s_path", member_base);
+                route_helpers_add(helpers, hn, pth);
+                free(hn);
+                free(pth);
+                free(mp);
+            }
+            if (route_action_on(only, except, "show") || route_action_on(only, except, "update") ||
+                route_action_on(only, except, "destroy")) {
+                char *mp = xasprintf("/:%s", param);
+                char *pth = route_path_join(collection, mp);
+                char *hn = xasprintf("%s_path", member_base);
+                route_helpers_add(helpers, hn, pth);
+                free(hn);
+                free(pth);
+                free(mp);
+            }
+        }
+        if (has_body) {
+            const char *name_tail = strrchr(name, '/');
+            name_tail = name_tail ? name_tail + 1 : name;
+            char *child_seg = xstrndup(name_tail, strlen(name_tail));
+            char *child_sing = route_singular_word(child_seg);
+            char *child_path = xasprintf("/:%s_id", child_sing);
+            char *next = route_path_join(collection, child_path);
+            route_scan_stmt_list_prefix(body, next, helpers);
+            free(child_seg);
+            free(child_sing);
+            free(child_path);
+            free(next);
+        }
+        free(name);
+        free(path_override);
+        free(only);
+        free(except);
+        free(param);
+        free(base);
+        free(member_base);
+        free(collection);
+        return;
+    }
+    /* HTTP verb routes */
+    route_scan_simple_route(helpers, prefix, method, args, argc);
+}
+
+static void route_scan_expr_prefix(Expr *e, const char *prefix, RouteHelperList *helpers) {
+    if (e == NULL) return;
+    if (e->kind == EX_MEMBER) {
+        const char *method = e->u.member.name;
+        if (method != NULL) {
+            route_scan_route_call(method, e->u.member.args, e->u.member.argc, NULL, false, prefix, helpers);
+        }
+        return;
+    }
+    if (e->kind == EX_BLOCK_CALL) {
+        const char *method = e->u.block_call.method;
+        if (method != NULL) {
+            if (strcmp(method, "scope") == 0 || strcmp(method, "namespace") == 0 ||
+                strcmp(method, "resources") == 0 || strcmp(method, "resource") == 0 ||
+                strcmp(method, "collection") == 0 || strcmp(method, "member") == 0) {
+                route_scan_route_call(method, e->u.block_call.args, e->u.block_call.argc,
+                    &e->u.block_call.body, true, prefix, helpers);
+                return;
+            }
+            route_scan_route_call(method, e->u.block_call.args, e->u.block_call.argc,
+                &e->u.block_call.body, true, prefix, helpers);
+        }
+        route_scan_stmt_list_prefix(&e->u.block_call.body, prefix, helpers);
+        return;
+    }
+    switch (e->kind) {
+        case EX_IF:
+            for (int i = 0; i < e->u.if_expr.branch_count; i++) route_scan_stmt_list_prefix(&e->u.if_expr.branches[i].body, prefix, helpers);
+            if (e->u.if_expr.has_else) route_scan_stmt_list_prefix(&e->u.if_expr.else_body, prefix, helpers);
+            break;
+        default: break;
+    }
+}
+
+static void route_scan_stmt_prefix(Stmt *s, const char *prefix, RouteHelperList *helpers) {
+    if (s == NULL) return;
+    switch (s->kind) {
+        case ST_EXPR:
+            route_scan_expr_prefix(s->u.expr_stmt.expr, prefix, helpers);
+            break;
+        case ST_ASSIGN:
+            route_scan_expr_prefix(s->u.assign.value, prefix, helpers);
+            break;
+        case ST_RETURN:
+            if (s->u.ret.has_value) route_scan_expr_prefix(s->u.ret.value, prefix, helpers);
+            break;
+        case ST_IF:
+            for (int i = 0; i < s->u.if_stmt.branch_count; i++) route_scan_stmt_list_prefix(&s->u.if_stmt.branches[i].body, prefix, helpers);
+            if (s->u.if_stmt.has_else) route_scan_stmt_list_prefix(&s->u.if_stmt.else_body, prefix, helpers);
+            break;
+        case ST_WHILE:
+            route_scan_stmt_list_prefix(&s->u.while_stmt.body, prefix, helpers);
+            break;
+        case ST_DO_WHILE:
+            route_scan_stmt_list_prefix(&s->u.do_while_stmt.body, prefix, helpers);
+            break;
+        case ST_LOOP:
+            route_scan_stmt_list_prefix(&s->u.loop_stmt.body, prefix, helpers);
+            break;
+        case ST_FOR_RANGE:
+            route_scan_stmt_list_prefix(&s->u.for_stmt.body, prefix, helpers);
+            break;
+        case ST_ITER:
+            route_scan_stmt_list_prefix(&s->u.iter_stmt.body, prefix, helpers);
+            break;
+        case ST_CASE:
+            for (int w = 0; w < s->u.case_stmt.when_count; w++) route_scan_stmt_list_prefix(&s->u.case_stmt.whens[w].body, prefix, helpers);
+            if (s->u.case_stmt.has_else) route_scan_stmt_list_prefix(&s->u.case_stmt.else_body, prefix, helpers);
+            break;
+        case ST_TRY:
+            route_scan_stmt_list_prefix(&s->u.try_stmt.body, prefix, helpers);
+            route_scan_stmt_list_prefix(&s->u.try_stmt.rescue_body, prefix, helpers);
+            route_scan_stmt_list_prefix(&s->u.try_stmt.ensure_body, prefix, helpers);
+            break;
+        case ST_BREAK:
+        case ST_CONTINUE:
+        case ST_REDO:
+            break;
+    }
+}
+
+static void route_scan_stmt_list_prefix(StmtList *list, const char *prefix, RouteHelperList *helpers) {
+    if (list == NULL) return;
+    for (int i = 0; i < list->count; i++) route_scan_stmt_prefix(list->items[i], prefix, helpers);
+}
+
+/* Find route draw blocks anywhere in module/function bodies. */
+static void route_find_draw_expr(Expr *e, RouteHelperList *helpers);
+static void route_find_draw_stmt_list(StmtList *list, RouteHelperList *helpers);
+
+static void route_find_draw_stmt(Stmt *s, RouteHelperList *helpers) {
+    if (s == NULL) return;
+    if (s->kind == ST_EXPR) {
+        route_find_draw_expr(s->u.expr_stmt.expr, helpers);
+        return;
+    }
+    if (s->kind == ST_ASSIGN) {
+        route_find_draw_expr(s->u.assign.value, helpers);
+        return;
+    }
+    if (s->kind == ST_IF) {
+        for (int i = 0; i < s->u.if_stmt.branch_count; i++) {
+            route_find_draw_expr(s->u.if_stmt.branches[i].cond, helpers);
+            route_find_draw_stmt_list(&s->u.if_stmt.branches[i].body, helpers);
+        }
+        if (s->u.if_stmt.has_else) route_find_draw_stmt_list(&s->u.if_stmt.else_body, helpers);
+    } else if (s->kind == ST_WHILE) {
+        route_find_draw_expr(s->u.while_stmt.cond, helpers);
+        route_find_draw_stmt_list(&s->u.while_stmt.body, helpers);
+    } else if (s->kind == ST_DO_WHILE) {
+        route_find_draw_stmt_list(&s->u.do_while_stmt.body, helpers);
+    } else if (s->kind == ST_LOOP) {
+        route_find_draw_stmt_list(&s->u.loop_stmt.body, helpers);
+    } else if (s->kind == ST_FOR_RANGE) {
+        route_find_draw_stmt_list(&s->u.for_stmt.body, helpers);
+    } else if (s->kind == ST_ITER) {
+        route_find_draw_stmt_list(&s->u.iter_stmt.body, helpers);
+    } else if (s->kind == ST_CASE) {
+        for (int w = 0; w < s->u.case_stmt.when_count; w++) route_find_draw_stmt_list(&s->u.case_stmt.whens[w].body, helpers);
+        if (s->u.case_stmt.has_else) route_find_draw_stmt_list(&s->u.case_stmt.else_body, helpers);
+    } else if (s->kind == ST_TRY) {
+        route_find_draw_stmt_list(&s->u.try_stmt.body, helpers);
+        route_find_draw_stmt_list(&s->u.try_stmt.rescue_body, helpers);
+        route_find_draw_stmt_list(&s->u.try_stmt.ensure_body, helpers);
+    } else if (s->kind == ST_RETURN && s->u.ret.has_value) {
+        route_find_draw_expr(s->u.ret.value, helpers);
+    }
+}
+
+static void route_find_draw_stmt_list(StmtList *list, RouteHelperList *helpers) {
+    if (list == NULL) return;
+    for (int i = 0; i < list->count; i++) route_find_draw_stmt(list->items[i], helpers);
+}
+
+static bool route_is_draw_receiver(Expr *recv, const char *method) {
+    if (recv == NULL) return false;
+    if (strcmp(method, "draw_routes") == 0) return true;
+    if (strcmp(method, "draw") != 0) return false;
+    if (recv->kind == EX_MEMBER && recv->u.member.name != NULL &&
+        strcmp(recv->u.member.name, "routes") == 0) return true;
+    if (recv->kind == EX_IDENT && recv->u.ident.name != NULL) {
+        const char *name = recv->u.ident.name;
+        if (strcmp(name, "Mountain::Routes") == 0 || strcmp(name, "Routes") == 0 ||
+            strcmp(name, "routes") == 0) return true;
+    }
+    return false;
+}
+
+static void route_find_draw_expr(Expr *e, RouteHelperList *helpers) {
+    if (e == NULL) return;
+    if (e->kind == EX_BLOCK_CALL) {
+        if (e->u.block_call.method != NULL && route_is_draw_receiver(e->u.block_call.recv, e->u.block_call.method)) {
+            route_scan_stmt_list_prefix(&e->u.block_call.body, "", helpers);
+            return;
+        }
+        if (e->u.block_call.recv != NULL && e->u.block_call.recv->kind != EX_IDENT) route_find_draw_expr(e->u.block_call.recv, helpers);
+        for (int i = 0; i < e->u.block_call.argc; i++) route_find_draw_expr(e->u.block_call.args[i], helpers);
+        route_find_draw_stmt_list(&e->u.block_call.body, helpers);
+        return;
+    }
+    if (e->kind == EX_CALL) {
+        for (int i = 0; i < e->u.call.argc; i++) route_find_draw_expr(e->u.call.args[i], helpers);
+        return;
+    }
+    if (e->kind == EX_MEMBER) {
+        route_find_draw_expr(e->u.member.obj, helpers);
+        for (int i = 0; i < e->u.member.argc; i++) route_find_draw_expr(e->u.member.args[i], helpers);
+        return;
+    }
+    if (e->kind == EX_IF) {
+        for (int i = 0; i < e->u.if_expr.branch_count; i++) route_find_draw_stmt_list(&e->u.if_expr.branches[i].body, helpers);
+        if (e->u.if_expr.has_else) route_find_draw_stmt_list(&e->u.if_expr.else_body, helpers);
+        return;
+    }
+    if (e->kind == EX_ASSIGN) {
+        route_find_draw_expr(e->u.assign_expr.value, helpers);
+    }
+}
+
+static void route_helper_emit_call(StrBuf *src, const char *name, const RouteHelperDecl *h) {
+    sb_puts(src, "  def ");
+    sb_puts(src, name);
+    for (int i = 0; i < h->param_count; i++) {
+        char *ident = route_sanitize_segment(h->params[i]);
+        if (i == 0) sb_puts(src, "(");
+        else sb_puts(src, ", ");
+        sb_puts(src, ident);
+        sb_puts(src, " : String");
+        free(ident);
+    }
+    if (h->param_count > 0) sb_puts(src, ")");
+    sb_puts(src, " : String\n    ");
+    /* Build expression from pattern + params. */
+    bool first_part = true;
+    const char *p = h->pattern;
+    const char *seg_start = p;
+    while (*p) {
+        if (*p == ':') {
+            size_t lit_len = (size_t)(p - seg_start);
+            if (lit_len > 0) {
+                if (!first_part) sb_puts(src, " + ");
+                sb_putc(src, '"');
+                for (size_t i = 0; i < lit_len; i++) {
+                    char c = seg_start[i];
+                    if (c == '"' || c == '\\') sb_putc(src, '\\');
+                    sb_putc(src, c);
+                }
+                sb_putc(src, '"');
+                first_part = false;
+            }
+            p++;
+            const char *start = p;
+            while (*p && *p != '/' && *p != '(' && *p != '*' && *p != '?' && *p != '.') p++;
+            char *raw = xstrndup(start, (size_t)(p - start));
+            char *ident = route_sanitize_segment(raw);
+            if (!first_part) sb_puts(src, " + ");
+            sb_puts(src, ident);
+            first_part = false;
+            free(raw);
+            free(ident);
+            seg_start = p;
+        } else {
+            p++;
+        }
+    }
+    if (*seg_start) {
+        if (!first_part) sb_puts(src, " + ");
+        sb_putc(src, '"');
+        for (const char *q = seg_start; *q; q++) {
+            if (*q == '"' || *q == '\\') sb_putc(src, '\\');
+            sb_putc(src, *q);
+        }
+        sb_putc(src, '"');
+        first_part = false;
+    }
+    if (first_part) sb_puts(src, "\"/\"");
+    sb_puts(src, "\n  end\n");
+}
+
+static void inject_route_helpers(Compiler *c) {
+    RouteHelperList helpers;
+    memset(&helpers, 0, sizeof(helpers));
+    Program *prog = c->prog;
+    route_find_draw_stmt_list(&prog->script, &helpers);
+    for (int mi = 0; mi < prog->module_count; mi++) {
+        ModuleDecl *m = prog->modules[mi];
+        route_find_draw_stmt_list(&m->body_stmts, &helpers);
+        for (int i = 0; i < m->method_count; i++) {
+            route_find_draw_stmt_list(&m->methods[i]->body, &helpers);
+        }
+        for (int i = 0; i < m->type_method_count; i++) {
+            route_find_draw_stmt_list(&m->type_methods[i]->body, &helpers);
+        }
+    }
+    StrBuf src;
+    sb_init(&src);
+    sb_puts(&src, "module Mountain::Routes::Helpers\n");
+    for (int i = 0; i < helpers.count; i++) {
+        route_helper_emit_call(&src, helpers.items[i].name, &helpers.items[i]);
+    }
+    sb_puts(&src, "end\n");
+    char *source = sb_take(&src);
+    ParsedUnit *unit = parse_source(source, "<route-helpers>");
+    free(source);
+    if (unit != NULL) {
+        for (int i = 0; i < unit->module_count; i++) program_add_module(prog, unit->modules[i]);
+        ModuleDecl *gm = program_find_module(prog, "Mountain::Routes::Helpers");
+        if (gm != NULL) resolve_module(c, gm);
+    }
+    for (int i = 0; i < helpers.count; i++) {
+        free(helpers.items[i].name);
+        free(helpers.items[i].pattern);
+        for (int j = 0; j < helpers.items[i].param_count; j++) free(helpers.items[i].params[j]);
+        free(helpers.items[i].params);
+    }
+    free(helpers.items);
+}
+
+
 void compile_program(Program *prog, const char *out_path, bool emit_c, bool library_mode) {
     Compiler c;
     memset(&c, 0, sizeof(c));
@@ -9958,6 +10609,7 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
     c.void_type = tyg_type_void(c.m);
     if (!c.void_type) tinygen_die(&c, "void type");
 
+    inject_route_helpers(&c);
     for (int i = 0; i < prog->module_count; i++) resolve_module(&c, prog->modules[i]);
     inject_controller_dispatcher(&c);
     inject_migration_registry(&c);
