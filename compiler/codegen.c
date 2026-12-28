@@ -1899,9 +1899,17 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     orm_sb_putf(&sb, "  def __orm_assign_attributes(attrs : Hash(String, String))\n");
     for (int i = 0; i < field_count; i++) {
         if (!fields[i].writable) continue;
-        orm_sb_putf(&sb, "    if attrs.has?(\"%s\")\n      @%s = ", fields[i].name, fields[i].name);
-        orm_emit_assign_expr(&sb, fields[i].kind, fields[i].name);
-        orm_sb_putf(&sb, "\n    end\n");
+        if (strcmp(fields[i].name, fields[i].column_name) == 0) {
+            orm_sb_putf(&sb, "    if attrs.has?(\"%s\")\n      @%s = ", fields[i].name, fields[i].name);
+            orm_emit_assign_expr(&sb, fields[i].kind, fields[i].name);
+            orm_sb_putf(&sb, "\n    end\n");
+        } else {
+            orm_sb_putf(&sb, "    if attrs.has?(\"%s\")\n      @%s = ", fields[i].name, fields[i].name);
+            orm_emit_assign_expr(&sb, fields[i].kind, fields[i].name);
+            orm_sb_putf(&sb, "\n    elsif attrs.has?(\"%s\")\n      @%s = ", fields[i].column_name, fields[i].name);
+            orm_emit_assign_expr(&sb, fields[i].kind, fields[i].column_name);
+            orm_sb_putf(&sb, "\n    end\n");
+        }
     }
     orm_sb_putf(&sb, "  end\n");
 
