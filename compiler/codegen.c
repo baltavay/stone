@@ -1995,6 +1995,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
 
     orm_sb_putf(&sb, "  def self.where(conditions : String = \"\", order : String = \"\", limit : Int = 0, offset : Int = 0) : Mountain::Relation(%s)\n", m->name);
     orm_sb_putf(&sb, "    Mountain::Relation(%s).new(conditions, order, limit, offset)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.page(value : Int = 1) : Mountain::Relation(%s)\n    %s.all().page(value)\n  end\n", m->name, m->name);
 
     orm_sb_putf(&sb, "  def self.where_attributes(attrs : Hash(String, String), order : String = \"\", limit : Int = 0, offset : Int = 0) : Mountain::Relation(%s)\n", m->name);
     orm_sb_putf(&sb, "    %s.where(Mountain::ORM.conditions_sql(attrs), order, limit, offset)\n  end\n", m->name);
