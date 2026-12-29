@@ -416,6 +416,19 @@ typedef struct AliasDecl {
     int line;
 } AliasDecl;
 
+typedef struct SchemaColumn {
+    char *name;
+    char *type_name;
+    int line;
+} SchemaColumn;
+
+typedef struct SchemaTable {
+    char *name;
+    SchemaColumn *columns;
+    int column_count;
+    int column_cap;
+} SchemaTable;
+
 typedef struct Program {
     StmtList script; /* top-level executable statements (implicit entry point) */
     ModuleDecl **modules;
@@ -433,6 +446,9 @@ typedef struct Program {
     char **extends;
     int extend_count;
     int extend_cap;
+    SchemaTable *schema_tables;
+    int schema_table_count;
+    int schema_table_cap;
 } Program;
 
 typedef struct ParsedUnit {

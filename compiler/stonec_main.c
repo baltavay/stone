@@ -367,8 +367,267 @@ static void apply_migration_file_metadata(ParsedUnit *unit, const char *path) {
     free(version);
 }
 
+static bool is_schema_file(const char *path) {
+    return ends_with(path, "/db/schema.stone") || strcmp(path, "db/schema.stone") == 0;
+}
+
+static char *schema_literal_string(Expr *e) {
+    if (e == NULL) return NULL;
+    if (e->kind == EX_STRING && e->u.str_lit.count == 1 &&
+        e->u.str_lit.parts != NULL && !e->u.str_lit.parts[0].is_expr) {
+        return xstrdup(e->u.str_lit.parts[0].text ? e->u.str_lit.parts[0].text : "");
+    }
+    if (e->kind == EX_SYMBOL) return xstrdup(e->u.symbol.name ? e->u.symbol.name : "");
+    return NULL;
+}
+
+static const char *schema_map_sql_type(const char *raw) {
+    if (raw == NULL) return "String";
+    while (*raw == ' ' || *raw == '\t') raw++;
+    if (strncmp(raw, "int", 3) == 0 || strncmp(raw, "INT", 3) == 0) return "Int";
+    if (strncmp(raw, "bool", 4) == 0 || strncmp(raw, "BOOL", 4) == 0) return "Bool";
+    if (strncmp(raw, "float", 5) == 0 || strncmp(raw, "FLOAT", 5) == 0 ||
+        strncmp(raw, "real", 4) == 0 || strncmp(raw, "REAL", 4) == 0 ||
+        strncmp(raw, "double", 6) == 0 || strncmp(raw, "DOUBLE", 6) == 0 ||
+        strncmp(raw, "decimal", 7) == 0 || strncmp(raw, "DECIMAL", 7) == 0 ||
+        strncmp(raw, "numeric", 7) == 0 || strncmp(raw, "NUMERIC", 7) == 0) return "Float";
+    return "String";
+}
+
+static const char *schema_column_type_name(const char *method) {
+    if (strcmp(method, "integer") == 0 || strcmp(method, "int") == 0 ||
+        strcmp(method, "bigint") == 0) return "Int";
+    if (strcmp(method, "boolean") == 0) return "Bool";
+    if (strcmp(method, "float") == 0 || strcmp(method, "decimal") == 0) return "Float";
+    if (strcmp(method, "string") == 0 || strcmp(method, "text") == 0 ||
+        strcmp(method, "datetime") == 0 || strcmp(method, "timestamp") == 0 ||
+        strcmp(method, "date") == 0 || strcmp(method, "time") == 0 ||
+        strcmp(method, "json") == 0 || strcmp(method, "jsonb") == 0 ||
+        strcmp(method, "binary") == 0) return "String";
+    return NULL;
+}
+
+static Expr *schema_positional_arg(Expr **args, int argc, int pos) {
+    int seen = 0;
+    for (int i = 0; i < argc; i++) {
+        if (args[i] == NULL || args[i]->kind == EX_NAMED_ARG) continue;
+        if (seen == pos) return args[i];
+        seen++;
+    }
+    return NULL;
+}
+
+static Expr *schema_named_arg(Expr **args, int argc, const char *name) {
+    for (int i = 0; i < argc; i++) {
+        if (args[i] != NULL && args[i]->kind == EX_NAMED_ARG &&
+            strcmp(args[i]->u.named_arg.name, name) == 0) {
+            return args[i]->u.named_arg.value;
+        }
+    }
+    return NULL;
+}
+
+static bool schema_named_false(Expr **args, int argc, const char *name) {
+    Expr *v = schema_named_arg(args, argc, name);
+    return v != NULL && v->kind == EX_BOOL && !v->u.bool_lit.value;
+}
+
+static SchemaTable *schema_new_table(Program *prog, const char *name) {
+    if (prog->schema_table_count == prog->schema_table_cap) {
+        prog->schema_table_cap = prog->schema_table_cap ? prog->schema_table_cap * 2 : 8;
+        prog->schema_tables = xrealloc(prog->schema_tables,
+            sizeof(SchemaTable) * (size_t)prog->schema_table_cap);
+    }
+    SchemaTable *t = &prog->schema_tables[prog->schema_table_count++];
+    memset(t, 0, sizeof(*t));
+    t->name = xstrdup(name);
+    return t;
+}
+
+static void schema_table_add_column(SchemaTable *t, const char *name,
+    const char *type_name, int line) {
+    if (name == NULL || name[0] == '\0') return;
+    for (int i = 0; i < t->column_count; i++) {
+        if (strcmp(t->columns[i].name, name) == 0) return;
+    }
+    if (t->column_count == t->column_cap) {
+        t->column_cap = t->column_cap ? t->column_cap * 2 : 8;
+        t->columns = xrealloc(t->columns,
+            sizeof(SchemaColumn) * (size_t)t->column_cap);
+    }
+    t->columns[t->column_count++] = (SchemaColumn){
+        xstrdup(name), xstrdup(type_name ? type_name : "String"), line
+    };
+}
+
+static void schema_collect_table(Program *prog, Expr *block) {
+    if (block == NULL || block->kind != EX_BLOCK_CALL) return;
+    if (block->u.block_call.method == NULL ||
+        strcmp(block->u.block_call.method, "create_table") != 0) return;
+    Expr *name_expr = schema_positional_arg(block->u.block_call.args,
+                                            block->u.block_call.argc, 0);
+    char *table_name = schema_literal_string(name_expr);
+    if (table_name == NULL || table_name[0] == '\0') {
+        free(table_name);
+        return;
+    }
+    SchemaTable *t = schema_new_table(prog, table_name);
+    free(table_name);
+    bool wants_id = !schema_named_false(block->u.block_call.args,
+                                        block->u.block_call.argc, "id");
+    const char *pk_name = "id";
+    Expr *pk_expr = schema_named_arg(block->u.block_call.args,
+                                     block->u.block_call.argc, "primary_key");
+    char *pk_literal = schema_literal_string(pk_expr);
+    if (pk_literal != NULL && pk_literal[0] != '\0') pk_name = pk_literal;
+    if (wants_id) schema_table_add_column(t, pk_name, "Int", block->line);
+    free(pk_literal);
+    const char *param = NULL;
+    if (block->u.block_call.param_count > 0) param = block->u.block_call.params[0];
+    StmtList *body = &block->u.block_call.body;
+    for (int i = 0; i < body->count; i++) {
+        Stmt *s = body->items[i];
+        if (s == NULL || s->kind != ST_EXPR) continue;
+        Expr *e = s->u.expr_stmt.expr;
+        if (e == NULL || e->kind != EX_MEMBER) continue;
+        if (param != NULL && e->u.member.obj != NULL &&
+            e->u.member.obj->kind == EX_IDENT &&
+            strcmp(e->u.member.obj->u.ident.name, param) != 0) continue;
+        const char *method = e->u.member.name;
+        if (strcmp(method, "timestamps") == 0) {
+            schema_table_add_column(t, "created_at", "String", e->line);
+            schema_table_add_column(t, "updated_at", "String", e->line);
+            continue;
+        }
+        Expr *col_expr = schema_positional_arg(e->u.member.args, e->u.member.argc, 0);
+        char *col = schema_literal_string(col_expr);
+        if (col == NULL) continue;
+        if (strcmp(method, "references") == 0 || strcmp(method, "belongs_to") == 0) {
+            char *fk = xasprintf("%s_id", col);
+            schema_table_add_column(t, fk, "Int", e->line);
+            free(fk);
+            Expr *poly = schema_named_arg(e->u.member.args, e->u.member.argc, "polymorphic");
+            if (poly != NULL && ((poly->kind == EX_BOOL && poly->u.bool_lit.value) ||
+                                 poly->kind == EX_STRING)) {
+                char *ft = xasprintf("%s_type", col);
+                schema_table_add_column(t, ft, "String", e->line);
+                free(ft);
+            }
+            free(col);
+            continue;
+        }
+        if (strcmp(method, "index") == 0 || strcmp(method, "foreign_key") == 0) {
+            free(col);
+            continue;
+        }
+        const char *ty = schema_column_type_name(method);
+        if (strcmp(method, "column") == 0 || strcmp(method, "column_raw") == 0) {
+            Expr *type_expr = schema_positional_arg(e->u.member.args, e->u.member.argc, 1);
+            char *raw = schema_literal_string(type_expr);
+            ty = schema_map_sql_type(raw);
+            free(raw);
+        } else if (strcmp(method, "primary_key") == 0 && ty == NULL) {
+            Expr *type_expr = schema_positional_arg(e->u.member.args, e->u.member.argc, 1);
+            char *raw = schema_literal_string(type_expr);
+            ty = raw != NULL ? schema_map_sql_type(raw) : "Int";
+            free(raw);
+        }
+        if (ty != NULL) schema_table_add_column(t, col, ty, e->line);
+        free(col);
+    }
+}
+
+static void schema_collect_expr(Program *prog, Expr *e);
+static void schema_collect_stmt_list(Program *prog, StmtList *list);
+
+static void schema_collect_stmt(Program *prog, Stmt *s) {
+    if (s == NULL) return;
+    switch (s->kind) {
+        case ST_EXPR: schema_collect_expr(prog, s->u.expr_stmt.expr); break;
+        case ST_ASSIGN:
+            schema_collect_expr(prog, s->u.assign.value);
+            break;
+        case ST_RETURN:
+            if (s->u.ret.has_value) schema_collect_expr(prog, s->u.ret.value);
+            break;
+        case ST_IF:
+            for (int i = 0; i < s->u.if_stmt.branch_count; i++) {
+                schema_collect_expr(prog, s->u.if_stmt.branches[i].cond);
+                schema_collect_stmt_list(prog, &s->u.if_stmt.branches[i].body);
+            }
+            if (s->u.if_stmt.has_else) schema_collect_stmt_list(prog, &s->u.if_stmt.else_body);
+            break;
+        case ST_WHILE:
+            schema_collect_stmt_list(prog, &s->u.while_stmt.body);
+            break;
+        case ST_DO_WHILE:
+            schema_collect_stmt_list(prog, &s->u.do_while_stmt.body);
+            break;
+        case ST_LOOP:
+            schema_collect_stmt_list(prog, &s->u.loop_stmt.body);
+            break;
+        case ST_FOR_RANGE:
+            schema_collect_stmt_list(prog, &s->u.for_stmt.body);
+            break;
+        case ST_ITER:
+            schema_collect_stmt_list(prog, &s->u.iter_stmt.body);
+            break;
+        case ST_CASE:
+            for (int i = 0; i < s->u.case_stmt.when_count; i++) {
+                schema_collect_stmt_list(prog, &s->u.case_stmt.whens[i].body);
+            }
+            if (s->u.case_stmt.has_else) schema_collect_stmt_list(prog, &s->u.case_stmt.else_body);
+            break;
+        case ST_TRY:
+            schema_collect_stmt_list(prog, &s->u.try_stmt.body);
+            schema_collect_stmt_list(prog, &s->u.try_stmt.rescue_body);
+            schema_collect_stmt_list(prog, &s->u.try_stmt.ensure_body);
+            break;
+        default:
+            break;
+    }
+}
+
+static void schema_collect_stmt_list(Program *prog, StmtList *list) {
+    if (list == NULL) return;
+    for (int i = 0; i < list->count; i++) schema_collect_stmt(prog, list->items[i]);
+}
+
+static void schema_collect_expr(Program *prog, Expr *e) {
+    if (e == NULL) return;
+    if (e->kind == EX_BLOCK_CALL) {
+        if (e->u.block_call.method != NULL &&
+            strcmp(e->u.block_call.method, "create_table") == 0) {
+            schema_collect_table(prog, e);
+            return;
+        }
+        schema_collect_stmt_list(prog, &e->u.block_call.body);
+        return;
+    }
+    switch (e->kind) {
+        case EX_CALL:
+            for (int i = 0; i < e->u.call.argc; i++) schema_collect_expr(prog, e->u.call.args[i]);
+            break;
+        case EX_MEMBER:
+            schema_collect_expr(prog, e->u.member.obj);
+            for (int i = 0; i < e->u.member.argc; i++) schema_collect_expr(prog, e->u.member.args[i]);
+            break;
+        case EX_BINARY:
+            schema_collect_expr(prog, e->u.binary.left);
+            schema_collect_expr(prog, e->u.binary.right);
+            break;
+        default:
+            break;
+    }
+}
+
+static void schema_collect_unit(Program *prog, ParsedUnit *unit) {
+    if (unit == NULL) return;
+    schema_collect_stmt_list(prog, &unit->top_stmts);
+}
+
 static ModuleDecl *wrap_schema_unit(ParsedUnit *unit, const char *path) {
-    if (!ends_with(path, "/db/schema.stone") && strcmp(path, "db/schema.stone") != 0) return NULL;
+    if (!is_schema_file(path)) return NULL;
     if (unit->module_count > 0 || unit->function_count > 0 ||
         unit->alias_count > 0 || unit->extend_count > 0) return NULL;
     if (unit->top_stmts.count == 0) return NULL;
@@ -454,6 +713,7 @@ static void load_file(Program *prog, const char *path) {
     apply_migration_file_metadata(unit, resolved);
     ModuleDecl *auto_view = wrap_view_unit(unit, resolved);
     if (auto_view != NULL) program_add_module(prog, auto_view);
+    if (is_schema_file(resolved)) schema_collect_unit(prog, unit);
     ModuleDecl *auto_schema = wrap_schema_unit(unit, resolved);
     if (auto_schema != NULL) program_add_module(prog, auto_schema);
     for (int i = 0; i < unit->module_count; i++) program_add_module(prog, unit->modules[i]);

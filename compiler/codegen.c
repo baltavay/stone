@@ -1745,6 +1745,64 @@ static bool orm_has_method(ModuleDecl *m, const char *name, bool type_method) {
     return false;
 }
 
+static SchemaTable *orm_find_schema_table(Program *prog, const char *name) {
+    if (prog == NULL || name == NULL) return NULL;
+    for (int i = 0; i < prog->schema_table_count; i++) {
+        if (strcmp(prog->schema_tables[i].name, name) == 0) {
+            return &prog->schema_tables[i];
+        }
+    }
+    return NULL;
+}
+
+static Expr *orm_field_default_expr(const char *type_name, int line) {
+    Expr *e = xcalloc(1, sizeof(Expr));
+    e->line = line;
+    if (strcmp(type_name, "Int") == 0) {
+        e->kind = EX_INT;
+        e->u.int_lit.value = 0;
+    } else if (strcmp(type_name, "Bool") == 0) {
+        e->kind = EX_BOOL;
+        e->u.bool_lit.value = false;
+    } else if (strcmp(type_name, "Float") == 0) {
+        e->kind = EX_FLOAT;
+        e->u.float_lit.value = 0.0;
+    } else {
+        e->kind = EX_STRING;
+        e->u.str_lit.count = 1;
+        e->u.str_lit.parts = xcalloc(1, sizeof(StrLitPart));
+        e->u.str_lit.parts[0].is_expr = false;
+        e->u.str_lit.parts[0].text = xstrdup("");
+    }
+    return e;
+}
+
+/* Rails-style schema-driven attributes: models without explicit field
+ * declarations take their typed columns from db/schema.stone. */
+static void inject_schema_fields(Compiler *c, ModuleDecl *m) {
+    if (m == NULL || m->type_param_count > 0) return;
+    if (m->field_count > 0) return;
+    if (!module_includes(c, m, "Mountain::Record", 0)) return;
+    char *table = orm_module_table_name(m);
+    SchemaTable *st = orm_find_schema_table(c->prog, table);
+    free(table);
+    if (st == NULL) return;
+    for (int i = 0; i < st->column_count; i++) {
+        SchemaColumn *col = &st->columns[i];
+        bool exists = false;
+        for (int j = 0; j < m->field_count; j++) {
+            if (strcmp(m->fields[j].name, col->name) == 0) { exists = true; break; }
+        }
+        if (exists) continue;
+        FieldDecl f;
+        f.name = xstrdup(col->name);
+        f.type_name = xstrdup(col->type_name ? col->type_name : "String");
+        f.default_expr = orm_field_default_expr(f.type_name, col->line);
+        f.line = col->line;
+        cg_module_add_field(m, f);
+    }
+}
+
 static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     if (m->type_param_count > 0) return;
     if (strcmp(m->name, "Mountain::Record") == 0) return;
@@ -2324,6 +2382,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     }
     const char *saved_scope = c->scope;
     c->scope = m->name;
+    inject_schema_fields(c, m);
     int orm_own_field_count = m->field_count;
 
     for (int i = 0; i < m->include_count; i++) {
@@ -5544,12 +5603,19 @@ static CVal compile_member(Ctx *ctx, Expr *e) {
     }
     ModuleDecl *m = program_find_module(ctx->c->prog, base.type.name);
     if (!m) fatal_line(e->line, "unknown module type '%s'", base.type.name);
+    /* Explicit methods shadow schema fields, matching Rails attribute methods
+     * (used by rich-text/plain-text presentation accessors). Raw storage stays
+     * reachable inside the model through @field and ORM generated methods. */
+    MethodEntry *method = find_resolved_method(m, name);
+    if (method != NULL) {
+        return call_instance_method(ctx, m, base.val, name, args, argc, e->line);
+    }
     int fi = field_index(m, name);
     if (fi >= 0 && argc == 0 && !e->u.member.parens) {
         return cval(load_field_from_ptr(ctx, base.val, m, fi),
                     resolve_decl_type(ctx->c, m, m->fields[fi].type_name, NULL, e->line));
     }
-        if (fi >= 0) fatal_line(e->line, "field '%s.%s' is not callable", m->name, name);
+    if (fi >= 0) fatal_line(e->line, "field '%s.%s' is not callable", m->name, name);
     return call_instance_method(ctx, m, base.val, name, args, argc, e->line);
 }
 
