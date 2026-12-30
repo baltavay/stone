@@ -1228,6 +1228,7 @@ typedef struct OrmFieldInfo {
     int kind;
     bool is_column;
     bool writable;
+    bool sti_column;
 } OrmFieldInfo;
 
 static int orm_field_index(OrmFieldInfo *fields, int count, const char *name) {
@@ -1278,6 +1279,26 @@ static char *orm_module_table_name(ModuleDecl *m) {
         return xstrdup(m->orm_table);
     }
     return orm_default_table_name(m->name);
+}
+
+static ModuleDecl *orm_find_sti_base(Compiler *c, ModuleDecl *m, int depth) {
+    if (m == NULL || depth > 32) return NULL;
+    for (int i = 0; i < m->include_count; i++) {
+        ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
+        if (inc == NULL) continue;
+        if (inc->orm_sti_column != NULL && inc->orm_sti_column[0] != '\0') {
+            return inc;
+        }
+        ModuleDecl *base = orm_find_sti_base(c, inc, depth + 1);
+        if (base != NULL) return base;
+    }
+    return NULL;
+}
+
+static char *orm_model_table_name(Compiler *c, ModuleDecl *m) {
+    ModuleDecl *base = orm_find_sti_base(c, m, 0);
+    if (base != NULL) return orm_module_table_name(base);
+    return orm_module_table_name(m);
 }
 
 static char *orm_ident_sql(const char *name) {
@@ -1592,7 +1613,7 @@ static bool orm_emit_through_condition(StrBuf *expr, Compiler *c, ModuleDecl *m,
     }
     free(source_name);
 
-    char *through_table = orm_module_table_name(tm);
+    char *through_table = orm_model_table_name(c, tm);
     const char *through_pk_col = orm_module_pk_column(tm, ta->kind[0] && strcmp(ta->kind, "belongs_to") == 0 ? ta->primary_key : NULL);
 
     char *link_prefix = NULL;
@@ -1863,9 +1884,10 @@ static Expr *orm_field_default_expr(const char *type_name, int line) {
  * declarations take their typed columns from db/schema.stone. */
 static void inject_schema_fields(Compiler *c, ModuleDecl *m) {
     if (m == NULL || m->type_param_count > 0) return;
+    if (orm_find_sti_base(c, m, 0) != NULL) return;
     if (m->field_count > 0) return;
     if (!module_includes(c, m, "Mountain::Record", 0)) return;
-    char *table = orm_module_table_name(m);
+    char *table = orm_model_table_name(c, m);
     SchemaTable *st = orm_find_schema_table(c->prog, table);
     free(table);
     if (st == NULL) return;
@@ -1888,8 +1910,24 @@ static void inject_schema_fields(Compiler *c, ModuleDecl *m) {
 static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     if (m->type_param_count > 0) return;
     if (strcmp(m->name, "Mountain::Record") == 0) return;
-    if (own_field_count == 0) return;
     if (!module_includes(c, m, "Mountain::Record", 0)) return;
+    ModuleDecl *sti_base = orm_find_sti_base(c, m, 0);
+    bool is_sti_sub = sti_base != NULL;
+    if (m->orm_sti_type != NULL && m->orm_sti_type[0] != '\0' && !is_sti_sub) {
+        fatal_line(m->line, "module '%s' declares sti_type without including a base with sti_column",
+                   m->name);
+    }
+    if (is_sti_sub && m->orm_abstract) {
+        fatal_line(m->line, "STI model '%s' cannot be abstract", m->name);
+    }
+    if (own_field_count == 0 && !is_sti_sub) return;
+
+    const char *sti_column = is_sti_sub ? sti_base->orm_sti_column : NULL;
+    const char *sti_type = is_sti_sub
+        ? ((m->orm_sti_type != NULL && m->orm_sti_type[0] != '\0')
+            ? m->orm_sti_type : m->name)
+        : NULL;
+    int sti_field_index = -1;
 
     bool has_secure_password = module_includes(c, m, "Mountain::HasSecurePassword", 0);
     OrmFieldInfo *fields = NULL;
@@ -1914,11 +1952,22 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
             field_cap = field_cap ? field_cap * 2 : 8;
             fields = xrealloc(fields, sizeof(OrmFieldInfo) * (size_t)field_cap);
         }
-        bool is_column = !orm_model_field_virtual(m, f->name) &&
-            (i < own_field_count || (has_secure_password && strcmp(f->name, "password_digest") == 0));
+        bool field_virtual = orm_model_field_virtual(m, f->name) ||
+            (sti_base != NULL && orm_model_field_virtual(sti_base, f->name));
+        bool is_column = !field_virtual &&
+            (i < own_field_count || is_sti_sub ||
+             (has_secure_password && strcmp(f->name, "password_digest") == 0));
+        const char *column_name = orm_model_column_name(m, f->name);
+        if (sti_base != NULL && strcmp(column_name, f->name) == 0) {
+            const char *base_column = orm_model_column_name(sti_base, f->name);
+            if (base_column != NULL) column_name = base_column;
+        }
+        bool sti_field = is_sti_sub && sti_column != NULL &&
+            (strcmp(f->name, sti_column) == 0 || strcmp(column_name, sti_column) == 0);
+        if (sti_field) sti_field_index = field_count;
         fields[field_count++] = (OrmFieldInfo){
-            f->name, orm_model_column_name(m, f->name), f->type_name, kind,
-            is_column, true
+            f->name, column_name, f->type_name, kind,
+            is_column, true, sti_field
         };
     }
     if (has_secure_password && orm_field_index(fields, field_count, "password_digest") < 0) {
@@ -1937,17 +1986,27 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                 fields = xrealloc(fields, sizeof(OrmFieldInfo) * (size_t)field_cap);
             }
             fields[field_count++] = (OrmFieldInfo){
-                m->fields[pi].name, orm_model_column_name(m, m->fields[pi].name), m->fields[pi].type_name, kind, true, true
+                m->fields[pi].name, orm_model_column_name(m, m->fields[pi].name), m->fields[pi].type_name, kind, true, true, false
             };
         }
     }
 
+    if (is_sti_sub && sti_field_index < 0) {
+        fatal_line(m->line, "STI model '%s' must have field for sti_column '%s'",
+                   m->name, sti_column ? sti_column : "");
+    }
+    if (!is_sti_sub && m->orm_abstract && (m->orm_sti_column == NULL || m->orm_sti_column[0] == '\0')) {
+        fatal_line(m->line, "abstract ORM model '%s' must declare sti_column", m->name);
+    }
     int column_count = 0;
     for (int i = 0; i < field_count; i++) {
         if (fields[i].is_column) column_count++;
     }
     const char *pk_requested = (m->orm_primary_key != NULL && m->orm_primary_key[0] != '\0')
-                     ? m->orm_primary_key : "id";
+                     ? m->orm_primary_key
+                     : ((is_sti_sub && sti_base->orm_primary_key != NULL &&
+                         sti_base->orm_primary_key[0] != '\0')
+                         ? sti_base->orm_primary_key : "id");
     int pk_index = -1;
     for (int i = 0; i < field_count; i++) {
         if (fields[i].is_column &&
@@ -1968,12 +2027,8 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     const char *pk = fields[pk_index].column_name;
     const char *pk_field = fields[pk_index].name;
 
-    char *default_table = NULL;
-    const char *table = m->orm_table;
-    if (table == NULL || table[0] == '\0') {
-        default_table = orm_default_table_name(m->name);
-        table = default_table;
-    }
+    char *default_table = orm_model_table_name(c, m);
+    const char *table = default_table;
     SchemaTable *schema_table = orm_find_schema_table(c->prog, table);
     if (schema_table != NULL) {
         for (int i = 0; i < field_count; i++) {
@@ -2000,6 +2055,43 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     orm_sb_putf(&sb, "  def self.primary_key : String\n    ");
     orm_sb_quote(&sb, pk);
     orm_sb_putf(&sb, "\n  end\n");
+
+    orm_sb_putf(&sb, "  def self.__orm_scope_conditions : String\n");
+    if (is_sti_sub) {
+        orm_sb_putf(&sb, "    Mountain::ORM.quote_ident(");
+        orm_sb_quote(&sb, sti_column);
+        orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_value(");
+        orm_sb_quote(&sb, sti_type);
+        orm_sb_putf(&sb, ")\n");
+    } else {
+        orm_sb_putf(&sb, "    \"\"\n");
+    }
+    orm_sb_putf(&sb, "  end\n");
+
+    bool has_zero_initialize = false;
+    for (int mi = 0; mi < m->method_count; mi++) {
+        DefDecl *md = m->methods[mi];
+        if (strcmp(md->name, "initialize") == 0 && md->param_count == 0) {
+            has_zero_initialize = true;
+            break;
+        }
+    }
+    if (is_sti_sub) {
+        orm_sb_putf(&sb, "  def __orm_ensure_sti_type\n    @%s = ", fields[sti_field_index].name);
+        orm_sb_quote(&sb, sti_type);
+        orm_sb_putf(&sb, "\n  end\n");
+        if (!has_zero_initialize) {
+            orm_sb_putf(&sb, "  def initialize\n    @%s = ", fields[sti_field_index].name);
+            orm_sb_quote(&sb, sti_type);
+            orm_sb_putf(&sb, "\n  end\n");
+        }
+    } else if (m->orm_abstract && !has_zero_initialize) {
+        char *msg = xasprintf("Mountain::Record: cannot instantiate abstract model '%s'", m->name);
+        orm_sb_putf(&sb, "  def initialize\n    panic(");
+        orm_sb_quote(&sb, msg);
+        orm_sb_putf(&sb, ")\n  end\n");
+        free(msg);
+    }
 
     orm_sb_putf(&sb, "  def self.__orm_column_list : String\n    ");
     StrBuf col_list;
@@ -2072,7 +2164,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
 
     orm_sb_putf(&sb, "  def __orm_assign_attributes(attrs : Hash(String, String))\n");
     for (int i = 0; i < field_count; i++) {
-        if (!fields[i].writable) continue;
+        if (!fields[i].writable || fields[i].sti_column) continue;
         if (strcmp(fields[i].name, fields[i].column_name) == 0) {
             orm_sb_putf(&sb, "    if attrs.has?(\"%s\")\n      @%s = ", fields[i].name, fields[i].name);
             orm_emit_assign_expr(&sb, fields[i].kind, fields[i].name);
@@ -2126,20 +2218,21 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     orm_sb_quote(&sb, table);
     orm_sb_putf(&sb, ", __orm_write_column_names(), __orm_write_column_attributes(), ");
     orm_sb_quote(&sb, pk);
-    orm_sb_putf(&sb, ", @%s)\n  end\n", pk_field);
+    orm_sb_putf(&sb, ", @%s, %s.__orm_scope_conditions())\n  end\n", pk_field, m->name);
 
     orm_sb_putf(&sb, "  def __orm_delete_record : Bool\n    Mountain::ORM.delete_record(");
     orm_sb_quote(&sb, table);
     orm_sb_putf(&sb, ", ");
     orm_sb_quote(&sb, pk);
-    orm_sb_putf(&sb, ", @%s)\n  end\n", pk_field);
+    orm_sb_putf(&sb, ", @%s, %s.__orm_scope_conditions())\n  end\n", pk_field, m->name);
 
     orm_sb_putf(&sb, "  def __orm_reload_attributes : Bool\n    return false if @%s <= 0\n", pk_field);
+    orm_sb_putf(&sb, "    cond = Mountain::ORM.and_conditions(%s.__orm_scope_conditions(), Mountain::ORM.quote_ident(", m->name);
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(@%s))\n", pk_field);
     orm_sb_putf(&sb, "    r = Mountain::ORM.select(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", %s.__orm_column_list(), Mountain::ORM.quote_ident(", m->name);
-    orm_sb_quote(&sb, pk);
-    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(@%s), \"%s asc\", 1, 0)\n", pk_field, pk);
+    orm_sb_putf(&sb, ", %s.__orm_column_list(), cond, \"%s asc\", 1, 0)\n", m->name, pk);
     orm_sb_putf(&sb, "    if Mountain::DB.rows(r) <= 0\n      return false\n    end\n");
     col_index = 0;
     for (int i = 0; i < field_count; i++) {
@@ -2154,18 +2247,20 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     /* Class-level query API */
     orm_sb_putf(&sb, "  def self.find(id : Int) : %s\n", m->name);
     orm_sb_putf(&sb, "    return %s.new() if id <= 0\n", m->name);
+    orm_sb_putf(&sb, "    cond = Mountain::ORM.and_conditions(%s.__orm_scope_conditions(), Mountain::ORM.quote_ident(", m->name);
+    orm_sb_quote(&sb, pk);
+    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(id))\n");
     orm_sb_putf(&sb, "    r = Mountain::ORM.select(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", %s.__orm_column_list(), Mountain::ORM.quote_ident(", m->name);
-    orm_sb_quote(&sb, pk);
-    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(id), \"%s asc\", 1, 0)\n", pk);
+    orm_sb_putf(&sb, ", %s.__orm_column_list(), cond, \"%s asc\", 1, 0)\n", m->name, pk);
     orm_sb_putf(&sb, "    if Mountain::DB.rows(r) <= 0\n      return %s.new()\n    end\n", m->name);
     orm_sb_putf(&sb, "    %s.__orm_from_row(r, 0)\n  end\n", m->name);
 
     orm_sb_putf(&sb, "  def self.find_by(attrs : Hash(String, String), order : String = \"%s asc\") : %s\n", pk, m->name);
+    orm_sb_putf(&sb, "    cond = Mountain::ORM.and_conditions(%s.__orm_scope_conditions(), Mountain::ORM.conditions_sql(attrs))\n", m->name);
     orm_sb_putf(&sb, "    r = Mountain::ORM.select(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", %s.__orm_column_list(), Mountain::ORM.conditions_sql(attrs), order, 1, 0)\n", m->name);
+    orm_sb_putf(&sb, ", %s.__orm_column_list(), cond, order, 1, 0)\n", m->name);
     orm_sb_putf(&sb, "    if Mountain::DB.rows(r) <= 0\n      return %s.new()\n    end\n", m->name);
     orm_sb_putf(&sb, "    %s.__orm_from_row(r, 0)\n  end\n", m->name);
 
@@ -2192,17 +2287,17 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     orm_sb_putf(&sb, "    return %s.where(\"\", order, 0, 0).last()\n  end\n", m->name, m->name);
     orm_sb_putf(&sb, "  def self.count(conditions : String = \"\") : Int\n    Mountain::ORM.count_records(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", conditions)\n  end\n");
+    orm_sb_putf(&sb, ", Mountain::ORM.and_conditions(%s.__orm_scope_conditions(), conditions))\n  end\n", m->name);
 
     orm_sb_putf(&sb, "  def self.exists?(id : Int) : Bool\n    return false if id <= 0\n    Mountain::ORM.count_records(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", Mountain::ORM.quote_ident(");
+    orm_sb_putf(&sb, ", Mountain::ORM.and_conditions(%s.__orm_scope_conditions(), Mountain::ORM.quote_ident(", m->name);
     orm_sb_quote(&sb, pk);
-    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(id)) > 0\n  end\n");
+    orm_sb_putf(&sb, ") + \" = \" + Mountain::ORM.sql_int(id))) > 0\n  end\n");
 
     orm_sb_putf(&sb, "  def self.exists_where?(conditions : String) : Bool\n    Mountain::ORM.count_records(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", conditions) > 0\n  end\n");
+    orm_sb_putf(&sb, ", Mountain::ORM.and_conditions(%s.__orm_scope_conditions(), conditions)) > 0\n  end\n", m->name);
 
     for (int si = 0; si < m->orm_scope_count; si++) {
         OrmScope *sc = &m->orm_scopes[si];
@@ -2215,12 +2310,39 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
         }
         orm_add_relation_scope_method(c, m, sc);
     }
+    if (is_sti_sub) {
+        ModuleDecl *scope_base = sti_base;
+        int scope_depth = 0;
+        while (scope_base != NULL && scope_depth < 16) {
+            for (int si = 0; si < scope_base->orm_scope_count; si++) {
+                OrmScope *sc = &scope_base->orm_scopes[si];
+                bool own_scope = false;
+                for (int sk = 0; sk < m->orm_scope_count; sk++) {
+                    if (strcmp(m->orm_scopes[sk].name, sc->name) == 0) {
+                        own_scope = true;
+                        break;
+                    }
+                }
+                if (own_scope) continue;
+                if (!orm_has_method(m, sc->name, true)) {
+                    orm_sb_putf(&sb, "  def self.%s : Mountain::Relation(%s)\n    %s.where(", sc->name, m->name, m->name);
+                    orm_sb_quote(&sb, sc->conditions ? sc->conditions : "");
+                    sb_puts(&sb, ", ");
+                    orm_sb_quote(&sb, sc->order ? sc->order : "");
+                    orm_sb_putf(&sb, ", %d, %d)\n  end\n", sc->limit, sc->offset);
+                }
+                orm_add_relation_scope_method(c, m, sc);
+            }
+            scope_base = orm_find_sti_base(c, scope_base, 0);
+            scope_depth++;
+        }
+    }
 
-    orm_sb_putf(&sb, "  def self.build(attrs : Hash(String, String) = {}) : %s\n    m = %s.new()\n    m.assign_attributes(attrs)\n    m\n  end\n", m->name, m->name);
+    orm_sb_putf(&sb, "  def self.build(attrs : Hash(String, String) = {}) : %s\n    m = %s.new()\n    m.__orm_ensure_sti_type()\n    m.assign_attributes(attrs)\n    m\n  end\n", m->name, m->name);
 
     orm_sb_putf(&sb, "  def self.create(attrs : Hash(String, String) = {}) : %s\n    m = %s.build(attrs)\n    m.save()\n    m\n  end\n", m->name, m->name);
 
-    orm_sb_putf(&sb, "  def self.create(group : Mountain::ParameterGroup) : %s\n    m = %s.new()\n    m.save(group)\n    m\n  end\n", m->name, m->name);
+    orm_sb_putf(&sb, "  def self.create(group : Mountain::ParameterGroup) : %s\n    m = %s.new()\n    m.__orm_ensure_sti_type()\n    m.save(group)\n    m\n  end\n", m->name, m->name);
 
     orm_sb_putf(&sb, "  def self.update(id : Int, attrs : Hash(String, String)) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.assign_attributes(attrs)\n    m.save()\n  end\n", m->name);
 
@@ -2332,7 +2454,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                                 ai, is_destroy ? "destroy" : "delete");
                     orm_sb_putf(&sb, "      end\n      i_%d = i_%d + 1\n    end\n", ai, ai);
                 } else if (is_nullify) {
-                    char *target_table = target_mod != NULL ? orm_module_table_name(target_mod) : xstrdup("resources");
+                    char *target_table = target_mod != NULL ? orm_model_table_name(c, target_mod) : xstrdup("resources");
                     char *null_fk = NULL;
                     if (assoc->as != NULL && assoc->as[0] != '\0') {
                         null_fk = (assoc->foreign_key && assoc->foreign_key[0])
@@ -2392,7 +2514,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                 char *target = orm_association_target(c, m, assoc);
                 char *fk = orm_assoc_fk_field(m, assoc);
                 OrmFieldInfo *fkf = orm_find_field_or_column(fields, field_count, fk);
-                char *target_table = orm_module_table_name(target_mod);
+                char *target_table = orm_model_table_name(c, target_mod);
                 const char *target_pk = orm_module_pk_column(target_mod, assoc->primary_key);
                 if (fkf != NULL) {
                     if (fkf->kind == 1) {
@@ -2741,6 +2863,19 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         }
         resolved_add(m, &m->resolved_type_methods, &m->resolved_type_method_count, &cap,
                      (MethodEntry){ d->name, d, m });
+    }
+    for (int i = 0; i < m->include_count; i++) {
+        ModuleDecl *inc = find_module_spec(c, m->name, m->includes[i], m->line);
+        if (inc == NULL || inc->orm_sti_column == NULL || inc->orm_sti_column[0] == '\0') continue;
+        for (int j = 0; j < inc->resolved_type_method_count; j++) {
+            MethodEntry *e = &inc->resolved_type_methods[j];
+            ModuleDecl *e_owner = e->owner != NULL ? e->owner : inc;
+            MethodEntry *existing = resolved_find_overload(c, m->resolved_type_methods,
+                                                           m->resolved_type_method_count, e_owner, e->decl);
+            if (existing != NULL) continue;
+            resolved_add(m, &m->resolved_type_methods, &m->resolved_type_method_count, &cap,
+                         (MethodEntry){ e->name, e->decl, e->owner });
+        }
     }
     for (int i = 0; i < m->extend_count; i++) {
         ModuleDecl *ext = find_module_spec(c, m->name, m->extends[i], m->line);

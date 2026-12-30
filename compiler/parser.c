@@ -2432,7 +2432,9 @@ static bool is_orm_metadata_macro(Token *t) {
     return t->kind == TK_IDENT &&
         (strcmp(t->text, "table") == 0 ||
          strcmp(t->text, "table_name") == 0 ||
-         strcmp(t->text, "primary_key") == 0);
+         strcmp(t->text, "primary_key") == 0 ||
+         strcmp(t->text, "sti_column") == 0 ||
+         strcmp(t->text, "sti_type") == 0);
 }
 
 static char *parse_orm_name_literal(Parser *p) {
@@ -3200,6 +3202,13 @@ static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit)
                                   expect_type_name(p));
             }
             skip_newlines(p);
+        } else if (cur(p)->kind == TK_IDENT && strcmp(cur(p)->text, "abstract") == 0 &&
+                   peek(p, 1)->kind == TK_IDENT && peek(p, 1)->line == cur(p)->line &&
+                   (strcmp(peek(p, 1)->text, "true") == 0 ||
+                    strcmp(peek(p, 1)->text, "false") == 0)) {
+            advance(p);
+            m->orm_abstract = strcmp(advance(p)->text, "true") == 0;
+            skip_newlines(p);
         } else if (is_kw(p, "def", 0) || is_kw(p, "private", 0) ||
                    is_kw(p, "public", 0) || is_kw(p, "protected", 0) ||
                    is_kw(p, "abstract", 0)) {
@@ -3259,10 +3268,16 @@ static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit)
                    (peek(p, 1)->kind == TK_STRING ||
                     (peek(p, 1)->kind == TK_COLON && peek(p, 2)->kind == TK_IDENT))) {
             bool is_primary_key = strcmp(cur(p)->text, "primary_key") == 0;
+            bool is_sti_column = strcmp(cur(p)->text, "sti_column") == 0;
+            bool is_sti_type = strcmp(cur(p)->text, "sti_type") == 0;
             advance(p);
             char *value = parse_orm_name_literal(p);
             if (is_primary_key) {
                 m->orm_primary_key = value;
+            } else if (is_sti_column) {
+                m->orm_sti_column = value;
+            } else if (is_sti_type) {
+                m->orm_sti_type = value;
             } else {
                 m->orm_table = value;
             }

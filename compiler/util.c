@@ -337,6 +337,13 @@ void program_add_module(Program *p, ModuleDecl *m) {
         if (existing->orm_primary_key == NULL && m->orm_primary_key != NULL) {
             existing->orm_primary_key = xstrdup(m->orm_primary_key);
         }
+        if (existing->orm_sti_column == NULL && m->orm_sti_column != NULL) {
+            existing->orm_sti_column = xstrdup(m->orm_sti_column);
+        }
+        if (existing->orm_sti_type == NULL && m->orm_sti_type != NULL) {
+            existing->orm_sti_type = xstrdup(m->orm_sti_type);
+        }
+        if (m->orm_abstract) existing->orm_abstract = true;
         if (existing->migration_version == NULL && m->migration_version != NULL) {
             existing->migration_version = m->migration_version;
         }

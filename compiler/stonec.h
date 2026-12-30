@@ -375,6 +375,9 @@ typedef struct ModuleDecl {
     /* Optional ActiveRecord-style model metadata (table / primary_key macros). */
     char *orm_table;
     char *orm_primary_key;
+    char *orm_sti_column;
+    char *orm_sti_type;
+    bool orm_abstract;
     char *migration_version;
     struct OrmAssociation *orm_associations;
     int orm_association_count;
