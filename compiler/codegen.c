@@ -1892,6 +1892,21 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
         default_table = orm_default_table_name(m->name);
         table = default_table;
     }
+    SchemaTable *schema_table = orm_find_schema_table(c->prog, table);
+    if (schema_table != NULL) {
+        for (int i = 0; i < field_count; i++) {
+            if (!fields[i].is_column) continue;
+            for (int j = 0; j < schema_table->column_count; j++) {
+                SchemaColumn *sc = &schema_table->columns[j];
+                if (sc->generated &&
+                    (strcmp(fields[i].name, sc->name) == 0 ||
+                     strcmp(fields[i].column_name, sc->name) == 0)) {
+                    fields[i].writable = false;
+                    break;
+                }
+            }
+        }
+    }
 
     StrBuf sb;
     sb_init(&sb);
@@ -1945,9 +1960,28 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     }
     orm_sb_putf(&sb, "]\n  end\n");
 
+    orm_sb_putf(&sb, "  def __orm_write_column_names : Array(String)\n    [");
+    first_col = true;
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column || !fields[i].writable) continue;
+        if (!first_col) sb_puts(&sb, ", ");
+        orm_sb_quote(&sb, fields[i].column_name);
+        first_col = false;
+    }
+    orm_sb_putf(&sb, "]\n  end\n");
+
     orm_sb_putf(&sb, "  def __orm_column_attributes : Hash(String, String)\n    out : Hash(String, String) = {}\n");
     for (int i = 0; i < field_count; i++) {
         if (!fields[i].is_column) continue;
+        orm_sb_putf(&sb, "    out[\"%s\"] = ", fields[i].column_name);
+        orm_emit_value_expr(&sb, fields[i].kind, fields[i].name);
+        sb_putc(&sb, '\n');
+    }
+    orm_sb_putf(&sb, "    out\n  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_write_column_attributes : Hash(String, String)\n    out : Hash(String, String) = {}\n");
+    for (int i = 0; i < field_count; i++) {
+        if (!fields[i].is_column || !fields[i].writable) continue;
         orm_sb_putf(&sb, "    out[\"%s\"] = ", fields[i].column_name);
         orm_emit_value_expr(&sb, fields[i].kind, fields[i].name);
         sb_putc(&sb, '\n');
@@ -2002,13 +2036,13 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
 
     orm_sb_putf(&sb, "  def __orm_insert_attributes : Int\n    new_id = Mountain::ORM.insert_record(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", __orm_column_names(), __orm_column_attributes(), ");
+    orm_sb_putf(&sb, ", __orm_write_column_names(), __orm_write_column_attributes(), ");
     orm_sb_quote(&sb, pk);
     orm_sb_putf(&sb, ")\n    if new_id > 0\n      @%s = new_id\n    end\n    new_id\n  end\n", pk_field);
 
     orm_sb_putf(&sb, "  def __orm_update_attributes : Bool\n    Mountain::ORM.update_record(");
     orm_sb_quote(&sb, table);
-    orm_sb_putf(&sb, ", __orm_column_names(), __orm_column_attributes(), ");
+    orm_sb_putf(&sb, ", __orm_write_column_names(), __orm_write_column_attributes(), ");
     orm_sb_quote(&sb, pk);
     orm_sb_putf(&sb, ", @%s)\n  end\n", pk_field);
 

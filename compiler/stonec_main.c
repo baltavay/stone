@@ -456,8 +456,18 @@ static void schema_table_add_column(SchemaTable *t, const char *name,
             sizeof(SchemaColumn) * (size_t)t->column_cap);
     }
     t->columns[t->column_count++] = (SchemaColumn){
-        xstrdup(name), xstrdup(type_name ? type_name : "String"), line
+        xstrdup(name), xstrdup(type_name ? type_name : "String"), line, false
     };
+}
+
+static void schema_table_mark_generated(SchemaTable *t, const char *name) {
+    if (t == NULL || name == NULL) return;
+    for (int i = 0; i < t->column_count; i++) {
+        if (strcmp(t->columns[i].name, name) == 0) {
+            t->columns[i].generated = true;
+            return;
+        }
+    }
 }
 
 static void schema_collect_table(Program *prog, Expr *block) {
@@ -470,6 +480,12 @@ static void schema_collect_table(Program *prog, Expr *block) {
     if (table_name == NULL || table_name[0] == '\0') {
         free(table_name);
         return;
+    }
+    for (int ti = 0; ti < prog->schema_table_count; ti++) {
+        if (strcmp(prog->schema_tables[ti].name, table_name) == 0) {
+            fatal_line(block->line,
+                "duplicate schema table '%s'; regenerate db/schema.stone", table_name);
+        }
     }
     SchemaTable *t = schema_new_table(prog, table_name);
     free(table_name);
@@ -516,11 +532,24 @@ static void schema_collect_table(Program *prog, Expr *block) {
             free(col);
             continue;
         }
-        if (strcmp(method, "index") == 0 || strcmp(method, "foreign_key") == 0) {
+        if (strcmp(method, "index") == 0 || strcmp(method, "foreign_key") == 0 ||
+            strcmp(method, "check") == 0 || strcmp(method, "composite_primary_key") == 0) {
             free(col);
             continue;
         }
         const char *ty = schema_column_type_name(method);
+        if (strcmp(method, "generated_column") == 0) {
+            Expr *type_expr = schema_positional_arg(e->u.member.args, e->u.member.argc, 1);
+            char *raw = schema_literal_string(type_expr);
+            ty = schema_map_sql_type(raw);
+            free(raw);
+            if (ty != NULL) {
+                schema_table_add_column(t, col, ty, e->line);
+                schema_table_mark_generated(t, col);
+            }
+            free(col);
+            continue;
+        }
         if (strcmp(method, "column") == 0 || strcmp(method, "column_raw") == 0) {
             Expr *type_expr = schema_positional_arg(e->u.member.args, e->u.member.argc, 1);
             char *raw = schema_literal_string(type_expr);

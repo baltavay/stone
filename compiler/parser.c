@@ -688,7 +688,8 @@ static bool schema_literal_call_name(const char *name) {
         "string", "text", "integer", "int", "bigint", "boolean", "float",
         "decimal", "datetime", "timestamp", "date", "time", "json", "jsonb",
         "binary", "references", "primary_key", "column", "column_raw",
-        "foreign_key", "index", "change_column", "change_column_default",
+        "foreign_key", "index", "generated_column", "check",
+        "composite_primary_key", "change_column", "change_column_default",
         NULL
     };
     for (int i = 0; names[i] != NULL; i++) {

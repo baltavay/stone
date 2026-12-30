@@ -420,6 +420,7 @@ typedef struct SchemaColumn {
     char *name;
     char *type_name;
     int line;
+    bool generated;
 } SchemaColumn;
 
 typedef struct SchemaTable {
