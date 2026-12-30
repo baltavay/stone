@@ -253,6 +253,8 @@ end
 - Overload resolution does not use expected return type; expressions whose type cannot
   be inferred (for example bare `None`) must match a single overload or be rejected as
   ambiguous.
+- Methods called with block syntax (`obj.method { ... }`) are currently selected by
+  declaration order rather than overload resolution.
 
 ### 5.2 Generic functions
 
