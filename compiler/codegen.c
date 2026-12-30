@@ -2300,9 +2300,9 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                 bool is_destroy = strcmp(dep, "destroy") == 0;
                 bool is_delete = strcmp(dep, "delete") == 0;
                 if (is_destroy || is_delete) {
-                    orm_sb_putf(&sb, "    r = self.%s()\n    if r.persisted?\n", assoc->name);
-                    orm_sb_putf(&sb, "      if !r.%s()\n        ok = false\n      end\n    end\n",
-                                is_destroy ? "destroy" : "delete");
+                    orm_sb_putf(&sb, "    r_%d = self.%s()\n    if r_%d.persisted?\n", ai, assoc->name, ai);
+                    orm_sb_putf(&sb, "      if !r_%d.%s()\n        ok = false\n      end\n    end\n",
+                                ai, is_destroy ? "destroy" : "delete");
                 } else {
                     fatal_line(assoc->line, "belongs_to '%s' supports dependent: destroy, delete (got %s)",
                                assoc->name, dep);
@@ -2325,12 +2325,12 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                 bool is_restrict = strcmp(dep, "restrict_with_error") == 0 ||
                                    strcmp(dep, "restrict_with_exception") == 0;
                 if (is_destroy || is_delete) {
-                    orm_sb_putf(&sb, "    rows = %s.where(", target);
+                    orm_sb_putf(&sb, "    rows_%d = %s.where(", ai, target);
                     sb_puts(&sb, cond_src ? cond_src : "\"\"");
-                    sb_puts(&sb, ", \"\", 0, 0).to_a()\n    i = 0\n    while i < rows.length\n      child = rows[i]\n      if child.persisted?\n");
-                    orm_sb_putf(&sb, "        if !child.%s()\n          ok = false\n        end\n",
-                                is_destroy ? "destroy" : "delete");
-                    sb_puts(&sb, "      end\n      i = i + 1\n    end\n");
+                    orm_sb_putf(&sb, ", \"\", 0, 0).to_a()\n    i_%d = 0\n    while i_%d < rows_%d.length\n      child_%d = rows_%d[i_%d]\n      if child_%d.persisted?\n", ai, ai, ai, ai, ai, ai, ai);
+                    orm_sb_putf(&sb, "        if !child_%d.%s()\n          ok = false\n        end\n",
+                                ai, is_destroy ? "destroy" : "delete");
+                    orm_sb_putf(&sb, "      end\n      i_%d = i_%d + 1\n    end\n", ai, ai);
                 } else if (is_nullify) {
                     char *target_table = target_mod != NULL ? orm_module_table_name(target_mod) : xstrdup("resources");
                     char *null_fk = NULL;
