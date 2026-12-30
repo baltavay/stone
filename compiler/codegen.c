@@ -2138,6 +2138,8 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
 
     orm_sb_putf(&sb, "  def self.create(attrs : Hash(String, String) = {}) : %s\n    m = %s.build(attrs)\n    m.save()\n    m\n  end\n", m->name, m->name);
 
+    orm_sb_putf(&sb, "  def self.create_from_params(group : Mountain::ParameterGroup) : %s\n    m = %s.new()\n    m.save_from_params(group)\n    m\n  end\n", m->name, m->name);
+
     orm_sb_putf(&sb, "  def self.update(id : Int, attrs : Hash(String, String)) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.assign_attributes(attrs)\n    m.save()\n  end\n", m->name);
 
     orm_sb_putf(&sb, "  def self.destroy(id : Int) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.destroy()\n  end\n", m->name);
