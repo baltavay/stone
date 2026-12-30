@@ -14,6 +14,20 @@ describe "compiler" do
     end
   end
 
+  it "runs method overloads" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "base-int\nchild-bool\nchild-str:x\n7\n4\nmake-int\nmake-str:z\nint\nint:s"
+      SpecHelper.check_both(tmp, "method_overloads", SpecHelper.fixture("tests/cases/method_overloads.stone"), expected)
+    end
+  end
+
+  it "runs function overloads" do
+    SpecHelper.with_tmp do |tmp|
+      expected = "i:5\ns:a\nboth:5:b\nb:true\ndefault-int:9\ndefault-int:2\nbool\n[i:7]"
+      SpecHelper.check_both(tmp, "function_overloads", SpecHelper.fixture("tests/cases/function_overloads.stone"), expected)
+    end
+  end
+
   it "runs control flow" do
     SpecHelper.with_tmp do |tmp|
       expected = "55\nnegative\nzero\npositive\n12\nab\ntrue\nsum=10, ok=true"
@@ -268,6 +282,10 @@ describe "compiler" do
         SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_mixin.stone"), "module 'Bad' has no field '@name'", tmp, "bad_mixin")
         SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_union.stone"), "type 'C' is not a member of union 'U'", tmp, "bad_union")
         SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_mixin_conflict.stone"), "conflicting mixin method 'same' in module 'C'", tmp, "bad_mixin_conflict")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_overload_duplicate.stone"), "duplicate method 'pick' in module 'Over'", tmp, "bad_overload_duplicate")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_overload_missing.stone"), "no matching overload for 'Over#pick'", tmp, "bad_overload_missing")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_overload_ambiguous.stone"), "ambiguous overload for 'Over#pick'", tmp, "bad_overload_ambiguous")
+        SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_overload_function_duplicate.stone"), "duplicate function 'same'", tmp, "bad_overload_function_duplicate")
         SpecHelper.expect_compile_error(SpecHelper.fixture("tests/cases/bad_extend.stone"), "top-level extend refers to unknown module 'MissingModule'", tmp, "bad_extend")
       end
     end

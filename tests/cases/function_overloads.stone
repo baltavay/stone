@@ -1,0 +1,36 @@
+def show(x : Int) : String
+  "i:#{x}"
+end
+
+def show(x : String) : String
+  "s:" + x
+end
+
+def show(x : Int, suffix : String) : String
+  "both:#{x}:" + suffix
+end
+
+def show(x : Bool) : String
+  "b:#{x}"
+end
+
+def pick(x : Int = 9) : String
+  "default-int:#{x}"
+end
+
+def pick(x : Bool) : String
+  "bool"
+end
+
+def wrap(s : String) : String
+  "[" + s + "]"
+end
+
+puts show(5)
+puts show("a")
+puts show(5, "b")
+puts show(true)
+puts pick()
+puts pick(2)
+puts pick(true)
+puts wrap(show(7))

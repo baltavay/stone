@@ -1,0 +1,11 @@
+module Over
+  def pick(x : Int) : Int
+    x
+  end
+
+  def pick(y : Int) : Int
+    y
+  end
+end
+
+puts Over.new.pick(1)

@@ -1,0 +1,61 @@
+module Base
+  def pick(x : Int) : String
+    "base-int"
+  end
+
+  def pick(x : Bool) : String
+    "base-bool"
+  end
+end
+
+module Child
+  include Base
+
+  def pick(x : String) : String
+    "child-str:" + x
+  end
+
+  def pick(x : Bool) : String
+    "child-bool"
+  end
+end
+
+module Thing
+  value : Int = 0
+
+  def initialize(v : Int)
+    @value = v
+  end
+
+  def initialize(s : String)
+    @value = s.length
+  end
+
+  def self.make(x : Int) : String
+    "make-int"
+  end
+
+  def self.make(x : String) : String
+    "make-str:" + x
+  end
+
+  def label(x : Int) : String
+    "int"
+  end
+
+  def label(x : Int, suffix : String) : String
+    "int:" + suffix
+  end
+end
+
+c = Child.new
+puts c.pick(1)
+puts c.pick(true)
+puts c.pick("x")
+puts Thing.new(7).value
+puts Thing.new("abcd").value
+puts Thing.make(1)
+puts Thing.make("z")
+t = Thing.new(1)
+puts t.label(2)
+puts t.label(2, "s")

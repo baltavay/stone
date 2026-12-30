@@ -946,13 +946,6 @@ static void ivar_walk_expr(ModuleDecl *m, Expr *e, bool allow_fields) {
     }
 }
 
-static DefDecl *module_own_method(ModuleDecl *m, const char *name) {
-    for (int i = 0; i < m->method_count; i++) {
-        if (strcmp(m->methods[i]->name, name) == 0) return m->methods[i];
-    }
-    return NULL;
-}
-
 static MethodEntry *resolved_find(MethodEntry *entries, int count, const char *name) {
     for (int i = 0; i < count; i++) {
         if (strcmp(entries[i].name, name) == 0) return &entries[i];
@@ -1002,6 +995,66 @@ static bool defs_match_signature(Compiler *c, ModuleDecl *expected_owner, DefDec
     return type_eq(ar, br);
 }
 
+/* Overload signature equality: parameter types, arity, keyword names and
+ * generic arity define identity. Positional parameter names and return types
+ * are not part of the signature. Optional-ness is intentionally ignored so
+ * a defaulted signature cannot duplicate a required one. */
+static Type resolve_owner_type_maybe_null(Compiler *c, ModuleDecl *owner, const char *type_name,
+                                          int line) {
+    if (owner != NULL) return resolve_owner_type(c, owner, type_name, line);
+    const char *saved = c->scope;
+    c->scope = NULL;
+    Type t = type_name != NULL ? resolve_type(c, type_name, NULL, line) : ty_void();
+    c->scope = saved;
+    return t;
+}
+
+static bool defs_same_overload_signature(Compiler *c, ModuleDecl *owner_a, DefDecl *a,
+                                         ModuleDecl *owner_b, DefDecl *b) {
+    if (a == b) return true;
+    if (a->is_type_method != b->is_type_method) return false;
+    if (a->forall_count != b->forall_count) return false;
+    if (a->param_count != b->param_count) return false;
+    bool generic = a->forall_count > 0 ||
+                   (owner_a != NULL && owner_a->type_param_count > 0) ||
+                   (owner_b != NULL && owner_b->type_param_count > 0);
+    for (int i = 0; i < a->param_count; i++) {
+        Param *pa = &a->params[i];
+        Param *pb = &b->params[i];
+        if (pa->keyword != pb->keyword) return false;
+        if (pa->keyword && strcmp(pa->name, pb->name) != 0) return false;
+        if (generic) {
+            if (strcmp(pa->type_name ? pa->type_name : "Void",
+                       pb->type_name ? pb->type_name : "Void") != 0) return false;
+            continue;
+        }
+        Type at = resolve_owner_type_maybe_null(c, owner_a, pa->type_name, a->line);
+        Type bt = resolve_owner_type_maybe_null(c, owner_b, pb->type_name, b->line);
+        if (!type_eq(at, bt)) return false;
+    }
+    return true;
+}
+
+static MethodEntry *resolved_find_overload(Compiler *c, MethodEntry *entries, int count,
+                                           ModuleDecl *owner, DefDecl *decl) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(entries[i].name, decl->name) != 0) continue;
+        ModuleDecl *entry_owner = entries[i].owner != NULL ? entries[i].owner : owner;
+        if (defs_same_overload_signature(c, owner, decl, entry_owner, entries[i].decl)) {
+            return &entries[i];
+        }
+    }
+    return NULL;
+}
+
+static bool module_has_own_overload(Compiler *c, ModuleDecl *m, ModuleDecl *owner, DefDecl *decl) {
+    for (int i = 0; i < m->method_count; i++) {
+        if (strcmp(m->methods[i]->name, decl->name) != 0) continue;
+        if (defs_same_overload_signature(c, owner, decl, m, m->methods[i])) return true;
+    }
+    return false;
+}
+
 static void validate_module_traits(Compiler *c, ModuleDecl *m) {
     if (module_is_trait(m)) return;
     int total = c->prog->module_count;
@@ -1014,7 +1067,26 @@ static void validate_module_traits(Compiler *c, ModuleDecl *m) {
         for (int j = 0; j < t->resolved_method_count; j++) {
             MethodEntry *te = &t->resolved_methods[j];
             if (te->decl->is_type_method || te->decl->visibility != 0) continue;
-            MethodEntry *impl = resolved_find(m->resolved_methods, m->resolved_method_count, te->name);
+            MethodEntry *impl = NULL;
+            for (int k = 0; k < m->resolved_method_count; k++) {
+                MethodEntry *cand = &m->resolved_methods[k];
+                if (strcmp(cand->name, te->name) != 0) continue;
+                ModuleDecl *cand_owner = cand->owner != NULL ? cand->owner : m;
+                ModuleDecl *trait_owner = te->owner != NULL ? te->owner : t;
+                if (defs_match_signature(c, trait_owner, te->decl, cand_owner, cand->decl)) {
+                    impl = cand;
+                    break;
+                }
+            }
+            if (impl == NULL) {
+                for (int k = 0; k < m->resolved_method_count; k++) {
+                    MethodEntry *cand = &m->resolved_methods[k];
+                    if (strcmp(cand->name, te->name) == 0 && !cand->decl->is_abstract) {
+                        impl = cand;
+                        break;
+                    }
+                }
+            }
             if (te->decl->is_abstract) {
                 if (!impl || impl->decl->is_abstract) {
                     fatal_line(m->line, "trait method '%s#%s' must be implemented by '%s'",
@@ -1745,6 +1817,16 @@ static bool orm_has_method(ModuleDecl *m, const char *name, bool type_method) {
     return false;
 }
 
+static bool orm_has_generated_signature(Compiler *c, ModuleDecl *m, DefDecl *d, bool type_method) {
+    DefDecl **arr = type_method ? m->type_methods : m->methods;
+    int count = type_method ? m->type_method_count : m->method_count;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(arr[i]->name, d->name) != 0) continue;
+        if (defs_same_overload_signature(c, m, arr[i], m, d)) return true;
+    }
+    return false;
+}
+
 static SchemaTable *orm_find_schema_table(Program *prog, const char *name) {
     if (prog == NULL || name == NULL) return NULL;
     for (int i = 0; i < prog->schema_table_count; i++) {
@@ -2140,6 +2222,8 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
 
     orm_sb_putf(&sb, "  def self.create_from_params(group : Mountain::ParameterGroup) : %s\n    m = %s.new()\n    m.save_from_params(group)\n    m\n  end\n", m->name, m->name);
 
+    orm_sb_putf(&sb, "  def self.create(group : Mountain::ParameterGroup) : %s\n    %s.create_from_params(group)\n  end\n", m->name, m->name);
+
     orm_sb_putf(&sb, "  def self.update(id : Int, attrs : Hash(String, String)) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.assign_attributes(attrs)\n    m.save()\n  end\n", m->name);
 
     orm_sb_putf(&sb, "  def self.destroy(id : Int) : Bool\n    m = %s.find(id)\n    return false unless m.persisted?\n    m.destroy()\n  end\n", m->name);
@@ -2381,12 +2465,12 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     ModuleDecl *gm = unit->modules[0];
     for (int i = 0; i < gm->method_count; i++) {
         DefDecl *d = gm->methods[i];
-        if (orm_has_method(m, d->name, false)) continue;
+        if (orm_has_generated_signature(c, m, d, false)) continue;
         cg_module_add_method(&m->methods, &m->method_count, &m->method_cap, d);
     }
     for (int i = 0; i < gm->type_method_count; i++) {
         DefDecl *d = gm->type_methods[i];
-        if (orm_has_method(m, d->name, true)) continue;
+        if (orm_has_generated_signature(c, m, d, true)) continue;
         cg_module_add_method(&m->type_methods, &m->type_method_count, &m->type_method_cap, d);
     }
     free(fields);
@@ -2621,7 +2705,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     int cap = 0;
     for (int i = 0; i < m->method_count; i++) {
         DefDecl *d = m->methods[i];
-        if (resolved_find(m->resolved_methods, m->resolved_method_count, d->name)) {
+        if (resolved_find_overload(c, m->resolved_methods, m->resolved_method_count, m, d)) {
             fatal_line(d->line, "duplicate method '%s' in module '%s'", d->name, m->name);
         }
         resolved_add(m, &m->resolved_methods, &m->resolved_method_count, &cap,
@@ -2633,14 +2717,16 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         for (int j = 0; j < inc->resolved_method_count; j++) {
             MethodEntry *e = &inc->resolved_methods[j];
             if (e->decl->is_abstract && !is_trait) continue;
-            MethodEntry *existing = resolved_find(m->resolved_methods, m->resolved_method_count, e->name);
+            ModuleDecl *e_owner = e->owner != NULL ? e->owner : inc;
+            MethodEntry *existing = resolved_find_overload(c, m->resolved_methods,
+                                                           m->resolved_method_count, e_owner, e->decl);
             if (existing != NULL) {
                 if (existing->decl == e->decl) continue;
                 if (existing->decl->is_abstract && !e->decl->is_abstract) {
                     *existing = (MethodEntry){ e->name, e->decl, e->owner };
                     continue;
                 }
-                if (module_own_method(m, e->name) != NULL) continue; /* own wins */
+                if (module_has_own_overload(c, m, e_owner, e->decl)) continue; /* own wins */
                 if (e->decl->is_abstract) continue; /* existing concrete implementation wins */
                 fatal_line(m->line, "conflicting mixin method '%s' in module '%s'", e->name, m->name);
             }
@@ -2652,7 +2738,7 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
     cap = 0;
     for (int i = 0; i < m->type_method_count; i++) {
         DefDecl *d = m->type_methods[i];
-        if (resolved_find(m->resolved_type_methods, m->resolved_type_method_count, d->name)) {
+        if (resolved_find_overload(c, m->resolved_type_methods, m->resolved_type_method_count, m, d)) {
             fatal_line(d->line, "duplicate type method '%s' in module '%s'", d->name, m->name);
         }
         resolved_add(m, &m->resolved_type_methods, &m->resolved_type_method_count, &cap,
@@ -2662,7 +2748,9 @@ static void resolve_module(Compiler *c, ModuleDecl *m) {
         ModuleDecl *ext = find_module_spec(c, m->name, m->extends[i], m->line);
         for (int j = 0; j < ext->resolved_type_method_count; j++) {
             MethodEntry *e = &ext->resolved_type_methods[j];
-            MethodEntry *existing = resolved_find(m->resolved_type_methods, m->resolved_type_method_count, e->name);
+            ModuleDecl *e_owner = e->owner != NULL ? e->owner : ext;
+            MethodEntry *existing = resolved_find_overload(c, m->resolved_type_methods,
+                                                           m->resolved_type_method_count, e_owner, e->decl);
             if (existing != NULL) {
                 if (existing->decl == e->decl) continue;
                 fatal_line(m->line, "conflicting extended type method '%s' in module '%s'", e->name, m->name);
@@ -3764,6 +3852,17 @@ static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected);
 static CVal compile_index(Ctx *ctx, Expr *e);
 static CVal call_instance_method(Ctx *ctx, ModuleDecl *m, tyg_val self_val, const char *name,
                                  Expr **args, int argc, int line);
+static MethodEntry *resolve_method_entry(Ctx *ctx, ModuleDecl *m, MethodEntry *entries,
+                                         int count, const char *name, Expr **args,
+                                         int argc, int line);
+static bool method_has_zero_arg_overload(ModuleDecl *m, MethodEntry *entries, int count,
+                                         const char *name);
+static DefDecl *resolve_function_entry(Ctx *ctx, const char *name, Expr **args,
+                                       int argc, int line);
+static DefDecl *resolve_function_entry_depth(Ctx *ctx, const char *name, Expr **args,
+                                             int argc, int line, int depth);
+static bool function_has_zero_arg_overload(Program *prog, const char *name);
+static char *method_spec_key_with_signature(char *base, DefDecl *d);
 static CVal compile_collection_method(Ctx *ctx, CVal base, const char *name,
                                       Expr **args, int argc, int line);
 static CVal compile_proc_call(Ctx *ctx, CVal base, Expr **args, int argc, int line);
@@ -4797,7 +4896,8 @@ static CVal call_generic_type_method(Ctx *ctx, ModuleDecl *m, MethodEntry *te,
 
 static CVal call_instance_method(Ctx *ctx, ModuleDecl *m, tyg_val self_val, const char *name,
                                  Expr **args, int argc, int line) {
-    MethodEntry *me = find_resolved_method(m, name);
+    MethodEntry *me = resolve_method_entry(ctx, m, m->resolved_methods,
+                                           m->resolved_method_count, name, args, argc, line);
     if (!me) fatal_line(line, "module '%s' has no method '%s'", m->name, name);
     check_method_visibility(ctx, m, me->decl, line);
     if (me->decl->forall_count > 0) {
@@ -4812,7 +4912,8 @@ static CVal call_instance_method(Ctx *ctx, ModuleDecl *m, tyg_val self_val, cons
 }
 
 static CVal call_type_method(Ctx *ctx, ModuleDecl *m, const char *name, Expr **args, int argc, int line) {
-    MethodEntry *te = find_resolved_type_method(m, name);
+    MethodEntry *te = resolve_method_entry(ctx, m, m->resolved_type_methods,
+                                           m->resolved_type_method_count, name, args, argc, line);
     if (!te) fatal_line(line, "module '%s' has no type method '%s'", m->name, name);
     check_method_visibility(ctx, m, te->decl, line);
     if (te->decl->forall_count > 0) {
@@ -4847,7 +4948,9 @@ static CVal compile_new(Ctx *ctx, ModuleDecl *m, Expr **args, int argc, int line
     store_local(ctx, tmp, TYG_PTR, ptr);
     emit_field_defaults(ctx, m, load_local(ctx, tmp, TYG_PTR));
 
-    MethodEntry *init = find_resolved_method(m, "initialize");
+    MethodEntry *init = resolve_method_entry(ctx, m, m->resolved_methods,
+                                             m->resolved_method_count, "initialize",
+                                             args, argc, line);
     if (!init) {
         if (argc != 0) fatal_line(line, "module '%s' has no initialize and takes no arguments", m->name);
         return cval(load_local(ctx, tmp, TYG_PTR), ty_module(m->name));
@@ -4995,7 +5098,7 @@ static CVal compile_call(Ctx *ctx, Expr *e) {
             return call_type_method(ctx, qm, fn, args, argc, e->line);
         }
     }
-    DefDecl *f = program_find_function(ctx->c->prog, name);
+    DefDecl *f = resolve_function_entry(ctx, name, args, argc, e->line);
     if (f != NULL) {
         if (f->forall_count > 0) return call_generic_function(ctx, f, args, argc, e->line);
         FuncSpec *spec = ensure_top_function(ctx, f, NULL);
@@ -5162,20 +5265,23 @@ static CVal compile_ident(Ctx *ctx, Expr *e) {
         return cval(v->direct, v->type);
     }
     /* Ruby-like zero-argument call without parentheses. Locals shadow functions. */
-    DefDecl *f = program_find_function(ctx->c->prog, e->u.ident.name);
-    if (f != NULL && f->forall_count == 0 && (f->param_count == 0 || def_params_all_optional(f))) {
-        FuncSpec *spec = ensure_top_function(ctx, f, NULL);
-        if (f->param_count == 0) return call_spec(ctx, spec, NULL, 0);
-        int total = 0;
-        tyg_val *vals = bind_call_args(ctx, spec, NULL, 0, false, NULL, 0, e->line, &total);
-        CVal r = call_spec(ctx, spec, vals, total);
-        free(vals);
-        return r;
+    if (function_has_zero_arg_overload(ctx->c->prog, e->u.ident.name)) {
+        DefDecl *f = resolve_function_entry(ctx, e->u.ident.name, NULL, 0, e->line);
+        if (f != NULL && f->forall_count == 0) {
+            FuncSpec *spec = ensure_top_function(ctx, f, NULL);
+            if (f->param_count == 0) return call_spec(ctx, spec, NULL, 0);
+            int total = 0;
+            tyg_val *vals = bind_call_args(ctx, spec, NULL, 0, false, NULL, 0, e->line, &total);
+            CVal r = call_spec(ctx, spec, vals, total);
+            free(vals);
+            return r;
+        }
     }
     if (ctx->has_self) {
         MethodEntry *me = find_resolved_method(ctx->module, e->u.ident.name);
-        if (me != NULL && me->decl->forall_count == 0 &&
-            (me->decl->param_count == 0 || def_params_all_optional(me->decl))) {
+        if (me != NULL &&
+            method_has_zero_arg_overload(ctx->module, ctx->module->resolved_methods,
+                                         ctx->module->resolved_method_count, e->u.ident.name)) {
             tyg_val selfp = current_self_ptr(ctx, e->line);
             return call_instance_method(ctx, ctx->module, selfp, e->u.ident.name, NULL, 0, e->line);
         }
@@ -5192,8 +5298,9 @@ static CVal compile_ident(Ctx *ctx, Expr *e) {
                 }
             } else {
                 MethodEntry *me = find_resolved_method(ext, e->u.ident.name);
-                if (me->decl->forall_count == 0 &&
-                    (me->decl->param_count == 0 || def_params_all_optional(me->decl))) {
+                if (me != NULL &&
+                    method_has_zero_arg_overload(ext, ext->resolved_methods,
+                                                 ext->resolved_method_count, e->u.ident.name)) {
                     return call_extended_instance(ctx, ext, e->u.ident.name, NULL, 0, e->line);
                 }
             }
@@ -5471,7 +5578,8 @@ static CVal compile_trait_dispatch(Ctx *ctx, CVal base, const char *name,
     ModuleDecl *trait = program_find_module(ctx->c->prog, base.type.name);
     if (!trait) fatal_line(line, "unknown trait '%s'", base.type.name);
     resolve_module(ctx->c, trait);
-    MethodEntry *te = find_resolved_method(trait, name);
+    MethodEntry *te = resolve_method_entry(ctx, trait, trait->resolved_methods,
+                                           trait->resolved_method_count, name, args, argc, line);
     if (!te) fatal_line(line, "trait '%s' has no method '%s'", trait->name, name);
     check_method_visibility(ctx, trait, te->decl, line);
     if (te->decl->forall_count > 0) {
@@ -5512,7 +5620,17 @@ static CVal compile_trait_dispatch(Ctx *ctx, CVal base, const char *name,
     for (int i = 0; i < impl_count; i++) {
         tyg_case(ctx->p, i);
         ModuleDecl *impl = impls[i];
-        MethodEntry *ime = find_resolved_method(impl, name);
+        MethodEntry *ime = NULL;
+        ModuleDecl *te_owner = te->owner != NULL ? te->owner : trait;
+        for (int rj = 0; rj < impl->resolved_method_count; rj++) {
+            MethodEntry *cand = &impl->resolved_methods[rj];
+            if (strcmp(cand->name, name) != 0) continue;
+            ModuleDecl *cand_owner = cand->owner != NULL ? cand->owner : impl;
+            if (defs_match_signature(ctx->c, te_owner, te->decl, cand_owner, cand->decl)) {
+                ime = cand;
+                break;
+            }
+        }
         if (!ime || ime->decl->is_abstract) {
             fatal_line(line, "trait method '%s#%s' is not implemented by '%s'", trait->name, name, impl->name);
         }
@@ -6286,7 +6404,7 @@ static CVal compile_block_call(Ctx *ctx, Expr *e) {
     }
     BlockSpec *block = build_block_spec(ctx, e);
     if (e->u.block_call.recv == NULL) {
-        DefDecl *f = program_find_function(ctx->c->prog, name);
+        DefDecl *f = resolve_function_entry(ctx, name, args, argc, e->line);
         if (f != NULL) {
             if (f->forall_count > 0) fatal_line(e->line, "generic functions with blocks are not supported");
             CVal pv;
@@ -9198,12 +9316,14 @@ static FuncSpec *ensure_top_function(Ctx *ctx, DefDecl *f, Subst *subst) {
     bool generic = f->forall_count > 0;
     bool is_main = strcmp(f->name, "main") == 0 && !generic && !ctx->c->has_script_entry;
     char *key;
-    if (generic) {
-        key = mangle_generic(f, subst);
-    } else if (is_main) {
+    if (is_main) {
         key = xstrdup("stone_main");
+    } else if (generic) {
+        char *base_key = mangle_generic(f, subst);
+        key = method_spec_key_with_signature(base_key, f);
     } else {
-        key = xasprintf("stone_fn_%s", f->name);
+        char *base_key = xasprintf("stone_fn_%s", f->name);
+        key = method_spec_key_with_signature(base_key, f);
     }
     FuncSpec *existing = find_spec(ctx->c, key);
     if (existing) {
@@ -9269,6 +9389,25 @@ static Subst module_subst_merge(Ctx *ctx, ModuleDecl *m, Subst *base) {
     return out;
 }
 
+static char *method_spec_key_with_signature(char *base, DefDecl *d) {
+    StrBuf sb;
+    sb_init(&sb);
+    sb_puts(&sb, base);
+    sb_puts(&sb, "__sig");
+    for (int i = 0; i < d->param_count; i++) {
+        Param *p = &d->params[i];
+        sb_putc(&sb, '_');
+        sb_putc(&sb, p->keyword ? 'k' : 'p');
+        sb_puts(&sb, p->type_name ? p->type_name : "Void");
+        if (p->keyword) {
+            sb_putc(&sb, ':');
+            sb_puts(&sb, p->name);
+        }
+    }
+    free(base);
+    return sb_take(&sb);
+}
+
 static FuncSpec *ensure_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEntry *me, Subst *subst) {
     DefDecl *d = me->decl;
     if (d->is_abstract) {
@@ -9283,8 +9422,9 @@ static FuncSpec *ensure_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEntry *
         }
     }
     Subst *use_subst = &local_subst;
-    char *key = d->forall_count > 0 ? mangle_generic_member("_", m, d, subst)
-                                     : xasprintf("stone_%s_%s", m->name, d->name);
+    char *base_key = d->forall_count > 0 ? mangle_generic_member("_", m, d, subst)
+                                          : xasprintf("stone_%s_%s", m->name, d->name);
+    char *key = method_spec_key_with_signature(base_key, d);
     FuncSpec *existing = find_spec(ctx->c, key);
     if (existing) {
         free(key);
@@ -9323,8 +9463,9 @@ static FuncSpec *ensure_type_method_spec_subst(Ctx *ctx, ModuleDecl *m, MethodEn
     DefDecl *d = te->decl;
     Subst local_subst = module_subst_merge(ctx, m, subst);
     Subst *use_subst = &local_subst;
-    char *key = d->forall_count > 0 ? mangle_generic_member("_type_", m, d, subst)
-                                     : xasprintf("stone_%s_type_%s", m->name, d->name);
+    char *base_key = d->forall_count > 0 ? mangle_generic_member("_type_", m, d, subst)
+                                          : xasprintf("stone_%s_type_%s", m->name, d->name);
+    char *key = method_spec_key_with_signature(base_key, d);
     FuncSpec *existing = find_spec(ctx->c, key);
     if (existing) {
         free(key);
@@ -9355,6 +9496,725 @@ static FuncSpec *ensure_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *me) {
 
 static FuncSpec *ensure_type_method_spec(Ctx *ctx, ModuleDecl *m, MethodEntry *te) {
     return ensure_type_method_spec_subst(ctx, m, te, NULL);
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Method overloading                                                 */
+/* ------------------------------------------------------------------ */
+
+static bool overload_expr_is_int_literal(Expr *e) {
+    return e != NULL && e->kind == EX_INT;
+}
+
+static bool overload_union_accepts(Ctx *ctx, const char *union_name, const char *module_name) {
+    AliasDecl *a = program_find_alias(ctx->c->prog, union_name);
+    if (a == NULL) return false;
+    const char *saved_scope = ctx->c->scope;
+    for (int i = 0; i < a->type_count; i++) {
+        Type mt = resolve_type(ctx->c, a->types[i], NULL, a->line);
+        if ((mt.kind == TY_MODULE || mt.kind == TY_TRAIT) && strcmp(mt.name, module_name) == 0) {
+            ctx->c->scope = saved_scope;
+            return true;
+        }
+    }
+    ctx->c->scope = saved_scope;
+    return false;
+}
+
+static Subst overload_method_subst(Ctx *ctx, ModuleDecl *m, MethodEntry *me) {
+    Subst out = module_subst_merge(ctx, m, NULL);
+    ModuleDecl *owner = me->owner != NULL ? me->owner : m;
+    if (owner != m && owner->type_param_count > 0 && owner->type_arg_count > 0) {
+        for (int ti = 0; ti < owner->type_param_count && ti < owner->type_arg_count; ti++) {
+            Type at = resolve_type(ctx->c, owner->type_args[ti], &out, owner->line);
+            subst_set(&out, owner->type_params[ti], at);
+        }
+    }
+    return out;
+}
+
+static bool overload_method_param_type(Ctx *ctx, ModuleDecl *m, MethodEntry *me,
+                                       int pi, Type *out_type) {
+    DefDecl *d = me->decl;
+    const char *tn = d->params[pi].type_name;
+    for (int i = 0; i < d->forall_count; i++) {
+        if (tn != NULL && strcmp(tn, d->forall[i]) == 0) return false;
+    }
+    Subst s = overload_method_subst(ctx, m, me);
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = m->name;
+    *out_type = resolve_type(ctx->c, tn, &s, d->line);
+    ctx->c->scope = saved_scope;
+    free(s.items);
+    return true;
+}
+
+static bool overload_method_return_type(Ctx *ctx, ModuleDecl *m, MethodEntry *me, Type *out_type) {
+    DefDecl *d = me->decl;
+    if (d->return_type == NULL) {
+        *out_type = ty_void();
+        return true;
+    }
+    for (int i = 0; i < d->forall_count; i++) {
+        if (strcmp(d->return_type, d->forall[i]) == 0) return false;
+    }
+    Subst s = overload_method_subst(ctx, m, me);
+    const char *saved_scope = ctx->c->scope;
+    ctx->c->scope = m->name;
+    *out_type = resolve_type(ctx->c, d->return_type, &s, d->line);
+    ctx->c->scope = saved_scope;
+    free(s.items);
+    return true;
+}
+
+static ModuleDecl *overload_static_module(Ctx *ctx, Expr *obj) {
+    if (obj == NULL) return NULL;
+    if (obj->kind != EX_IDENT) return NULL;
+    if (ctx_find_var(ctx, obj->u.ident.name) != NULL) return NULL;
+    const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;
+    return find_module_scoped(ctx->c->prog, scope, obj->u.ident.name);
+}
+
+static MethodEntry *overload_unique_method(ModuleDecl *m, MethodEntry *entries, int count,
+                                           const char *name) {
+    (void)m;
+    MethodEntry *found = NULL;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(entries[i].name, name) != 0) continue;
+        if (found != NULL) return NULL;
+        found = &entries[i];
+    }
+    return found;
+}
+
+static int overload_find_named_param(DefDecl *d, const char *name) {
+    for (int i = 0; i < d->param_count; i++) {
+        if (strcmp(d->params[i].name, name) == 0) return i;
+    }
+    return -1;
+}
+
+static bool infer_expr_type_depth(Ctx *ctx, Expr *e, Type *out, int depth);
+
+static bool overload_arg_matches(Ctx *ctx, Expr *arg, Type pt, int depth, int *out_score) {
+    Expr *actual = arg;
+    if (actual->kind == EX_NAMED_ARG) actual = actual->u.named_arg.value;
+    Type at;
+    bool known = infer_expr_type_depth(ctx, actual, &at, depth + 1);
+    if (!known) {
+        if (actual->kind == EX_HASH_LIT && actual->u.hash_lit.count == 0) {
+            if (pt.kind != TY_HASH) return false;
+            *out_score = 2;
+            return true;
+        }
+        if (actual->kind == EX_ARRAY_LIT && actual->u.array_lit.count == 0) {
+            if (pt.kind != TY_ARRAY) return false;
+            *out_score = 2;
+            return true;
+        }
+        if (actual->kind == EX_IDENT && strcmp(actual->u.ident.name, "None") == 0) {
+            if (pt.kind != TY_OPTION) return false;
+            *out_score = 2;
+            return true;
+        }
+        if (actual->kind == EX_CALL && strcmp(actual->u.call.name, "Some") == 0) {
+            if (pt.kind != TY_OPTION) return false;
+            *out_score = 2;
+            return true;
+        }
+        if (actual->kind == EX_CALL &&
+            (strcmp(actual->u.call.name, "Ok") == 0 || strcmp(actual->u.call.name, "Err") == 0)) {
+            if (pt.kind != TY_RESULT) return false;
+            *out_score = 2;
+            return true;
+        }
+        /* Expected-type-dependent expression: leave it viable with low score. */
+        *out_score = 0;
+        return true;
+    }
+    if (type_eq(at, pt)) {
+        *out_score = 4;
+        return true;
+    }
+    if (overload_expr_is_int_literal(actual) &&
+        (pt.kind == TY_INT64 || pt.kind == TY_INT32)) {
+        *out_score = 3;
+        return true;
+    }
+    if (actual->kind == EX_FLOAT && pt.kind == TY_FLOAT64) {
+        *out_score = 3;
+        return true;
+    }
+    if (actual->kind == EX_BOOL && pt.kind == TY_BOOL) {
+        *out_score = 3;
+        return true;
+    }
+    if (at.kind == TY_MODULE && pt.kind == TY_TRAIT) {
+        ModuleDecl *am = program_find_module(ctx->c->prog, at.name);
+        if (am == NULL) return false;
+        resolve_module(ctx->c, am);
+        if (!module_includes(ctx->c, am, pt.name, 0)) return false;
+        *out_score = 1;
+        return true;
+    }
+    if (at.kind == TY_MODULE && pt.kind == TY_UNION) {
+        if (!overload_union_accepts(ctx, pt.name, at.name)) return false;
+        *out_score = 1;
+        return true;
+    }
+    return false;
+}
+
+static bool overload_function_param_type(Ctx *ctx, DefDecl *d, int pi, Type *out_type) {
+    const char *tn = d->params[pi].type_name;
+    for (int i = 0; i < d->forall_count; i++) {
+        if (tn != NULL && strcmp(tn, d->forall[i]) == 0) return false;
+    }
+    const char *saved = ctx->c->scope;
+    ctx->c->scope = NULL;
+    *out_type = resolve_type(ctx->c, tn, NULL, d->line);
+    ctx->c->scope = saved;
+    return true;
+}
+
+static bool overload_function_return_type(Ctx *ctx, DefDecl *d, Type *out_type) {
+    if (d->return_type == NULL) { *out_type = ty_void(); return true; }
+    for (int i = 0; i < d->forall_count; i++) {
+        if (strcmp(d->return_type, d->forall[i]) == 0) return false;
+    }
+    const char *saved = ctx->c->scope;
+    ctx->c->scope = NULL;
+    *out_type = resolve_type(ctx->c, d->return_type, NULL, d->line);
+    ctx->c->scope = saved;
+    return true;
+}
+
+static bool overload_score_function(Ctx *ctx, DefDecl *d, Expr **args, int argc,
+                                    int depth, int *out_score) {
+    int pc = d->param_count;
+    bool *provided = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(bool));
+    int *arg_param = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
+    for (int i = 0; i < argc; i++) arg_param[i] = -1;
+    int next_pos = 0;
+    bool ok = true;
+    for (int a = 0; a < argc && ok; a++) {
+        Expr *arg = args[a];
+        if (arg->kind == EX_NAMED_ARG) {
+            int pi = overload_find_named_param(d, arg->u.named_arg.name);
+            if (pi < 0 || provided[pi]) { ok = false; break; }
+            provided[pi] = true;
+            arg_param[a] = pi;
+        } else {
+            while (next_pos < pc && (d->params[next_pos].keyword || provided[next_pos])) next_pos++;
+            if (next_pos >= pc) { ok = false; break; }
+            provided[next_pos] = true;
+            arg_param[a] = next_pos;
+            next_pos++;
+        }
+    }
+    int missing = 0;
+    if (ok) {
+        for (int i = 0; i < pc; i++) {
+            if (provided[i]) continue;
+            if (d->params[i].default_expr == NULL) { ok = false; break; }
+            missing++;
+        }
+    }
+    int score = 0;
+    for (int a = 0; a < argc && ok; a++) {
+        int pi = arg_param[a];
+        Type pt;
+        int arg_score = 0;
+        if (!overload_function_param_type(ctx, d, pi, &pt)) {
+            arg_score = 0;
+        } else if (!overload_arg_matches(ctx, args[a], pt, depth + 1, &arg_score)) {
+            ok = false;
+            break;
+        }
+        score += arg_score;
+    }
+    if (ok) score -= missing;
+    free(provided);
+    free(arg_param);
+    if (ok) *out_score = score;
+    return ok;
+}
+
+static DefDecl *resolve_function_entry_depth(Ctx *ctx, const char *name, Expr **args,
+                                             int argc, int line, int depth) {
+    Program *prog = ctx->c->prog;
+    DefDecl *only = NULL;
+    int matches = 0;
+    for (int i = 0; i < prog->function_count; i++) {
+        if (strcmp(prog->functions[i]->name, name) != 0) continue;
+        only = prog->functions[i];
+        matches++;
+    }
+    if (matches == 0) return NULL;
+    if (matches == 1) return only;
+    if (depth > 8) fatal_line(line, "ambiguous overload for function '%s'", name);
+    DefDecl *best = NULL;
+    int best_score = -1000000;
+    bool ambiguous = false;
+    for (int i = 0; i < prog->function_count; i++) {
+        DefDecl *f = prog->functions[i];
+        if (strcmp(f->name, name) != 0) continue;
+        int score = 0;
+        if (!overload_score_function(ctx, f, args, argc, depth + 1, &score)) continue;
+        if (score > best_score) {
+            best = f;
+            best_score = score;
+            ambiguous = false;
+        } else if (score == best_score) {
+            ambiguous = true;
+        }
+    }
+    if (best == NULL) fatal_line(line, "no matching overload for function '%s'", name);
+    if (ambiguous) fatal_line(line, "ambiguous overload for function '%s'", name);
+    return best;
+}
+
+static DefDecl *resolve_function_entry(Ctx *ctx, const char *name, Expr **args,
+                                       int argc, int line) {
+    return resolve_function_entry_depth(ctx, name, args, argc, line, 0);
+}
+
+static bool function_has_zero_arg_overload(Program *prog, const char *name) {
+    for (int i = 0; i < prog->function_count; i++) {
+        DefDecl *f = prog->functions[i];
+        if (strcmp(f->name, name) != 0) continue;
+        if (f->param_count == 0) return true;
+        bool all_default = true;
+        for (int pi = 0; pi < f->param_count; pi++) {
+            if (f->params[pi].default_expr == NULL) { all_default = false; break; }
+        }
+        if (all_default) return true;
+    }
+    return false;
+}
+
+static bool overload_score_candidate(Ctx *ctx, ModuleDecl *m, MethodEntry *me,
+                                     Expr **args, int argc, int depth, int *out_score) {
+    DefDecl *d = me->decl;
+    int pc = d->param_count;
+    bool *provided = xcalloc((size_t)(pc > 0 ? pc : 1), sizeof(bool));
+    int *arg_param = xcalloc((size_t)(argc > 0 ? argc : 1), sizeof(int));
+    for (int i = 0; i < argc; i++) arg_param[i] = -1;
+    int next_pos = 0;
+    bool ok = true;
+    for (int a = 0; a < argc && ok; a++) {
+        Expr *arg = args[a];
+        if (arg->kind == EX_NAMED_ARG) {
+            int pi = overload_find_named_param(d, arg->u.named_arg.name);
+            if (pi < 0 || provided[pi]) { ok = false; break; }
+            provided[pi] = true;
+            arg_param[a] = pi;
+        } else {
+            while (next_pos < pc && (d->params[next_pos].keyword || provided[next_pos])) next_pos++;
+            if (next_pos >= pc) { ok = false; break; }
+            provided[next_pos] = true;
+            arg_param[a] = next_pos;
+            next_pos++;
+        }
+    }
+    int missing = 0;
+    if (ok) {
+        for (int i = 0; i < pc; i++) {
+            if (provided[i]) continue;
+            if (d->params[i].default_expr == NULL) { ok = false; break; }
+            missing++;
+        }
+    }
+    int score = 0;
+    for (int a = 0; a < argc && ok; a++) {
+        int pi = arg_param[a];
+        Type pt;
+        int arg_score = 0;
+        if (!overload_method_param_type(ctx, m, me, pi, &pt)) {
+            /* Generic type variable: matches any argument. */
+            arg_score = 0;
+        } else if (!overload_arg_matches(ctx, args[a], pt, depth + 1, &arg_score)) {
+            ok = false;
+            break;
+        }
+        score += arg_score;
+    }
+    if (ok) score -= missing;
+    free(provided);
+    free(arg_param);
+    if (ok) *out_score = score;
+    return ok;
+}
+
+static MethodEntry *resolve_method_entry_depth(Ctx *ctx, ModuleDecl *m, MethodEntry *entries,
+                                               int count, const char *name, Expr **args,
+                                               int argc, int line, int depth) {
+    MethodEntry *only = NULL;
+    int matches = 0;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(entries[i].name, name) != 0) continue;
+        only = &entries[i];
+        matches++;
+    }
+    if (matches == 0) return NULL;
+    if (matches == 1) return only;
+    if (depth > 8) {
+        fatal_line(line, "ambiguous overload for '%s#%s'", m->name, name);
+    }
+    MethodEntry *best = NULL;
+    int best_score = -1000000;
+    bool ambiguous = false;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(entries[i].name, name) != 0) continue;
+        int score = 0;
+        if (!overload_score_candidate(ctx, m, &entries[i], args, argc, depth + 1, &score)) continue;
+        if (score > best_score) {
+            best = &entries[i];
+            best_score = score;
+            ambiguous = false;
+        } else if (score == best_score) {
+            ambiguous = true;
+        }
+    }
+    if (best == NULL) {
+        fatal_line(line, "no matching overload for '%s#%s'", m->name, name);
+    }
+    if (ambiguous) {
+        fatal_line(line, "ambiguous overload for '%s#%s'", m->name, name);
+    }
+    return best;
+}
+
+static MethodEntry *resolve_method_entry(Ctx *ctx, ModuleDecl *m, MethodEntry *entries,
+                                         int count, const char *name, Expr **args,
+                                         int argc, int line) {
+    return resolve_method_entry_depth(ctx, m, entries, count, name, args, argc, line, 0);
+}
+
+static bool method_has_zero_arg_overload(ModuleDecl *m, MethodEntry *entries, int count,
+                                         const char *name) {
+    (void)m;
+    for (int i = 0; i < count; i++) {
+        if (strcmp(entries[i].name, name) != 0) continue;
+        DefDecl *d = entries[i].decl;
+        if (d->param_count == 0) return true;
+        bool all_default = true;
+        for (int pi = 0; pi < d->param_count; pi++) {
+            if (d->params[pi].default_expr == NULL) { all_default = false; break; }
+        }
+        if (all_default) return true;
+    }
+    return false;
+}
+
+static bool infer_stmt_list_value_type(Ctx *ctx, StmtList *list, Type *out, int depth) {
+    if (list == NULL || list->count == 0 || depth > 8) return false;
+    for (int i = list->count - 1; i >= 0; i--) {
+        Stmt *st = list->items[i];
+        if (st->kind == ST_RETURN) {
+            if (!st->u.ret.has_value) { *out = ty_void(); return true; }
+            return infer_expr_type_depth(ctx, st->u.ret.value, out, depth + 1);
+        }
+        if (st->kind == ST_EXPR) {
+            return infer_expr_type_depth(ctx, st->u.expr_stmt.expr, out, depth + 1);
+        }
+        if (st->kind == ST_ASSIGN) {
+            return infer_expr_type_depth(ctx, st->u.assign.value, out, depth + 1);
+        }
+        if (st->kind == ST_IF) {
+            for (int b = 0; b < st->u.if_stmt.branch_count; b++) {
+                if (infer_stmt_list_value_type(ctx, &st->u.if_stmt.branches[b].body, out, depth + 1)) {
+                    return true;
+                }
+            }
+            if (st->u.if_stmt.has_else) {
+                return infer_stmt_list_value_type(ctx, &st->u.if_stmt.else_body, out, depth + 1);
+            }
+            return false;
+        }
+        return false;
+    }
+    return false;
+}
+
+static bool infer_expr_type_depth(Ctx *ctx, Expr *e, Type *out, int depth) {
+    if (e == NULL || depth > 10) return false;
+    switch (e->kind) {
+        case EX_INT:
+            *out = ty_int64();
+            return true;
+        case EX_FLOAT:
+            *out = ty_float64();
+            return true;
+        case EX_BOOL:
+            *out = ty_bool();
+            return true;
+        case EX_STRING:
+            *out = ty_string();
+            return true;
+        case EX_SYMBOL:
+            *out = ty_symbol();
+            return true;
+        case EX_SELF:
+            if (ctx->module == NULL) return false;
+            *out = module_is_trait(ctx->module) ? ty_trait(ctx->module->name) : ty_module(ctx->module->name);
+            return true;
+        case EX_FIELD: {
+            if (ctx->module == NULL) return false;
+            int fi = field_index(ctx->module, e->u.field.name);
+            if (fi < 0) return false;
+            *out = resolve_decl_type(ctx->c, ctx->module, ctx->module->fields[fi].type_name,
+                                     NULL, e->line);
+            return true;
+        }
+        case EX_IDENT: {
+            Var *v = ctx_find_var(ctx, e->u.ident.name);
+            if (v != NULL) { *out = v->type; return true; }
+            if (strcmp(e->u.ident.name, "None") == 0) return false;
+            if (function_has_zero_arg_overload(ctx->c->prog, e->u.ident.name)) {
+                DefDecl *f = resolve_function_entry_depth(ctx, e->u.ident.name, NULL, 0,
+                                                          e->line, depth + 1);
+                if (f != NULL && f->forall_count == 0) {
+                    return overload_function_return_type(ctx, f, out);
+                }
+            }
+            if (ctx->has_self && ctx->module != NULL) {
+                MethodEntry *me = overload_unique_method(ctx->module, ctx->module->resolved_methods,
+                                                         ctx->module->resolved_method_count,
+                                                         e->u.ident.name);
+                if (me != NULL && (me->decl->param_count == 0 || def_params_all_optional(me->decl))) {
+                    return overload_method_return_type(ctx, ctx->module, me, out);
+                }
+            }
+            return false;
+        }
+        case EX_UNARY: {
+            if (strcmp(e->u.unary.op, "!") == 0) { *out = ty_bool(); return true; }
+            Type inner;
+            if (!infer_expr_type_depth(ctx, e->u.unary.expr, &inner, depth + 1)) return false;
+            if (!is_numeric(inner)) return false;
+            *out = inner;
+            return true;
+        }
+        case EX_BINARY: {
+            const char *op = e->u.binary.op;
+            if (strcmp(op, "&&") == 0 || strcmp(op, "||") == 0 ||
+                strcmp(op, "==") == 0 || strcmp(op, "!=") == 0 || strcmp(op, "===") == 0 ||
+                strcmp(op, "<") == 0 || strcmp(op, "<=") == 0 ||
+                strcmp(op, ">") == 0 || strcmp(op, ">=") == 0) {
+                *out = ty_bool();
+                return true;
+            }
+            if (strcmp(op, "<=>") == 0) { *out = ty_int64(); return true; }
+            Type l, r;
+            bool kl = infer_expr_type_depth(ctx, e->u.binary.left, &l, depth + 1);
+            bool kr = infer_expr_type_depth(ctx, e->u.binary.right, &r, depth + 1);
+            if (strcmp(op, "+") == 0 && kl && l.kind == TY_STRING) { *out = ty_string(); return true; }
+            if (kl && kr && type_eq(l, r)) { *out = l; return true; }
+            if (kl && is_numeric(l)) { *out = l; return true; }
+            if (kr && is_numeric(r)) { *out = r; return true; }
+            return false;
+        }
+        case EX_CALL: {
+            const char *name = e->u.call.name;
+            if (strcmp(name, "Ok") == 0 || strcmp(name, "Err") == 0 ||
+                strcmp(name, "Some") == 0) return false;
+            if (strcmp(name, "raise") == 0 || strcmp(name, "panic") == 0 ||
+                strcmp(name, "puts") == 0) { *out = ty_void(); return true; }
+            const char *qsep = NULL;
+            for (const char *scan = name; (scan = strstr(scan, "::")) != NULL; scan += 2) qsep = scan;
+            if (qsep != NULL) {
+                char *modname = xstrndup(name, (size_t)(qsep - name));
+                const char *fn = qsep + 2;
+                ModuleDecl *qm = program_find_module(ctx->c->prog, modname);
+                if (qm == NULL) {
+                    const char *scope = ctx->module ? ctx->module->name : ctx->c->scope;
+                    qm = find_module_scoped(ctx->c->prog, scope, modname);
+                }
+                free(modname);
+                if (qm != NULL) {
+                    resolve_module(ctx->c, qm);
+                    if (strcmp(fn, "new") == 0) {
+                        *out = module_is_trait(qm) ? ty_trait(qm->name) : ty_module(qm->name);
+                        return true;
+                    }
+                    MethodEntry *te = overload_unique_method(qm, qm->resolved_type_methods,
+                                                             qm->resolved_type_method_count, fn);
+                    if (te != NULL) return overload_method_return_type(ctx, qm, te, out);
+                }
+                return false;
+            }
+            DefDecl *f = resolve_function_entry_depth(ctx, name, e->u.call.args,
+                                                      e->u.call.argc, e->line, depth + 1);
+            if (f != NULL && f->forall_count == 0) {
+                return overload_function_return_type(ctx, f, out);
+            }
+            if (ctx->has_self && ctx->module != NULL) {
+                MethodEntry *me = overload_unique_method(ctx->module, ctx->module->resolved_methods,
+                                                         ctx->module->resolved_method_count, name);
+                if (me != NULL) return overload_method_return_type(ctx, ctx->module, me, out);
+            }
+            return false;
+        }
+        case EX_MEMBER: {
+            Expr *obj = e->u.member.obj;
+            const char *name = e->u.member.name;
+            if (obj->kind == EX_CALL && strcmp(obj->u.call.name, "Array") == 0 &&
+                strcmp(name, "new") == 0 && ctx_find_var(ctx, "Array") == NULL) {
+                if (obj->u.call.argc != 1) return false;
+                Type elem;
+                resolve_type_expr(ctx, obj->u.call.args[0], &elem, obj->line);
+                *out = ty_array(elem);
+                return true;
+            }
+            ModuleDecl *sm = overload_static_module(ctx, obj);
+            if (sm != NULL) {
+                resolve_module(ctx->c, sm);
+                if (strcmp(name, "new") == 0) {
+                    *out = module_is_trait(sm) ? ty_trait(sm->name) : ty_module(sm->name);
+                    return true;
+                }
+                MethodEntry *te = overload_unique_method(sm, sm->resolved_type_methods,
+                                                         sm->resolved_type_method_count, name);
+                if (te != NULL) return overload_method_return_type(ctx, sm, te, out);
+                return false;
+            }
+            Type base;
+            if (!infer_expr_type_depth(ctx, obj, &base, depth + 1)) return false;
+            if (base.kind == TY_STRING) {
+                if (strcmp(name, "length") == 0 || strcmp(name, "size") == 0 ||
+                    strcmp(name, "hash") == 0 || strcmp(name, "index_of") == 0 ||
+                    strcmp(name, "to_i") == 0 || strcmp(name, "byte_at") == 0) {
+                    *out = ty_int64();
+                    return true;
+                }
+                if (strcmp(name, "contains") == 0 || strcmp(name, "starts_with") == 0 ||
+                    strcmp(name, "ends_with") == 0 || strcmp(name, "blank?") == 0) {
+                    *out = ty_bool();
+                    return true;
+                }
+                if (strcmp(name, "substring") == 0 || strcmp(name, "strip") == 0 ||
+                    strcmp(name, "collapse_ws") == 0 || strcmp(name, "downcase") == 0 ||
+                    strcmp(name, "to_s") == 0 || strcmp(name, "to_string") == 0) {
+                    *out = ty_string();
+                    return true;
+                }
+                return false;
+            }
+            if (base.kind == TY_SYMBOL) {
+                if (strcmp(name, "to_s") == 0 || strcmp(name, "to_string") == 0) {
+                    *out = ty_string();
+                    return true;
+                }
+                return false;
+            }
+            if (base.kind == TY_ARRAY || base.kind == TY_SLICE || base.kind == TY_HASH) {
+                if (strcmp(name, "length") == 0 || strcmp(name, "size") == 0 ||
+                    strcmp(name, "count") == 0) {
+                    *out = ty_int64();
+                    return true;
+                }
+                if (strcmp(name, "empty?") == 0) { *out = ty_bool(); return true; }
+                if ((strcmp(name, "first") == 0 || strcmp(name, "last") == 0 ||
+                     strcmp(name, "pop") == 0) &&
+                    (base.kind == TY_ARRAY || base.kind == TY_SLICE)) {
+                    *out = base.args[0];
+                    return true;
+                }
+                return false;
+            }
+            if (base.kind == TY_MODULE) {
+                ModuleDecl *m = program_find_module(ctx->c->prog, base.name);
+                if (m == NULL) return false;
+                if (e->u.member.argc == 0 && !e->u.member.parens) {
+                    int fi = field_index(m, name);
+                    if (fi >= 0) {
+                        *out = resolve_decl_type(ctx->c, m, m->fields[fi].type_name, NULL, e->line);
+                        return true;
+                    }
+                }
+                MethodEntry *me = overload_unique_method(m, m->resolved_methods,
+                                                         m->resolved_method_count, name);
+                if (me != NULL) return overload_method_return_type(ctx, m, me, out);
+            }
+            return false;
+        }
+        case EX_ARRAY_LIT: {
+            if (e->u.array_lit.count == 0) return false;
+            Type elem;
+            if (!infer_expr_type_depth(ctx, e->u.array_lit.items[0], &elem, depth + 1)) return false;
+            *out = ty_array(elem);
+            return true;
+        }
+        case EX_HASH_LIT: {
+            if (e->u.hash_lit.count == 0) return false;
+            Type kt, vt;
+            if (!infer_expr_type_depth(ctx, e->u.hash_lit.keys[0], &kt, depth + 1)) return false;
+            if (!infer_expr_type_depth(ctx, e->u.hash_lit.values[0], &vt, depth + 1)) return false;
+            *out = ty_hash(kt, vt);
+            return true;
+        }
+        case EX_INDEX: {
+            Type base;
+            if (!infer_expr_type_depth(ctx, e->u.index_expr.obj, &base, depth + 1)) return false;
+            if (base.kind == TY_ARRAY || base.kind == TY_SLICE) { *out = base.args[0]; return true; }
+            if (base.kind == TY_HASH) { *out = base.args[1]; return true; }
+            if (base.kind == TY_STRING) { *out = ty_string(); return true; }
+            return false;
+        }
+        case EX_TRY:
+        case EX_NAMED_ARG: {
+            Expr *inner = e->kind == EX_TRY ? e->u.try_expr.expr : e->u.named_arg.value;
+            Type t;
+            if (!infer_expr_type_depth(ctx, inner, &t, depth + 1)) return false;
+            if (e->kind == EX_TRY) {
+                if (t.kind != TY_RESULT && t.kind != TY_OPTION) return false;
+                *out = t.args[0];
+            } else {
+                *out = t;
+            }
+            return true;
+        }
+        case EX_TERNARY: {
+            Type a, b;
+            if (infer_expr_type_depth(ctx, e->u.ternary.then_expr, &a, depth + 1)) {
+                *out = a;
+                return true;
+            }
+            if (infer_expr_type_depth(ctx, e->u.ternary.else_expr, &b, depth + 1)) {
+                *out = b;
+                return true;
+            }
+            return false;
+        }
+        case EX_IF: {
+            for (int i = 0; i < e->u.if_expr.branch_count; i++) {
+                if (infer_stmt_list_value_type(ctx, &e->u.if_expr.branches[i].body, out, depth + 1)) {
+                    return true;
+                }
+            }
+            if (e->u.if_expr.has_else) {
+                return infer_stmt_list_value_type(ctx, &e->u.if_expr.else_body, out, depth + 1);
+            }
+            return false;
+        }
+        case EX_CASE: {
+            for (int i = 0; i < e->u.case_expr.when_count; i++) {
+                if (infer_stmt_list_value_type(ctx, &e->u.case_expr.whens[i].body, out, depth + 1)) {
+                    return true;
+                }
+            }
+            if (e->u.case_expr.has_else) {
+                return infer_stmt_list_value_type(ctx, &e->u.case_expr.else_body, out, depth + 1);
+            }
+            return false;
+        }
+        case EX_ASSIGN:
+            return infer_expr_type_depth(ctx, e->u.assign_expr.value, out, depth + 1);
+        default:
+            return false;
+    }
 }
 
 static FuncSpec *ensure_block_top_spec(Ctx *ctx, DefDecl *f, BlockSpec *block) {
@@ -10743,6 +11603,16 @@ void compile_program(Program *prog, const char *out_path, bool emit_c, bool libr
             (void)resolve_type(&c, a->types[0], NULL, a->line);
         } else {
             fatal_line(a->line, "alias '%s' has no type", a->name);
+        }
+    }
+
+    for (int i = 0; i < prog->function_count; i++) {
+        for (int j = 0; j < i; j++) {
+            if (strcmp(prog->functions[i]->name, prog->functions[j]->name) != 0) continue;
+            if (defs_same_overload_signature(&c, NULL, prog->functions[i], NULL, prog->functions[j])) {
+                fatal_line(prog->functions[i]->line, "duplicate function '%s'",
+                           prog->functions[i]->name);
+            }
         }
     }
 

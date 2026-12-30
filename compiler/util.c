@@ -395,9 +395,6 @@ void program_add_module(Program *p, ModuleDecl *m) {
 }
 
 void program_add_function(Program *p, DefDecl *f) {
-    if (program_find_function(p, f->name)) {
-        fatal_line(f->line, "duplicate function '%s'", f->name);
-    }
     if (p->function_count == p->function_cap) {
         p->function_cap = p->function_cap ? p->function_cap * 2 : 8;
         p->functions = xrealloc(p->functions, sizeof(DefDecl *) * (size_t)p->function_cap);

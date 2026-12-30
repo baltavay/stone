@@ -1,0 +1,9 @@
+def same(x : Int) : Int
+  x
+end
+
+def same(y : Int) : Int
+  y
+end
+
+puts same(1)

@@ -1,0 +1,11 @@
+module Over
+  def pick(x : Option(Int)) : String
+    "i"
+  end
+
+  def pick(x : Option(String)) : String
+    "s"
+  end
+end
+
+puts Over.new.pick(None)

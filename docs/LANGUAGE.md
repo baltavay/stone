@@ -171,7 +171,8 @@ end
   `<name>.stone`, `lib.stone`, `main.stone`); `require "name/sub"` resolves
   `chips/name/src/sub.stone` (or `chips/name/src/name/sub.stone`).
 - Chips are fetched into `<project>/chips/` by `chips install`; see §5.3.
-- Duplicate module, top-level function, or alias names are compile errors.
+- Duplicate module or alias names are compile errors. Top-level functions may be
+  overloaded; duplicate overload signatures are compile errors.
 - **Top-level statements are allowed** alongside declarations, like Crystal/Ruby:
   ```stone
   puts "Hello, world!"
@@ -209,6 +210,49 @@ end
   line and start with a literal, `@field`, or non-keyword identifier:
   `greet "Bob", 2`. Evaluation and type checking are identical to `greet("Bob", 2)`.
 - `puts expr` and `puts(expr)` are builtin call forms.
+
+### 5.1.1 Function and method overloading
+
+Functions, instance methods, type methods, constructors (`initialize`) and trait
+methods may be overloaded by parameter types and arity:
+
+```stone
+def show(x : Int) : String
+  "int:#{x}"
+end
+
+def show(x : String) : String
+  "str:" + x
+end
+
+module Box
+  def put(x : Int) : String
+    "int"
+  end
+
+  def put(x : String) : String
+    "str"
+  end
+end
+```
+
+- Overloads are selected statically at the call site. Signatures match on parameter
+  count, parameter types, keyword names and generic arity; return types are not part
+  of the signature and cannot distinguish overloads.
+- Positional parameter names may differ between overloads; duplicate signatures are
+  compile errors. A defaulted parameter does not create a distinct signature from the
+  same required parameter type.
+- Selection prefers exact type matches, then integer literals fitting an integer
+  parameter, then module-to-trait/union conversions. A unique arity/type match is
+  required; ambiguous calls and calls with no matching overload are compile errors.
+- Mixin inclusion and `extend` merge overloads by signature: a module's own method
+  overrides a mixin method with the same signature, while distinct overloads coexist.
+  Two different mixins providing the same signature conflict.
+- Trait implementations and runtime trait dispatch match the overload corresponding to
+  the selected argument types.
+- Overload resolution does not use expected return type; expressions whose type cannot
+  be inferred (for example bare `None`) must match a single overload or be rejected as
+  ambiguous.
 
 ### 5.2 Generic functions
 
@@ -880,7 +924,7 @@ x : Outer::Thing = t
   it usually serves as a mixin/namespace.
 - Modules are reopened by declaring `module Name` again (including in another required
   file); fields, methods, type methods, includes, and extends are merged. Duplicate fields
-  and duplicate resolved methods are errors.
+  and duplicate method overload signatures are errors; distinct overloads coexist.
 - Modules may take type parameters: `module Box(T) ... end`. Instantiate with canonical type
   arguments in type positions and constructors: `b : Box(Int) = Box(Int).new(5)`, and call
   type methods as `Box(Int).make(...)` or `Box(Int)::make(...)`. Each distinct instantiation
