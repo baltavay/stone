@@ -2561,6 +2561,102 @@ static void module_add_orm_column_alias(ModuleDecl *m, OrmColumnAlias alias) {
     m->orm_column_aliases[m->orm_column_alias_count++] = alias;
 }
 
+static void module_add_orm_attachment(ModuleDecl *m, char *name) {
+    if (m->orm_attachment_count == m->orm_attachment_cap) {
+        m->orm_attachment_cap = m->orm_attachment_cap ? m->orm_attachment_cap * 2 : 4;
+        m->orm_attachments = xrealloc(m->orm_attachments,
+                                      sizeof(char *) * (size_t)m->orm_attachment_cap);
+    }
+    m->orm_attachments[m->orm_attachment_count++] = name;
+}
+
+static char *parse_orm_option_value(Parser *p);
+
+static void parse_orm_attachments(Parser *p, ModuleDecl *m) {
+    advance(p); /* has_one_attached */
+    bool paren = false;
+    if (cur(p)->kind == TK_LPAREN) {
+        paren = true;
+        advance(p);
+        skip_newlines(p);
+    }
+    for (;;) {
+        if (paren) skip_newlines(p);
+        if (paren && cur(p)->kind == TK_RPAREN) {
+            advance(p);
+            break;
+        }
+        if (!paren && (cur(p)->kind == TK_NEWLINE || cur(p)->kind == TK_EOF)) break;
+        if (cur(p)->kind == TK_COMMA) {
+            advance(p);
+            continue;
+        }
+        char *name = parse_orm_name_literal(p);
+        module_add_orm_attachment(m, name);
+    }
+}
+
+static void parse_orm_accepts_nested(Parser *p, ModuleDecl *m) {
+    int line = cur(p)->line;
+    advance(p); /* accepts_nested_attributes_for */
+    bool paren = false;
+    if (cur(p)->kind == TK_LPAREN) {
+        paren = true;
+        advance(p);
+        skip_newlines(p);
+    }
+    char *names[128];
+    int name_count = 0;
+    bool allow_destroy = false;
+    char *reject_if = xstrdup("all_blank");
+    for (;;) {
+        if (paren) skip_newlines(p);
+        if (paren && cur(p)->kind == TK_RPAREN) {
+            advance(p);
+            break;
+        }
+        if (!paren && (cur(p)->kind == TK_NEWLINE || cur(p)->kind == TK_EOF)) break;
+        if (cur(p)->kind == TK_COMMA) {
+            advance(p);
+            continue;
+        }
+        if (cur(p)->kind == TK_IDENT && peek(p, 1)->kind == TK_COLON) {
+            Token *opt = advance(p);
+            advance(p);
+            skip_newlines(p);
+            char *value = parse_orm_option_value(p);
+            if (strcmp(opt->text, "allow_destroy") == 0) {
+                allow_destroy = strcmp(value, "true") == 0;
+            } else if (strcmp(opt->text, "reject_if") == 0) {
+                reject_if = value;
+            } else {
+                perr(p, "unknown accepts_nested_attributes_for option '%s'", opt->text);
+            }
+            continue;
+        }
+        if (name_count >= 128) {
+            perr(p, "too many associations in accepts_nested_attributes_for");
+        }
+        names[name_count++] = parse_orm_name_literal(p);
+    }
+    for (int i = 0; i < name_count; i++) {
+        OrmAssociation *assoc = NULL;
+        for (int j = 0; j < m->orm_association_count; j++) {
+            if (strcmp(m->orm_associations[j].name, names[i]) == 0) {
+                assoc = &m->orm_associations[j];
+                break;
+            }
+        }
+        if (assoc == NULL) {
+            fatal_line(line, "accepts_nested_attributes_for references unknown association '%s' on '%s'",
+                       names[i], m->name);
+        }
+        assoc->accepts_nested = true;
+        assoc->nested_allow_destroy = allow_destroy;
+        assoc->nested_reject_if = reject_if;
+    }
+}
+
 static void module_add_orm_virtual_field(ModuleDecl *m, char *field, int line) {
     (void)line;
     if (m->orm_virtual_field_count == m->orm_virtual_field_cap) {
@@ -2659,6 +2755,7 @@ static void parse_orm_association(Parser *p, ModuleDecl *m) {
     a.counter_cache = xstrdup("");
     a.touch = xstrdup("");
     a.scope = xstrdup("");
+    a.nested_reject_if = xstrdup("all_blank");
     a.line = line;
     for (;;) {
         if (paren) skip_newlines(p);
@@ -3249,6 +3346,18 @@ static ModuleDecl *parse_module(Parser *p, const char *prefix, ParsedUnit *unit)
                    (peek(p, 1)->kind == TK_COLON || peek(p, 1)->kind == TK_LPAREN ||
                     peek(p, 1)->kind == TK_STRING)) {
             parse_orm_virtual(p, m);
+            skip_newlines(p);
+        } else if (cur(p)->kind == TK_IDENT &&
+                   strcmp(cur(p)->text, "has_one_attached") == 0 &&
+                   (peek(p, 1)->kind == TK_COLON || peek(p, 1)->kind == TK_STRING ||
+                    peek(p, 1)->kind == TK_LPAREN)) {
+            parse_orm_attachments(p, m);
+            skip_newlines(p);
+        } else if (cur(p)->kind == TK_IDENT &&
+                   strcmp(cur(p)->text, "accepts_nested_attributes_for") == 0 &&
+                   (peek(p, 1)->kind == TK_COLON || peek(p, 1)->kind == TK_STRING ||
+                    peek(p, 1)->kind == TK_LPAREN)) {
+            parse_orm_accepts_nested(p, m);
             skip_newlines(p);
         } else if (cur(p)->kind == TK_IDENT &&
                    strcmp(cur(p)->text, "scope") == 0 &&

@@ -328,6 +328,9 @@ typedef struct OrmAssociation {
     bool optional;
     bool validate;
     bool autosave;
+    bool accepts_nested;
+    bool nested_allow_destroy;
+    char *nested_reject_if;
     int line;
 } OrmAssociation;
 
@@ -385,6 +388,9 @@ typedef struct ModuleDecl {
     OrmColumnAlias *orm_column_aliases;
     int orm_column_alias_count;
     int orm_column_alias_cap;
+    char **orm_attachments;
+    int orm_attachment_count;
+    int orm_attachment_cap;
     char **orm_virtual_fields;
     int orm_virtual_field_count;
     int orm_virtual_field_cap;

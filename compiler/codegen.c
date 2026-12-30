@@ -1295,6 +1295,11 @@ static ModuleDecl *orm_find_sti_base(Compiler *c, ModuleDecl *m, int depth) {
     return NULL;
 }
 
+static const char *orm_record_type_name(Compiler *c, ModuleDecl *m) {
+    ModuleDecl *base = orm_find_sti_base(c, m, 0);
+    return base != NULL ? base->name : m->name;
+}
+
 static char *orm_model_table_name(Compiler *c, ModuleDecl *m) {
     ModuleDecl *base = orm_find_sti_base(c, m, 0);
     if (base != NULL) return orm_module_table_name(base);
@@ -1535,7 +1540,7 @@ static char *orm_sql_string_literal(const char *text) {
     return out ? out : xstrdup("''");
 }
 
-static void orm_emit_assoc_condition(StrBuf *expr, ModuleDecl *m,
+static void orm_emit_assoc_condition(StrBuf *expr, Compiler *c, ModuleDecl *m,
     OrmFieldInfo *fields, int field_count, OrmFieldInfo *owner_pk,
     OrmAssociation *a, const char *fk_col) {
     const char *type_col = "";
@@ -1570,7 +1575,7 @@ static void orm_emit_assoc_condition(StrBuf *expr, ModuleDecl *m,
         sb_puts(expr, " + \" and \" + ");
         orm_emit_quote_ident_call(expr, type_col);
         sb_puts(expr, " + \" = \" + Mountain::ORM.sql_value(");
-        orm_sb_quote(expr, m->name);
+        orm_sb_quote(expr, orm_record_type_name(c, m));
         sb_putc(expr, ')');
     }
     if (a->scope != NULL && a->scope[0] != '\0') {
@@ -1664,7 +1669,7 @@ static bool orm_emit_through_condition(StrBuf *expr, Compiler *c, ModuleDecl *m,
     if (ta->as != NULL && ta->as[0] != '\0') {
         char *type_col = (ta->foreign_type && ta->foreign_type[0])
             ? xstrdup(ta->foreign_type) : xasprintf("%s_type", ta->as);
-        char *qlit = orm_sql_string_literal(m->name);
+        char *qlit = orm_sql_string_literal(orm_record_type_name(c, m));
         char *qcol = orm_ident_sql(type_col);
         sb_puts(&ls, " and ");
         sb_puts(&ls, qcol);
@@ -1778,6 +1783,194 @@ static bool orm_assoc_has_dependent(OrmAssociation *a) {
 
 static bool orm_assoc_has_counter(OrmAssociation *a) {
     return a->counter_cache != NULL && a->counter_cache[0] != '\0';
+}
+
+static void orm_emit_field_string_expr(StrBuf *sb, OrmFieldInfo *f) {
+    if (f == NULL) {
+        sb_puts(sb, "\"\"");
+        return;
+    }
+    if (f->kind == 1) {
+        sb_puts(sb, "Mountain::ORM.int_to_str(@");
+        sb_puts(sb, f->name);
+        sb_puts(sb, ")");
+    } else if (f->kind == 2) {
+        sb_puts(sb, "Mountain::ORM.bool_to_str(@");
+        sb_puts(sb, f->name);
+        sb_puts(sb, ")");
+    } else if (f->kind == 3) {
+        sb_puts(sb, "Mountain::ORM.float_to_str(@");
+        sb_puts(sb, f->name);
+        sb_puts(sb, ")");
+    } else {
+        sb_puts(sb, "@");
+        sb_puts(sb, f->name);
+    }
+}
+
+static void orm_emit_nested_helper(StrBuf *sb, Compiler *c, ModuleDecl *m,
+    OrmAssociation *assoc, OrmFieldInfo *fields, int field_count, int pk_index) {
+    (void)field_count;
+    if (strcmp(assoc->kind, "has_many") != 0) {
+        fatal_line(assoc->line, "accepts_nested_attributes_for '%s' requires has_many on '%s'",
+                   assoc->name, m->name);
+    }
+    if (assoc->through != NULL && assoc->through[0] != '\0') {
+        fatal_line(assoc->line, "accepts_nested_attributes_for '%s' does not support through associations",
+                   assoc->name);
+    }
+    if (assoc->scope != NULL && assoc->scope[0] != '\0') {
+        fatal_line(assoc->line, "accepts_nested_attributes_for '%s' does not support scope",
+                   assoc->name);
+    }
+    char *target = orm_association_target(c, m, assoc);
+    bool polymorphic = assoc->as != NULL && assoc->as[0] != '\0';
+    char *fk_col = polymorphic
+        ? ((assoc->foreign_key != NULL && assoc->foreign_key[0] != '\0')
+            ? xstrdup(assoc->foreign_key) : xasprintf("%s_id", assoc->as))
+        : orm_assoc_fk_field(m, assoc);
+    char *type_col = polymorphic
+        ? ((assoc->foreign_type != NULL && assoc->foreign_type[0] != '\0')
+            ? xstrdup(assoc->foreign_type) : xasprintf("%s_type", assoc->as))
+        : xstrdup("");
+    const char *owner_type = orm_record_type_name(c, m);
+    bool reject_blank = assoc->nested_reject_if == NULL ||
+                        strcmp(assoc->nested_reject_if, "all_blank") == 0;
+
+    orm_sb_putf(sb, "  def __orm_save_nested_%s(group : Mountain::ParameterGroup) : Bool\n", assoc->name);
+    sb_puts(sb, "    ok = true\n");
+    sb_puts(sb, "    group.groups(");
+    char *key = xasprintf("%s_attributes", assoc->name);
+    orm_sb_quote(sb, key);
+    sb_puts(sb, ").each do |row|\n");
+    sb_puts(sb, "      id = row.int(\"id\", 0)\n");
+    sb_puts(sb, "      if row.destroy_param?\n");
+    if (assoc->nested_allow_destroy) {
+        sb_puts(sb, "        if id > 0\n");
+        sb_puts(sb, "          child = ");
+        sb_puts(sb, target);
+        sb_puts(sb, ".find(id)\n");
+        sb_puts(sb, "          owned = child.persisted?\n");
+        sb_puts(sb, "          owned = owned && child.attributes[");
+        orm_sb_quote(sb, fk_col);
+        sb_puts(sb, "] == ");
+        orm_emit_field_string_expr(sb, &fields[pk_index]);
+        sb_puts(sb, "\n");
+        if (polymorphic) {
+            sb_puts(sb, "          owned = owned && child.attributes[");
+            orm_sb_quote(sb, type_col);
+            sb_puts(sb, "] == ");
+            orm_sb_quote(sb, owner_type);
+            sb_puts(sb, "\n");
+        }
+        sb_puts(sb, "          if owned\n");
+        sb_puts(sb, "            if child.destroy == false\n");
+        sb_puts(sb, "              ok = false\n");
+        sb_puts(sb, "            end\n");
+        sb_puts(sb, "          end\n");
+        sb_puts(sb, "        end\n");
+    }
+    sb_puts(sb, "        next\n");
+    sb_puts(sb, "      end\n");
+    sb_puts(sb, "      child = ");
+    sb_puts(sb, target);
+    sb_puts(sb, ".new\n");
+    sb_puts(sb, "      owned = true\n");
+    sb_puts(sb, "      if id > 0\n");
+    sb_puts(sb, "        child = ");
+    sb_puts(sb, target);
+    sb_puts(sb, ".find(id)\n");
+    sb_puts(sb, "        owned = child.persisted?\n");
+    sb_puts(sb, "        owned = owned && child.attributes[");
+    orm_sb_quote(sb, fk_col);
+    sb_puts(sb, "] == ");
+    orm_emit_field_string_expr(sb, &fields[pk_index]);
+    sb_puts(sb, "\n");
+    if (polymorphic) {
+        sb_puts(sb, "        owned = owned && child.attributes[");
+        orm_sb_quote(sb, type_col);
+        sb_puts(sb, "] == ");
+        orm_sb_quote(sb, owner_type);
+        sb_puts(sb, "\n");
+    }
+    sb_puts(sb, "      end\n");
+    sb_puts(sb, "      if owned == false\n");
+    sb_puts(sb, "        next\n");
+    sb_puts(sb, "      end\n");
+    sb_puts(sb, "      if id <= 0\n");
+    if (reject_blank) {
+        sb_puts(sb, "        if row.content? == false\n");
+        sb_puts(sb, "          next\n");
+        sb_puts(sb, "        end\n");
+    }
+    sb_puts(sb, "        child.assign_attributes({");
+    orm_sb_quote(sb, fk_col);
+    sb_puts(sb, " => ");
+    orm_emit_field_string_expr(sb, &fields[pk_index]);
+    if (polymorphic) {
+        sb_puts(sb, ", ");
+        orm_sb_quote(sb, type_col);
+        sb_puts(sb, " => ");
+        orm_sb_quote(sb, owner_type);
+    }
+    sb_puts(sb, "})\n");
+    sb_puts(sb, "      end\n");
+    sb_puts(sb, "      if child.save(row) == false\n");
+    sb_puts(sb, "        ok = false\n");
+    sb_puts(sb, "      end\n");
+    sb_puts(sb, "    end\n");
+    sb_puts(sb, "    ok\n");
+    sb_puts(sb, "  end\n");
+    free(key);
+    free(target);
+    free(fk_col);
+    free(type_col);
+}
+
+static void orm_emit_nested_attributes_methods(StrBuf *sb, Compiler *c,
+    ModuleDecl *m, OrmFieldInfo *fields, int field_count, int pk_index,
+    ModuleDecl *sti_base) {
+    const char *accepted[256];
+    int accepted_count = 0;
+    for (int i = 0; i < m->orm_association_count; i++) {
+        OrmAssociation *assoc = &m->orm_associations[i];
+        if (!assoc->accepts_nested) continue;
+        if (accepted_count >= 256) {
+            fatal_line(assoc->line, "too many accepts_nested_attributes_for declarations on '%s'",
+                       m->name);
+        }
+        orm_emit_nested_helper(sb, c, m, assoc, fields, field_count, pk_index);
+        accepted[accepted_count++] = assoc->name;
+    }
+    if (sti_base != NULL) {
+        for (int i = 0; i < sti_base->orm_association_count; i++) {
+            OrmAssociation *assoc = &sti_base->orm_associations[i];
+            if (!assoc->accepts_nested) continue;
+            bool duplicate = false;
+            for (int j = 0; j < accepted_count; j++) {
+                if (strcmp(accepted[j], assoc->name) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            if (accepted_count >= 256) {
+                fatal_line(assoc->line, "too many accepts_nested_attributes_for declarations on '%s'",
+                           m->name);
+            }
+            accepted[accepted_count++] = assoc->name;
+        }
+    }
+    if (accepted_count == 0) return;
+    sb_puts(sb, "  def __orm_save_nested_attributes(group : Mountain::ParameterGroup) : Bool\n");
+    sb_puts(sb, "    ok = true\n");
+    for (int i = 0; i < accepted_count; i++) {
+        orm_sb_putf(sb, "    if __orm_save_nested_%s(group) == false\n", accepted[i]);
+        sb_puts(sb, "      ok = false\n");
+        sb_puts(sb, "    end\n");
+    }
+    sb_puts(sb, "    ok\n");
+    sb_puts(sb, "  end\n");
 }
 
 static bool orm_assoc_has_touch(OrmAssociation *a) {
@@ -2067,6 +2260,35 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
         orm_sb_putf(&sb, "    \"\"\n");
     }
     orm_sb_putf(&sb, "  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_record_type_name : String\n    ");
+    orm_sb_quote(&sb, orm_record_type_name(c, m));
+    orm_sb_putf(&sb, "\n  end\n");
+
+    orm_sb_putf(&sb, "  def __orm_attachment_names : Array(String)\n    [");
+    bool first_attachment = true;
+    for (int i = 0; i < m->orm_attachment_count; i++) {
+        if (!first_attachment) sb_puts(&sb, ", ");
+        orm_sb_quote(&sb, m->orm_attachments[i]);
+        first_attachment = false;
+    }
+    ModuleDecl *attachment_base = is_sti_sub ? sti_base : NULL;
+    if (attachment_base != NULL) {
+        for (int i = 0; i < attachment_base->orm_attachment_count; i++) {
+            bool duplicate = false;
+            for (int j = 0; j < m->orm_attachment_count; j++) {
+                if (strcmp(m->orm_attachments[j], attachment_base->orm_attachments[i]) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            if (!first_attachment) sb_puts(&sb, ", ");
+            orm_sb_quote(&sb, attachment_base->orm_attachments[i]);
+            first_attachment = false;
+        }
+    }
+    orm_sb_putf(&sb, "]\n  end\n");
 
     bool has_zero_initialize = false;
     for (int mi = 0; mi < m->method_count; mi++) {
@@ -2389,7 +2611,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
             if (is_through) {
                 orm_emit_through_condition(&cond, c, m, fields, field_count, owner_pk, assoc, target_mod);
             } else {
-                orm_emit_assoc_condition(&cond, m, fields, field_count, owner_pk, assoc, fk);
+                orm_emit_assoc_condition(&cond, c, m, fields, field_count, owner_pk, assoc, fk);
             }
             char *cond_src = sb_take(&cond);
             if (strcmp(assoc->kind, "has_many") == 0) {
@@ -2438,7 +2660,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                 if (assoc->through != NULL && assoc->through[0] != '\0') {
                     orm_emit_through_condition(&cond, c, m, fields, field_count, owner_pk, assoc, target_mod);
                 } else {
-                    orm_emit_assoc_condition(&cond, m, fields, field_count, owner_pk, assoc, fk);
+                    orm_emit_assoc_condition(&cond, c, m, fields, field_count, owner_pk, assoc, fk);
                 }
                 char *cond_src = sb_take(&cond);
                 bool is_destroy = strcmp(dep, "destroy") == 0;
@@ -2571,6 +2793,9 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
             sb_puts(&sb, "  end\n");
         }
     }
+
+    orm_emit_nested_attributes_methods(&sb, c, m, fields, field_count, pk_index,
+                                       is_sti_sub ? sti_base : NULL);
 
     orm_sb_putf(&sb, "end\n");
 

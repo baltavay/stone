@@ -365,6 +365,15 @@ void program_add_module(Program *p, ModuleDecl *m) {
             }
             existing->orm_column_aliases[existing->orm_column_alias_count++] = m->orm_column_aliases[i];
         }
+        for (int i = 0; i < m->orm_attachment_count; i++) {
+            if (existing->orm_attachment_count == existing->orm_attachment_cap) {
+                existing->orm_attachment_cap = existing->orm_attachment_cap
+                    ? existing->orm_attachment_cap * 2 : 4;
+                existing->orm_attachments = xrealloc(existing->orm_attachments,
+                    sizeof(char *) * (size_t)existing->orm_attachment_cap);
+            }
+            existing->orm_attachments[existing->orm_attachment_count++] = m->orm_attachments[i];
+        }
         for (int i = 0; i < m->orm_virtual_field_count; i++) {
             if (existing->orm_virtual_field_count == existing->orm_virtual_field_cap) {
                 existing->orm_virtual_field_cap = existing->orm_virtual_field_cap
