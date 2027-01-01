@@ -370,7 +370,7 @@ void program_add_module(Program *p, ModuleDecl *m) {
                 existing->orm_attachment_cap = existing->orm_attachment_cap
                     ? existing->orm_attachment_cap * 2 : 4;
                 existing->orm_attachments = xrealloc(existing->orm_attachments,
-                    sizeof(char *) * (size_t)existing->orm_attachment_cap);
+                    sizeof(OrmAttachment) * (size_t)existing->orm_attachment_cap);
             }
             existing->orm_attachments[existing->orm_attachment_count++] = m->orm_attachments[i];
         }

@@ -2561,18 +2561,26 @@ static void module_add_orm_column_alias(ModuleDecl *m, OrmColumnAlias alias) {
     m->orm_column_aliases[m->orm_column_alias_count++] = alias;
 }
 
-static void module_add_orm_attachment(ModuleDecl *m, char *name) {
+static void module_add_orm_attachment(ModuleDecl *m, char *name, char *variant, int line) {
+    for (int i = 0; i < m->orm_attachment_count; i++) {
+        if (strcmp(m->orm_attachments[i].name, name) == 0) {
+            m->orm_attachments[i].variant = variant;
+            m->orm_attachments[i].line = line;
+            return;
+        }
+    }
     if (m->orm_attachment_count == m->orm_attachment_cap) {
         m->orm_attachment_cap = m->orm_attachment_cap ? m->orm_attachment_cap * 2 : 4;
         m->orm_attachments = xrealloc(m->orm_attachments,
-                                      sizeof(char *) * (size_t)m->orm_attachment_cap);
+                                      sizeof(OrmAttachment) * (size_t)m->orm_attachment_cap);
     }
-    m->orm_attachments[m->orm_attachment_count++] = name;
+    m->orm_attachments[m->orm_attachment_count++] = (OrmAttachment){ name, variant, line };
 }
 
 static char *parse_orm_option_value(Parser *p);
 
 static void parse_orm_attachments(Parser *p, ModuleDecl *m) {
+    int line = cur(p)->line;
     advance(p); /* has_one_attached */
     bool paren = false;
     if (cur(p)->kind == TK_LPAREN) {
@@ -2580,6 +2588,9 @@ static void parse_orm_attachments(Parser *p, ModuleDecl *m) {
         advance(p);
         skip_newlines(p);
     }
+    char *names[128];
+    int name_count = 0;
+    char *variant = xstrdup("");
     for (;;) {
         if (paren) skip_newlines(p);
         if (paren && cur(p)->kind == TK_RPAREN) {
@@ -2591,9 +2602,27 @@ static void parse_orm_attachments(Parser *p, ModuleDecl *m) {
             advance(p);
             continue;
         }
-        char *name = parse_orm_name_literal(p);
-        module_add_orm_attachment(m, name);
+        if (cur(p)->kind == TK_IDENT && peek(p, 1)->kind == TK_COLON) {
+            Token *opt = advance(p);
+            advance(p);
+            skip_newlines(p);
+            char *value = parse_orm_option_value(p);
+            if (strcmp(opt->text, "variant") == 0) {
+                variant = value;
+            } else {
+                perr(p, "unknown has_one_attached option '%s'", opt->text);
+            }
+            continue;
+        }
+        if (name_count >= 128) {
+            perr(p, "too many attachments in has_one_attached");
+        }
+        names[name_count++] = parse_orm_name_literal(p);
     }
+    for (int i = 0; i < name_count; i++) {
+        module_add_orm_attachment(m, names[i], xstrdup(variant), line);
+    }
+    free(variant);
 }
 
 static void parse_orm_accepts_nested(Parser *p, ModuleDecl *m) {

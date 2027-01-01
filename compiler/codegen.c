@@ -2269,7 +2269,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     bool first_attachment = true;
     for (int i = 0; i < m->orm_attachment_count; i++) {
         if (!first_attachment) sb_puts(&sb, ", ");
-        orm_sb_quote(&sb, m->orm_attachments[i]);
+        orm_sb_quote(&sb, m->orm_attachments[i].name);
         first_attachment = false;
     }
     ModuleDecl *attachment_base = is_sti_sub ? sti_base : NULL;
@@ -2277,18 +2277,53 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
         for (int i = 0; i < attachment_base->orm_attachment_count; i++) {
             bool duplicate = false;
             for (int j = 0; j < m->orm_attachment_count; j++) {
-                if (strcmp(m->orm_attachments[j], attachment_base->orm_attachments[i]) == 0) {
+                if (strcmp(m->orm_attachments[j].name, attachment_base->orm_attachments[i].name) == 0) {
                     duplicate = true;
                     break;
                 }
             }
             if (duplicate) continue;
             if (!first_attachment) sb_puts(&sb, ", ");
-            orm_sb_quote(&sb, attachment_base->orm_attachments[i]);
+            orm_sb_quote(&sb, attachment_base->orm_attachments[i].name);
             first_attachment = false;
         }
     }
     orm_sb_putf(&sb, "]\n  end\n");
+
+    for (int i = 0; i < m->orm_attachment_count; i++) {
+        OrmAttachment *att = &m->orm_attachments[i];
+        const char *variant = att->variant ? att->variant : "";
+        orm_sb_putf(&sb, "  def %s : String\n    __orm_attachment_url(", att->name);
+        orm_sb_quote(&sb, att->name);
+        sb_puts(&sb, ", ");
+        orm_sb_quote(&sb, variant);
+        sb_puts(&sb, ")\n  end\n");
+        orm_sb_putf(&sb, "  def %s(variant : String) : String\n    __orm_attachment_url(", att->name);
+        orm_sb_quote(&sb, att->name);
+        sb_puts(&sb, ", variant)\n  end\n");
+    }
+    if (attachment_base != NULL) {
+        for (int i = 0; i < attachment_base->orm_attachment_count; i++) {
+            OrmAttachment *att = &attachment_base->orm_attachments[i];
+            bool duplicate = false;
+            for (int j = 0; j < m->orm_attachment_count; j++) {
+                if (strcmp(m->orm_attachments[j].name, att->name) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
+            const char *variant = att->variant ? att->variant : "";
+            orm_sb_putf(&sb, "  def %s : String\n    __orm_attachment_url(", att->name);
+            orm_sb_quote(&sb, att->name);
+            sb_puts(&sb, ", ");
+            orm_sb_quote(&sb, variant);
+            sb_puts(&sb, ")\n  end\n");
+            orm_sb_putf(&sb, "  def %s(variant : String) : String\n    __orm_attachment_url(", att->name);
+            orm_sb_quote(&sb, att->name);
+            sb_puts(&sb, ", variant)\n  end\n");
+        }
+    }
 
     bool has_zero_initialize = false;
     for (int mi = 0; mi < m->method_count; mi++) {

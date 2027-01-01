@@ -334,6 +334,12 @@ typedef struct OrmAssociation {
     int line;
 } OrmAssociation;
 
+typedef struct OrmAttachment {
+    char *name;
+    char *variant;
+    int line;
+} OrmAttachment;
+
 typedef struct OrmColumnAlias {
     char *field_name;
     char *column_name;
@@ -388,7 +394,7 @@ typedef struct ModuleDecl {
     OrmColumnAlias *orm_column_aliases;
     int orm_column_alias_count;
     int orm_column_alias_cap;
-    char **orm_attachments;
+    OrmAttachment *orm_attachments;
     int orm_attachment_count;
     int orm_attachment_cap;
     char **orm_virtual_fields;
