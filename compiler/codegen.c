@@ -1998,9 +1998,9 @@ static void orm_add_relation_scope_method(Compiler *c, ModuleDecl *m, OrmScope *
     sb_puts(&src, m->name);
     sb_puts(&src, ")\n    self.where(");
     orm_sb_quote(&src, sc->conditions ? sc->conditions : "");
-    sb_puts(&src, ", ");
+    sb_puts(&src, ").order(");
     orm_sb_quote(&src, sc->order ? sc->order : "");
-    orm_sb_putf(&src, ", %d, %d)\n  end\nend\n", sc->limit, sc->offset);
+    orm_sb_putf(&src, ").limit(%d).offset(%d)\n  end\nend\n", sc->limit, sc->offset);
     char *src_s = sb_take(&src);
     ParsedUnit *unit = parse_source(src_s, "<orm-scope>");
     free(src_s);
@@ -2527,21 +2527,47 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
     orm_sb_putf(&sb, "  def self.find_or_create_by(attrs : Hash(String, String)) : %s\n", m->name);
     orm_sb_putf(&sb, "    m = %s.find_or_initialize_by(attrs)\n    m.save() if m.new_record?\n    m\n  end\n", m->name);
 
-    orm_sb_putf(&sb, "  def self.where(conditions : String = \"\", order : String = \"\", limit : Int = 0, offset : Int = 0) : Mountain::Relation(%s)\n", m->name);
-    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(conditions, order, limit, offset)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(conditions : String = \"\") : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(conditions)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(attrs : Hash(String, String)) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(Mountain::ORM.conditions_sql(attrs))\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(conditions : String, value : String) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(Mountain::ORM.bind_positional(conditions, [value]))\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(conditions : String, value : Int) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(Mountain::ORM.bind_positional(conditions, [Mountain::ORM.int_to_str(value)]))\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(conditions : String, value : Bool) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(Mountain::ORM.bind_positional(conditions, [Mountain::ORM.bool_to_str(value)]))\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(conditions : String, value : Float) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(Mountain::ORM.bind_positional(conditions, [Mountain::ORM.float_to_str(value)]))\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(conditions : String, values : Array(String)) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(Mountain::ORM.bind_positional(conditions, values))\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where(conditions : String, bindings : Hash(String, String)) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(Mountain::ORM.bind_named(conditions, bindings))\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where_not(conditions : String) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(\"\").where_not(conditions)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where_not(attrs : Hash(String, String)) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(\"\").where_not(attrs)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where_in(column : String, values : Array(String)) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(\"\").where_in(column, values)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where_in(column : String, values : Array(Int)) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(\"\").where_in(column, values)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where_null(column : String) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(\"\").where_null(column)\n  end\n", m->name);
+    orm_sb_putf(&sb, "  def self.where_not_null(column : String) : Mountain::Relation(%s)\n", m->name);
+    orm_sb_putf(&sb, "    Mountain::Relation(%s).new(\"\").where_not_null(column)\n  end\n", m->name);
     orm_sb_putf(&sb, "  def self.page(value : Int = 1) : Mountain::Relation(%s)\n    %s.all().page(value)\n  end\n", m->name, m->name);
 
     orm_sb_putf(&sb, "  def self.where_attributes(attrs : Hash(String, String), order : String = \"\", limit : Int = 0, offset : Int = 0) : Mountain::Relation(%s)\n", m->name);
-    orm_sb_putf(&sb, "    %s.where(Mountain::ORM.conditions_sql(attrs), order, limit, offset)\n  end\n", m->name);
+    orm_sb_putf(&sb, "    %s.where(attrs).order(order).limit(limit).offset(offset)\n  end\n", m->name);
 
     orm_sb_putf(&sb, "  def self.all(order : String = \"\") : Mountain::Relation(%s)\n", m->name);
-    orm_sb_putf(&sb, "    %s.where(\"\", order, 0, 0)\n  end\n", m->name);
+    orm_sb_putf(&sb, "    %s.where(\"\").order(order)\n  end\n", m->name);
 
     orm_sb_putf(&sb, "  def self.first(order : String = \"\") : %s\n", m->name);
-    orm_sb_putf(&sb, "    return %s.where(\"\", order, 1, 0).first()\n  end\n", m->name, m->name);
+    orm_sb_putf(&sb, "    return %s.where(\"\").order(order).limit(1).first()\n  end\n", m->name, m->name);
 
     orm_sb_putf(&sb, "  def self.last(order : String = \"\") : %s\n", m->name);
-    orm_sb_putf(&sb, "    return %s.where(\"\", order, 0, 0).last()\n  end\n", m->name, m->name);
+    orm_sb_putf(&sb, "    return %s.where(\"\").order(order).last()\n  end\n", m->name, m->name);
     orm_sb_putf(&sb, "  def self.count(conditions : String = \"\") : Int\n    Mountain::ORM.count_records(");
     orm_sb_quote(&sb, table);
     orm_sb_putf(&sb, ", Mountain::ORM.and_conditions(%s.__orm_scope_conditions(), conditions))\n  end\n", m->name);
@@ -2561,9 +2587,9 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
         if (!orm_has_method(m, sc->name, true)) {
             orm_sb_putf(&sb, "  def self.%s : Mountain::Relation(%s)\n    %s.where(", sc->name, m->name, m->name);
             orm_sb_quote(&sb, sc->conditions ? sc->conditions : "");
-            sb_puts(&sb, ", ");
+            sb_puts(&sb, ").order(");
             orm_sb_quote(&sb, sc->order ? sc->order : "");
-            orm_sb_putf(&sb, ", %d, %d)\n  end\n", sc->limit, sc->offset);
+            orm_sb_putf(&sb, ").limit(%d).offset(%d)\n  end\n", sc->limit, sc->offset);
         }
         orm_add_relation_scope_method(c, m, sc);
     }
@@ -2584,9 +2610,9 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                 if (!orm_has_method(m, sc->name, true)) {
                     orm_sb_putf(&sb, "  def self.%s : Mountain::Relation(%s)\n    %s.where(", sc->name, m->name, m->name);
                     orm_sb_quote(&sb, sc->conditions ? sc->conditions : "");
-                    sb_puts(&sb, ", ");
+                    sb_puts(&sb, ").order(");
                     orm_sb_quote(&sb, sc->order ? sc->order : "");
-                    orm_sb_putf(&sb, ", %d, %d)\n  end\n", sc->limit, sc->offset);
+                    orm_sb_putf(&sb, ").limit(%d).offset(%d)\n  end\n", sc->limit, sc->offset);
                 }
                 orm_add_relation_scope_method(c, m, sc);
             }
@@ -2652,11 +2678,11 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
             if (strcmp(assoc->kind, "has_many") == 0) {
                 orm_sb_putf(&sb, "  def %s : Mountain::Relation(%s)\n    %s.where(", assoc->name, target, target);
                 sb_puts(&sb, cond_src ? cond_src : "\"\"");
-                sb_puts(&sb, ", \"\", 0, 0)\n  end\n");
+                sb_puts(&sb, ")\n  end\n");
             } else {
                 orm_sb_putf(&sb, "  def %s : %s\n    %s.where(", assoc->name, target, target);
                 sb_puts(&sb, cond_src ? cond_src : "\"\"");
-                sb_puts(&sb, ", \"\", 1, 0).first()\n  end\n");
+                sb_puts(&sb, ").first()\n  end\n");
             }
             free(cond_src);
             if (orm_assoc_has_dependent(assoc)) need_before_destroy = true;
@@ -2706,7 +2732,7 @@ static void inject_orm_model(Compiler *c, ModuleDecl *m, int own_field_count) {
                 if (is_destroy || is_delete) {
                     orm_sb_putf(&sb, "    rows_%d = %s.where(", ai, target);
                     sb_puts(&sb, cond_src ? cond_src : "\"\"");
-                    orm_sb_putf(&sb, ", \"\", 0, 0).to_a()\n    i_%d = 0\n    while i_%d < rows_%d.length\n      child_%d = rows_%d[i_%d]\n      if child_%d.persisted?\n", ai, ai, ai, ai, ai, ai, ai);
+                    orm_sb_putf(&sb, ").to_a()\n    i_%d = 0\n    while i_%d < rows_%d.length\n      child_%d = rows_%d[i_%d]\n      if child_%d.persisted?\n", ai, ai, ai, ai, ai, ai, ai);
                     orm_sb_putf(&sb, "        if !child_%d.%s()\n          ok = false\n        end\n",
                                 ai, is_destroy ? "destroy" : "delete");
                     orm_sb_putf(&sb, "      end\n      i_%d = i_%d + 1\n    end\n", ai, ai);
@@ -3369,6 +3395,7 @@ static const RuntimeDef RUNTIME_DEFS[] = {
     { "stone_int_to_str", TYG_PTR, 1, { TYG_I64, 0, 0, 0 } },
     { "stone_float_to_str", TYG_PTR, 1, { TYG_F64, 0, 0, 0 } },
     { "stone_bool_to_str", TYG_PTR, 1, { TYG_I8, 0, 0, 0 } },
+    { "stone_bool_to_sql_str", TYG_PTR, 1, { TYG_I8, 0, 0, 0 } },
     { "stone_puts_str", TYG_VOID, 1, { TYG_PTR, 0, 0, 0 } },
     { "stone_puts_i64", TYG_VOID, 1, { TYG_I64, 0, 0, 0 } },
     { "stone_puts_f64", TYG_VOID, 1, { TYG_F64, 0, 0, 0 } },
@@ -4651,6 +4678,30 @@ static CVal compile_array_lit(Ctx *ctx, Expr *e, Type *expected) {
     return cval(load_local(ctx, arrloc, TYG_PTR), ty_array(elem));
 }
 
+static CVal hash_string_value(Ctx *ctx, CVal v, int line) {
+    if (v.type.kind == TY_STRING) return v;
+    if (v.type.kind == TY_SYMBOL) return cval(v.val, ty_string());
+    tyg_val args[1];
+    if (v.type.kind == TY_INT64) {
+        args[0] = v.val;
+        return cval(runtime_call(ctx, "stone_int_to_str", args, 1), ty_string());
+    }
+    if (v.type.kind == TY_INT32) {
+        args[0] = convert(ctx, TYG_SEXT, TYG_I64, v.val);
+        return cval(runtime_call(ctx, "stone_int_to_str", args, 1), ty_string());
+    }
+    if (v.type.kind == TY_FLOAT64) {
+        args[0] = v.val;
+        return cval(runtime_call(ctx, "stone_float_to_str", args, 1), ty_string());
+    }
+    if (v.type.kind == TY_BOOL) {
+        args[0] = v.val;
+        return cval(runtime_call(ctx, "stone_bool_to_sql_str", args, 1), ty_string());
+    }
+    fatal_line(line, "cannot convert %s to String in hash literal", type_str(v.type));
+    return v;
+}
+
 static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected) {
     Type kt, vt;
     bool infer = false;
@@ -4685,8 +4736,18 @@ static CVal compile_hash_lit(Ctx *ctx, Expr *e, Type *expected) {
         start = 1;
     }
     for (int i = start; i < e->u.hash_lit.count; i++) {
-        CVal k = compile_expr(ctx, e->u.hash_lit.keys[i], &kt);
-        CVal v = compile_expr(ctx, e->u.hash_lit.values[i], &vt);
+        CVal k = compile_expr_raw(ctx, e->u.hash_lit.keys[i]);
+        if (kt.kind == TY_STRING && !type_eq(k.type, kt)) {
+            k = hash_string_value(ctx, k, e->line);
+        } else {
+            k = coerce_value(ctx, k, kt, e->line);
+        }
+        CVal v = compile_expr_raw(ctx, e->u.hash_lit.values[i]);
+        if (vt.kind == TY_STRING && !type_eq(v.type, vt)) {
+            v = hash_string_value(ctx, v, e->line);
+        } else {
+            v = coerce_value(ctx, v, vt, e->line);
+        }
         tyg_val kb = encode_payload(ctx, k);
         tyg_val vb = encode_payload(ctx, v);
         tyg_val kk = iconst(ctx, TYG_I64, (kt.kind == TY_STRING || kt.kind == TY_SYMBOL) ? 1 : 0);
@@ -5287,36 +5348,146 @@ static CVal call_generic_type_method(Ctx *ctx, ModuleDecl *m, MethodEntry *te,
     return r;
 }
 
+static int overload_find_named_param(DefDecl *d, const char *name);
+
+static Expr *make_kw_string_expr(const char *text, int line) {
+    Expr *e = xcalloc(1, sizeof(Expr));
+    e->kind = EX_STRING;
+    e->line = line;
+    e->u.str_lit.count = 1;
+    e->u.str_lit.parts = xcalloc(1, sizeof(StrLitPart));
+    e->u.str_lit.parts[0].is_expr = false;
+    e->u.str_lit.parts[0].text = xstrdup(text);
+    return e;
+}
+
+static bool method_param_is_string_hash(Ctx *ctx, ModuleDecl *m, DefDecl *d, int pi) {
+    if (pi < 0 || pi >= d->param_count) return false;
+    const char *tn = d->params[pi].type_name;
+    if (tn == NULL || strcmp(tn, "Hash") == 0) return false;
+    const char *saved = ctx->c->scope;
+    ctx->c->scope = m->name;
+    bool ok = false;
+    Type pt = resolve_type(ctx->c, tn, NULL, d->line);
+    if (pt.kind == TY_HASH && pt.arg_count == 2 &&
+        pt.args[0].kind == TY_STRING && pt.args[1].kind == TY_STRING) {
+        ok = true;
+    }
+    ctx->c->scope = saved;
+    return ok;
+}
+
+static bool pack_keyword_hash_arg(Ctx *ctx, ModuleDecl *m, MethodEntry *entries, int count,
+                                  const char *name, Expr **args, int argc,
+                                  Expr ***out_args, int *out_argc) {
+    if (argc == 0) return false;
+    int pos = 0;
+    bool seen_named = false;
+    for (int i = 0; i < argc; i++) {
+        if (args[i]->kind == EX_NAMED_ARG) {
+            seen_named = true;
+        } else if (seen_named) {
+            return false;
+        } else {
+            pos++;
+        }
+    }
+    if (!seen_named) return false;
+    for (int ei = 0; ei < count; ei++) {
+        MethodEntry *me = &entries[ei];
+        if (strcmp(me->name, name) != 0) continue;
+        DefDecl *d = me->decl;
+        if (d->param_count <= pos) continue;
+        bool matches_param_name = false;
+        for (int i = pos; i < argc; i++) {
+            if (args[i]->kind != EX_NAMED_ARG) continue;
+            if (overload_find_named_param(d, args[i]->u.named_arg.name) >= 0) {
+                matches_param_name = true;
+                break;
+            }
+        }
+        if (matches_param_name) continue;
+        if (!method_param_is_string_hash(ctx, m, d, pos)) continue;
+        bool later_required = false;
+        for (int pi = pos + 1; pi < d->param_count; pi++) {
+            if (d->params[pi].default_expr == NULL) {
+                later_required = true;
+                break;
+            }
+        }
+        if (later_required) continue;
+        int named_count = argc - pos;
+        Expr *hash = xcalloc(1, sizeof(Expr));
+        hash->kind = EX_HASH_LIT;
+        hash->line = args[pos]->line;
+        hash->u.hash_lit.count = named_count;
+        hash->u.hash_lit.keys = xcalloc((size_t)named_count, sizeof(Expr *));
+        hash->u.hash_lit.values = xcalloc((size_t)named_count, sizeof(Expr *));
+        for (int i = 0; i < named_count; i++) {
+            Expr *arg = args[pos + i];
+            hash->u.hash_lit.keys[i] = make_kw_string_expr(arg->u.named_arg.name, arg->line);
+            hash->u.hash_lit.values[i] = arg->u.named_arg.value;
+        }
+        Expr **packed = xcalloc((size_t)(pos + 1), sizeof(Expr *));
+        for (int i = 0; i < pos; i++) packed[i] = args[i];
+        packed[pos] = hash;
+        *out_args = packed;
+        *out_argc = pos + 1;
+        return true;
+    }
+    return false;
+}
+
 static CVal call_instance_method(Ctx *ctx, ModuleDecl *m, tyg_val self_val, const char *name,
                                  Expr **args, int argc, int line) {
+    Expr **packed_args = NULL;
+    int packed_argc = 0;
+    if (pack_keyword_hash_arg(ctx, m, m->resolved_methods, m->resolved_method_count,
+                              name, args, argc, &packed_args, &packed_argc)) {
+        args = packed_args;
+        argc = packed_argc;
+    }
     MethodEntry *me = resolve_method_entry(ctx, m, m->resolved_methods,
                                            m->resolved_method_count, name, args, argc, line);
     if (!me) fatal_line(line, "module '%s' has no method '%s'", m->name, name);
     check_method_visibility(ctx, m, me->decl, line);
     if (me->decl->forall_count > 0) {
-        return call_generic_instance_method(ctx, m, self_val, me, args, argc, line);
+        CVal gr = call_generic_instance_method(ctx, m, self_val, me, args, argc, line);
+        free(packed_args);
+        return gr;
     }
     FuncSpec *spec = ensure_method_spec(ctx, m, me);
     int total = 0;
     tyg_val *vals = bind_call_args(ctx, spec, m, self_val, true, args, argc, line, &total);
     CVal r = call_spec(ctx, spec, vals, total);
     free(vals);
+    free(packed_args);
     return r;
 }
 
 static CVal call_type_method(Ctx *ctx, ModuleDecl *m, const char *name, Expr **args, int argc, int line) {
+    Expr **packed_args = NULL;
+    int packed_argc = 0;
+    if (pack_keyword_hash_arg(ctx, m, m->resolved_type_methods, m->resolved_type_method_count,
+                              name, args, argc, &packed_args, &packed_argc)) {
+        args = packed_args;
+        argc = packed_argc;
+    }
     MethodEntry *te = resolve_method_entry(ctx, m, m->resolved_type_methods,
                                            m->resolved_type_method_count, name, args, argc, line);
     if (!te) fatal_line(line, "module '%s' has no type method '%s'", m->name, name);
     check_method_visibility(ctx, m, te->decl, line);
     if (te->decl->forall_count > 0) {
-        return call_generic_type_method(ctx, m, te, args, argc, line);
+        CVal gr = call_generic_type_method(ctx, m, te, args, argc, line);
+        free(packed_args);
+        return gr;
     }
     FuncSpec *spec = ensure_type_method_spec(ctx, m, te);
     int total = 0;
     tyg_val *vals = bind_call_args(ctx, spec, m, 0, false, args, argc, line, &total);
     CVal r = call_spec(ctx, spec, vals, total);
     free(vals);
+    free(packed_args);
     return r;
 }
 
@@ -10053,6 +10224,11 @@ static bool overload_arg_matches(Ctx *ctx, Expr *arg, Type pt, int depth, int *o
     }
     if (at.kind == TY_MODULE && pt.kind == TY_UNION) {
         if (!overload_union_accepts(ctx, pt.name, at.name)) return false;
+        *out_score = 1;
+        return true;
+    }
+    if (actual->kind == EX_HASH_LIT && pt.kind == TY_HASH &&
+        pt.args[0].kind == TY_STRING && pt.args[1].kind == TY_STRING) {
         *out_score = 1;
         return true;
     }

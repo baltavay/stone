@@ -53,6 +53,7 @@ int64_t stone_sm_to_i(void *s);
 void *stone_int_to_str(int64_t value);
 void *stone_float_to_str(double value);
 void *stone_bool_to_str(int8_t value);
+void *stone_bool_to_sql_str(int8_t value);
 
 void stone_puts_str(void *s);
 void stone_puts_i64(int64_t value);

@@ -520,6 +520,13 @@ void *stone_bool_to_str(int8_t value) {
     return stone_str_new("false", 5);
 }
 
+void *stone_bool_to_sql_str(int8_t value) {
+    if (value != 0) {
+        return stone_str_new("1", 1);
+    }
+    return stone_str_new("0", 1);
+}
+
 void stone_puts_str(void *s) {
     StoneString *str = (StoneString *)s;
     if (str != NULL && str->len > 0) {
